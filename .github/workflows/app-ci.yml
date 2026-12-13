@@ -22,6 +22,17 @@
 # Renovate runner for a servers pass, so the servers that run the app pick
 # the image up in minutes instead of at the daily run.
 #
+# The caller should also run on a daily schedule and on demand, which is
+# when govulncheck runs:
+#
+#   on:
+#     push:
+#       branches: [main]
+#     pull_request:
+#     schedule:
+#       - cron: "<minute> <hour> * * *"
+#     workflow_dispatch:
+#
 # The caller grants the most any job needs; each job below narrows it. Only
 # the publish job, on a push to the default branch, can write packages.
 name: App CI
@@ -87,7 +98,13 @@ jobs:
         run: go test -tags kittest -race -count=1 ./...
       - name: staticcheck
         run: go run "$STATICCHECK" ./...
+      # Vulnerability discovery runs on the app's daily schedule and on
+      # demand, never on a pull request or a push: new advisories arrive
+      # against code already merged, so a daily scan of main finds them
+      # whoever pushes, and nobody's push starts one. A failure blocks the
+      # next release, not every merge.
       - name: govulncheck
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: go run "$GOVULNCHECK" ./...
       - name: Platform checks (kitlint all)
         env:
