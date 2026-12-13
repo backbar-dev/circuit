@@ -1,0 +1,221 @@
+package gateway
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestFromRequest(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string][]string
+		want    Identity
+		err     error
+	}{
+		{"user", map[string][]string{
+			HeaderEmail: {"Ann@EXAMPLE.org"}, HeaderUser: {"ann@example.org"}, HeaderRoles: {"user"},
+		}, Identity{Email: "ann@example.org", Name: "ann@example.org", Roles: []string{"user"}}, nil},
+		{"several roles, tidied", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {" Admin ,user,admin,"}},
+			Identity{Email: "a@x.org", Roles: []string{"admin", "user"}}, nil},
+		{"network, nobody signed in", map[string][]string{HeaderEmail: {""}, HeaderUser: {""}, HeaderRoles: {"user"}},
+			Identity{Roles: []string{"user"}}, nil},
+		{"groups are ignored", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {"admin"}, HeaderRoles: {"user"}},
+			Identity{Email: "a@x.org", Roles: []string{"user"}}, nil},
+		{"nothing", map[string][]string{}, Identity{}, ErrNoIdentity},
+		{"an older gateway's groups alone", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {"admin"}}, Identity{}, ErrNoIdentity},
+		{"empty roles", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {" , "}}, Identity{}, ErrNoIdentity},
+		{"repeated email", map[string][]string{HeaderEmail: {"a@x.org", "b@x.org"}, HeaderRoles: {"user"}}, Identity{}, ErrRepeatedHeader},
+		{"repeated roles", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user", "admin"}}, Identity{}, ErrRepeatedHeader},
+		{"not a role name", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user,a b"}}, Identity{}, ErrBadRole},
+		{"two @", map[string][]string{HeaderEmail: {"a@gmail.com@example.org"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"display name", map[string][]string{HeaderEmail: {"Ann <a@x.org>"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"break-glass card", map[string][]string{HeaderEmail: {"breakglass:Front desk cabinet"}, HeaderUser: {"breakglass:Front desk cabinet"}, HeaderRoles: {"user"}},
+			Identity{Card: "Front desk cabinet", Roles: []string{"user"}}, nil},
+		{"card prefix in capitals", map[string][]string{HeaderEmail: {"BreakGlass:ED"}, HeaderRoles: {"user"}},
+			Identity{Card: "ED", Roles: []string{"user"}}, nil},
+		{"card with a card role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"emergency"}},
+			Identity{Card: "ED", Roles: []string{"emergency"}}, nil},
+		{"card with an extra role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"user,admin"}}, Identity{}, ErrBadRole},
+		{"card without a label", map[string][]string{HeaderEmail: {"breakglass:"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a control character", map[string][]string{HeaderEmail: {"breakglass:a\x01b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a zero-width joiner", map[string][]string{HeaderEmail: {"breakglass:Room 4\u200dB"}, HeaderRoles: {"user"}},
+			Identity{Card: "Room 4\u200dB", Roles: []string{"user"}}, nil},
+		{"card label of 200 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 200)}, HeaderRoles: {"user"}},
+			Identity{Card: strings.Repeat("é", 200), Roles: []string{"user"}}, nil},
+		{"card label of 201 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 201)}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with @", map[string][]string{HeaderEmail: {"breakglass:a@b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a comma", map[string][]string{HeaderEmail: {"breakglass:a,b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card without roles", map[string][]string{HeaderEmail: {"breakglass:ED"}}, Identity{}, ErrNoIdentity},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/", nil)
+			for k, vs := range c.headers {
+				for _, v := range vs {
+					r.Header.Add(k, v)
+				}
+			}
+			got, err := FromRequest(r)
+			if !errors.Is(err, c.err) {
+				t.Fatalf("err = %v, want %v", err, c.err)
+			}
+			if err != nil {
+				return
+			}
+			if got.Email != c.want.Email || got.Name != c.want.Name || got.Card != c.want.Card || !slices.Equal(got.Roles, c.want.Roles) {
+				t.Fatalf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestHasRole(t *testing.T) {
+	admin := Identity{Email: "a@example.org", Roles: []string{"admin"}}
+	if !admin.HasRole("admin") || !admin.HasRole("ADMIN") || !admin.HasRole("user") {
+		t.Fatal("an admin holds admin, and any role satisfies user")
+	}
+	if admin.HasRole("editor") || admin.HasRole("") {
+		t.Fatal("a role must be held exactly")
+	}
+	if (Identity{Email: "a@x.org"}).HasRole("user") {
+		t.Fatal("no roles satisfies nothing")
+	}
+	net := Identity{Roles: []string{"user"}}
+	if net.Named() || net.Domain() != "" || net.AtDomain("") {
+		t.Fatal("a network request names nobody")
+	}
+	u := Identity{Email: "u@sub.example.org", Roles: []string{"user"}}
+	if u.AtDomain("example.org") || !u.AtDomain("sub.example.org") {
+		t.Fatal("a domain must match exactly")
+	}
+}
+
+func TestStripHeaders(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	all := []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderAssertion, HeaderReader, "Remote-Name"}
+	for _, h := range all {
+		r.Header.Add(h, "x")
+		r.Header.Add(h, "y")
+	}
+	StripHeaders(r)
+	for _, h := range all {
+		if r.Header.Get(h) != "" {
+			t.Errorf("%s survived", h)
+		}
+	}
+}
+
+func TestDevBuildAbsent(t *testing.T) {
+	if DevEnabled || DevHandler != nil {
+		t.Fatal("the default build must not contain the dev stand-in")
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Cookie", "kit_dev_identity=a%40x.org%7Cadmin")
+	if _, err := FromRequest(r); !errors.Is(err, ErrNoIdentity) {
+		t.Fatal("a dev cookie must mean nothing outside a dev build")
+	}
+}
+
+func FuzzFromRequest(f *testing.F) {
+	f.Add("a@x.org", "user,admin", "")
+	f.Add("a@gmail.com@example.org", "admin", "")
+	f.Add("", "user", "")
+	f.Add("a@x.org", "user", "team-a")
+	f.Add("a@x.org", "user", "Team A")
+	f.Fuzz(func(t *testing.T, email, roles, team string) {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(HeaderEmail, email)
+		r.Header.Set(HeaderRoles, roles)
+		r.Header.Set(HeaderTenant, team)
+		id, err := FromRequest(r)
+		if err != nil {
+			return
+		}
+		if len(id.Roles) == 0 {
+			t.Fatal("accepted an identity with no role")
+		}
+		for _, role := range id.Roles {
+			if !RoleNameRe.MatchString(role) {
+				t.Fatalf("accepted role %q", role)
+			}
+		}
+		if id.Email != "" && id.Domain() == "" {
+			t.Fatalf("accepted address %q without a domain", id.Email)
+		}
+		if id.Team != "" {
+			t.Fatalf("FromRequest read the team %q", id.Team)
+		}
+	})
+}
+
+func TestValidTeamAndHeaderIgnored(t *testing.T) {
+	req := func(teams ...string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(HeaderEmail, "a@example.org")
+		r.Header.Set(HeaderRoles, "user")
+		for _, v := range teams {
+			r.Header.Add(HeaderTenant, v)
+		}
+		return r
+	}
+	for _, good := range []string{"a", "ws-7f3a", "w0123456789abcdefghijklmnop", "t" + strings.Repeat("a", 63)} {
+		if !ValidTeam(good) {
+			t.Errorf("%q: refused", good)
+		}
+	}
+	// Anything SQLite could read as a number is refused, so that no column
+	// affinity can make two teams equal.
+	for _, bad := range []string{"", "100", "0100", "1e2", "0x64", "-1", "inf", "infinity", "nan", "Team-A", "a b", "a/b", strings.Repeat("a", 65), "-a", "_a", "a\x1fb", "a\x00", "{http.reverse_proxy.header.Remote-Tenant}", "а"} {
+		if ValidTeam(bad) {
+			t.Errorf("%q: accepted", bad)
+		}
+	}
+	// FromRequest never reads the team, so the header means nothing,
+	// even a malformed or repeated one.
+	for _, v := range [][]string{{"ws-7f3a"}, {"100"}, {"a", "b"}, {""}} {
+		id, err := FromRequest(req(v...))
+		if err != nil || id.Team != "" {
+			t.Fatalf("FromRequest with Remote-Tenant %q: %+v, %v", v, id, err)
+		}
+	}
+	r := req("ws-7f3a")
+	StripHeaders(r)
+	if r.Header.Get(HeaderTenant) != "" {
+		t.Fatal("StripHeaders left Remote-Tenant")
+	}
+	r = httptest.NewRequest("GET", "/", nil)
+	r.Header.Add(HeaderTeam, "ws-7f3a")
+	r.Header.Add("remote-team", "ws-b")
+	StripHeaders(r)
+	if len(r.Header.Values(HeaderTeam)) != 0 || len(r.Header.Values("remote-team")) != 0 {
+		t.Fatal("StripHeaders left Remote-Team")
+	}
+}
+
+func TestTeamKeySeparatesTeams(t *testing.T) {
+	key := func(id Identity, parts ...string) string {
+		k, err := id.TeamKey(parts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	a, b := key(Identity{Team: "a"}, "list", "x"), key(Identity{Team: "b"}, "list", "x")
+	if a == b {
+		t.Fatalf("keys collide: %q %q", a, b)
+	}
+	if key(Identity{Team: "a"}, "b|c") == key(Identity{Team: "a"}, "b", "c") {
+		t.Fatal("parts are ambiguous")
+	}
+	// An identity with no team gets no key, so no two such identities can
+	// share a cache entry.
+	for _, id := range []Identity{{}, {Email: "a@example.org", Roles: []string{"user"}}, {Team: "0100"}} {
+		if k, err := id.TeamKey("list"); err != ErrNoTeamKey || k != "" {
+			t.Fatalf("%+v: %q, %v; want ErrNoTeamKey", id, k, err)
+		}
+	}
+}

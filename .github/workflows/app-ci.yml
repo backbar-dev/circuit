@@ -1,0 +1,391 @@
+# The CI every app made from vps-app-template runs. An app calls it from its
+# own .github/workflows/ci.yml, pinned to a full commit SHA of this repo:
+#
+#   jobs:
+#     ci:
+#       uses: backbar-dev/circuit/.github/workflows/app-ci.yml@<sha>
+#       permissions:
+#         contents: read
+#         packages: write
+#         id-token: write
+#         attestations: write
+#       secrets:
+#         RENOVATE_DISPATCH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
+#       # with:
+#       #   mutation-on-access-changes: true
+#
+# With mutation-on-access-changes, a pull request that changes the access
+# rules also runs kitmutate, so a matrix too weak to notice a missing check
+# fails the pull request rather than the next weekly mutation run.
+#
+# The token is optional. With it, each published image asks the fleet's
+# Renovate runner for a servers pass, so the servers that run the app pick
+# the image up in minutes instead of at the daily run.
+#
+# The caller grants the most any job needs; each job below narrows it. Only
+# the publish job, on a push to the default branch, can write packages.
+name: App CI
+
+on:
+  workflow_call:
+    inputs:
+      servers:
+        # No longer used: the runner finds the servers itself (repositories
+        # with the topic vps-server). Kept so that callers which still pass
+        # it keep working; drop it from your ci.yml at your next bump.
+        description: "No longer used"
+        type: string
+        default: ""
+      mutation-on-access-changes:
+        description: >-
+          Run kitmutate on a pull request that changes the access rules:
+          app.yaml, design-docs/access-matrix.md, anything under
+          internal/store/, or a Go line that names package ownership or
+          package access. The weekly mutation run still covers the rest.
+        type: boolean
+        default: false
+    secrets:
+      # Fine-grained token with Actions read/write on the configured runner.
+      # Set the caller repository's RENOVATE_DISPATCH_REPOSITORY variable to its owner/repo.
+      RENOVATE_DISPATCH_TOKEN:
+        required: false
+
+permissions: {}
+
+env:
+  # The checks run at this version, named here, never at the version the
+  # app's go.mod names: an app pins this workflow by commit, so it cannot
+  # choose a weaker or forked checker. Raise both with each kit release.
+  KIT_TOOLS: v0.31.0
+  # The oldest vps-app-kit an app may build with.
+  MIN_KIT: v0.8.0
+  STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.9.0
+  GITLEAKS: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the migration check compares with the base branch
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Use the toolchain go.mod names for every tool
+        run: echo "GOTOOLCHAIN=$(go env GOVERSION)" >> "$GITHUB_ENV"
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "Run gofmt -w ." >&2; exit 1; }
+      - name: Module cache matches go.sum
+        run: go mod verify
+      - run: go vet ./...
+      - name: Tests (race detector)
+        run: go test -tags kittest -race -count=1 ./...
+      - name: staticcheck
+        run: go run "$STATICCHECK" ./...
+      - name: govulncheck
+        run: go run "$GOVULNCHECK" ./...
+      - name: Platform checks (kitlint all)
+        env:
+          BASE: ${{ github.base_ref || github.event.repository.default_branch }}
+        run: |
+          go run "github.com/backbar-dev/circuit/cmd/kitlint@${KIT_TOOLS}" all -upstream -min-kit "$MIN_KIT" -base "origin/${BASE}" .
+      # An app that declares vps-scaffold.deploy.migration: compatible
+      # promises that the previous release still works on this release's
+      # migrations, because a failed deploy rolls back to it. kitcompat runs
+      # the previous release's tests with this release's migrations.
+      - name: The previous release on this release's migrations (kitcompat)
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+            echo "kitcompat: there is no previous release to compare with"
+            exit 0
+          fi
+          go run "github.com/backbar-dev/circuit/cmd/kitcompat@${KIT_TOOLS}" -base "$BASE" .
+      - name: Secrets in the history (gitleaks)
+        run: docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS" detect --source /repo --no-banner --redact
+
+  container:
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        # The commit becomes the release ID the app sends in X-Release, if
+        # the Dockerfile passes the RELEASE_ID argument to the link step.
+        run: docker build --build-arg RELEASE_ID="$GITHUB_SHA" -t app:ci .
+      - name: The image contains no dev sign-in stand-in
+        run: |
+          id="$(docker create app:ci)"
+          docker cp "$id:/app" ./app-binary
+          docker rm "$id" >/dev/null
+          if grep -q 'kit_dev_identity' ./app-binary; then
+            echo "The image was built with the dev tag." >&2; exit 1
+          fi
+      - name: Run it locked down and probe it
+        run: |
+          # An app that declares teams starts only with the gateway's
+          # team setting, in enforce, and with a key set to load: the
+          # development key set, whose private half was never kept, so
+          # nothing can sign for it.
+          teams=()
+          if grep -qE '^(teams|tenancy):' app.yaml; then
+            keys=testdata/dev-signing-keys.pub
+            if [ ! -f "$keys" ]; then
+              echo "app.yaml declares teams, so the app starts only with a key set, and $keys is missing. Restore it from the template (backbar-dev/gas, testdata/dev-signing-keys.pub)." >&2
+              exit 1
+            fi
+            teams=(-e GATEWAY_SENDS_TEAM=true -e GATEWAY_ASSERTION=enforce
+              -e GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub
+              -v "$PWD/$keys:/etc/vps-auth/signing-keys.pub:ro")
+          fi
+          docker volume create app-ci-data >/dev/null
+          docker run -d --name app-ci --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
+            -v app-ci-data:/data -e PUBLIC_URL=https://app.example.org \
+            ${teams[@]+"${teams[@]}"} \
+            -p 127.0.0.1:18080:8080 app:ci
+          for _ in $(seq 1 30); do docker exec app-ci /app -healthcheck && break; sleep 1; done
+          docker exec app-ci /app -healthcheck
+          user="$(docker inspect -f '{{.Config.User}}' app-ci)"
+          case "$user" in ""|0|root|0:*|root:*) echo "The image runs as root." >&2; exit 1 ;; esac
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          test "$(code http://127.0.0.1:18080/dev/identity)" = 404
+          # A request carrying forged identity headers is treated as anonymous
+          # on a public route and refused on every gated one.
+          for path in $(docker exec app-ci /app -routes | awk '$3 != "public" && $1 == "GET" && $2 !~ /[{]/ {print $2}'); do
+            got="$(code -H 'Remote-Email: x@example.org' -H 'Remote-Email: y@example.org' -H 'Remote-Groups: admin' "http://127.0.0.1:18080$path")"
+            test "$got" = 401 || { echo "GET $path with repeated identity headers answered $got" >&2; exit 1; }
+          done
+      - name: Logs
+        if: always()
+        run: docker logs app-ci 2>&1 | tail -50 || true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Signs in for real through the production Caddy and the published
+      # gateway, as several kinds of person, and checks that every route admits
+      # exactly the people its access level names.
+      - name: Access rules through the real gateway (kitgate)
+        run: |
+          go run "github.com/backbar-dev/circuit/cmd/kitgate@${KIT_TOOLS}" -image app:ci
+
+  # kitmutate on a pull request that changes the access rules, when the
+  # caller asks for it. It runs the app's tests once per declared table, so
+  # it runs only when the rules change; the weekly mutation run covers the
+  # rest.
+  mutation:
+    needs: checks
+    if: inputs.mutation-on-access-changes && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the change is measured against the base commit
+          persist-credentials: false
+      - id: changed
+        name: Does the pull request change the access rules?
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="$(git merge-base "$BASE_SHA" HEAD)"
+          rules='^(app\.yaml|design-docs/access-matrix\.md|internal/store/)'
+          # A changed or removed Go line that names package ownership or
+          # package access: a check, a grant, a scope or a route's guard.
+          code='^[-+].*\b(ownership|access)\.'
+          files="$(git diff --name-only "$base" HEAD | grep -E "$rules" || true)"
+          lines="$(git diff "$base" HEAD -- '*.go' | grep -v -E '^(\+\+\+|---) ' | grep -c -E "$code" || true)"
+          if [[ -n "$files" || "$lines" != 0 ]]; then
+            echo "The pull request changes the access rules, so kitmutate runs."
+            [[ -n "$files" ]] && echo "  ${files//$'\n'/$'\n'  }"
+            [[ "$lines" != 0 ]] && echo "  $lines changed Go lines name package ownership or package access"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The pull request leaves the access rules alone, so kitmutate waits for the weekly run."
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.changed.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+      - name: Use the toolchain go.mod names for every tool
+        if: steps.changed.outputs.run == 'true'
+        run: echo "GOTOOLCHAIN=$(go env GOVERSION)" >> "$GITHUB_ENV"
+      - name: The access matrix catches a missing check on every table (kitmutate)
+        if: steps.changed.outputs.run == 'true'
+        run: go run "github.com/backbar-dev/circuit/cmd/kitmutate@${KIT_TOOLS}" .
+
+  publish:
+    needs: [checks, container]
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A hard-to-undo decision (the network, the data class, what leaves
+      # the server) that an unattended build marked provisional: HARD: waits
+      # for a person, so no image is published until the marker is gone.
+      # The pattern is kitlint's provisional pattern, and the kit's test
+      # TestPublishGate runs this script against a fixture app.
+      - id: hard
+        name: No hard-to-undo decision is waiting for a person
+        shell: bash
+        run: |
+          set -euo pipefail
+          hard="$(grep -rnE --include='*.go' --include='*.md' --include='*.yaml' --include='*.yml' --include='*.html' --include='*.sql' \
+            --exclude-dir=.git --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=testdata \
+            '(^|[[:space:]#/*<!-])provisional:[[:space:]]*HARD:' . || true)"
+          if [[ -n "$hard" ]]; then
+            echo "::error title=Hard-to-undo decisions that nobody has confirmed::Do not deploy this app until a person has confirmed each of these decisions. The image was not published."
+            {
+              echo "## Hard-to-undo decisions that nobody has confirmed"
+              echo
+              echo "Do not deploy this app until a person has confirmed each of these decisions. The image was not published."
+              echo
+              while IFS= read -r line; do echo "- \`${line%%:*}:$(cut -d: -f2 <<<"$line")\`"; done <<<"$hard"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "Hard-to-undo decisions that nobody has confirmed. Do not deploy this app until a person has confirmed each of these decisions. The image was not published:"
+            printf '%s\n' "$hard"
+            exit 1
+          fi
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Two tags. "main" moves with every build: the server repo pins
+      # :main@sha256:..., and Renovate proposes each new digest, as it does
+      # for every first-party app. "sha-<commit>" never moves, and ties each
+      # digest back to the commit it was built from.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=raw,value=main
+            type=sha,format=long
+      # The app's declaration (deploy/declaration.json, which make generate
+      # writes and kitlint compares with a fresh generation in the checks
+      # job) becomes the label org.vps-app-kit.declaration. The server reads
+      # it with docker image inspect and refuses an image that asks for more
+      # than the server allows (the scaffold's check-app-declarations.py).
+      # The file is one line of JSON, the same for every build of a commit,
+      # so the label is too. build-push-action reads each label line as CSV,
+      # so the line is quoted and its quotes doubled: commas and quotes then
+      # reach the label unchanged.
+      - id: declaration
+        name: Read the app's declaration
+        shell: bash
+        run: |
+          f=deploy/declaration.json
+          if [[ ! -f "$f" ]]; then
+            echo "::warning title=Declaration::The app has no deploy/declaration.json, so the image carries no declaration and each server that runs it warns on every deploy. Add -declaration to cmd/server and a line to make generate, as the template does."
+            exit 0
+          fi
+          if [[ "$(wc -c <"$f")" -gt 65536 || "$(wc -l <"$f")" -ne 1 ]]; then
+            echo "::error title=Declaration::deploy/declaration.json must be one line of at most 64 KiB; run make generate." >&2
+            exit 1
+          fi
+          if ! jq -e 'type == "object" and .schema == 1' "$f" >/dev/null; then
+            echo "::error title=Declaration::deploy/declaration.json is not a schema 1 declaration; run make generate." >&2
+            exit 1
+          fi
+          json="$(tr -d '\n' <"$f")"
+          {
+            echo 'label<<KIT_DECLARATION_EOF'
+            printf '"org.vps-app-kit.declaration=%s"\n' "${json//\"/\"\"}"
+            echo 'KIT_DECLARATION_EOF'
+          } >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          # The release ID the app sends in X-Release (package release).
+          build-args: |
+            RELEASE_ID=${{ github.sha }}
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            ${{ steps.declaration.outputs.label }}
+          sbom: true
+          provenance: mode=max
+      # Read the label back from the registry and compare it with the file,
+      # so that a change in how the label is passed cannot publish a
+      # declaration the app did not write.
+      - name: The published image carries the declaration unchanged
+        if: steps.declaration.outputs.label != ''
+        shell: bash
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          got="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}' \
+            | jq -r '[if has("config") then . else .[] end | .config.Labels["org.vps-app-kit.declaration"] // ""] | unique
+                     | if length == 1 then .[0] else error("the platforms carry different declarations") end')"
+          if [[ "$got" != "$(tr -d '\n' <deploy/declaration.json)" ]]; then
+            echo "::error title=Declaration::The published image's org.vps-app-kit.declaration label differs from deploy/declaration.json." >&2
+            exit 1
+          fi
+          echo "The image carries its declaration: $got"
+      # GitHub signs build provenance only for public repositories on most
+      # plans. A private repository's image still carries the OCI source and
+      # revision labels and the SBOM; it skips the signed record.
+      - name: No signed provenance for a private repository
+        if: github.event.repository.visibility != 'public'
+        run: echo "::notice title=Provenance::This repository is private, so GitHub does not sign build provenance for it. The image carries its source and revision labels and an SBOM."
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event.repository.visibility == 'public'
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      # Ask the fleet's Renovate runner for a servers pass, so the servers
+      # that run this app pick up the new image in minutes instead of at
+      # the daily run. The REST call with an explicit ref needs only the
+      # token's Actions write; `gh workflow run` would also read the runner's
+      # default branch, which the token cannot. A failed request is a
+      # warning, not a failed build: the image is published, and the daily
+      # run still picks it up.
+      - name: Ask Renovate for a servers pass
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
+          RENOVATE_REPOSITORY: ${{ vars.RENOVATE_DISPATCH_REPOSITORY }}
+        shell: bash
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning title=Renovate::RENOVATE_DISPATCH_TOKEN is not set, so the servers pick up this image at Renovate's daily run."
+            exit 0
+          fi
+          if [[ ! "$RENOVATE_REPOSITORY" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$ ]]; then
+            echo "::warning title=Renovate::RENOVATE_DISPATCH_REPOSITORY is missing or invalid, so the servers pick up this image at Renovate's daily run."
+            exit 0
+          fi
+          if gh api --method POST \
+              "repos/$RENOVATE_REPOSITORY/actions/workflows/renovate.yml/dispatches" \
+              -f ref=main -f "inputs[servers]=true" >/dev/null; then
+            echo "Asked Renovate for a servers pass."
+          else
+            echo "::warning title=Renovate::Renovate could not be started; the servers pick up this image at the daily run."
+          fi

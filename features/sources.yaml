@@ -1,0 +1,19 @@
+# The combined register catalogue. External defaults are pinned; self HEAD
+# follows this repository. kitregister pin resolves every row into a per-run
+# lock. An app needs no catalogue: the tool reads its own repository.
+schema: 1
+components:
+  - name: Circuit
+    repo: circuit
+    github: backbar-dev/circuit
+    ci_workflow: ci.yml
+    self: true
+    ref: HEAD
+    manifest: capabilities.yaml
+  # Bootstrap catalogue. Restore Machine after its signed renderer inputs are verified.
+  - name: Label
+    repo: label
+    github: backbar-dev/label
+    ci_workflow: ci.yml
+    ref: 1e8996715017402c3df012d0cddf853f87ba12fd
+    manifest: capabilities.yaml
