@@ -924,8 +924,9 @@ that declares `teams`, `tenancy`, or a `team`, `baseline`, `scope` or
 still sets `GATEWAY_SENDS_TEAM`, `GATEWAY_SENDS_TENANT`, `KIT_TEAM_TOKEN`,
 `KIT_TENANT_TOKEN` or `KIT_TEAM_MAX` refuses to start; remove the setting
 from the app's settings on the server. A table under `records` that still
-has a `team` or `tenant` column is refused at start too, because its rows
-may hold several groups' records; "Upgrading from v0.32" says what to do. A `team` or `tenant` claim in the
+has a column named `team` or `tenant` is refused at start too, because its
+rows may hold several groups' records. The kit cannot recognise a team
+column by any other name; "Upgrading from v0.32" says what to do. A `team` or `tenant` claim in the
 gateway's assertion is ignored, and the router deletes any `Remote-Team` or
 `Remote-Tenant` header on every route.
 
@@ -1520,10 +1521,16 @@ An app that kept its teams in rows, the default layout, holds every team's
 records in one database, told apart only by the team column. Removing the
 team keys alone would show every group's records to every other group. Such
 an app must first split its database into a separate copy for each group,
-and only then remove the keys and drop the team column. `ownership.New`
-refuses to start while a table under `records` still has a `team` or
-`tenant` column. An app that kept its teams in files starts each new copy
-with an empty database.
+and only then remove the keys and drop the team column. The kit cannot
+check that the split was done. `ownership.New` refuses to start while a
+table under `records` still has a column named `team` or `tenant`, but
+`app.yaml` let an app give its team column any name, such as `workspace`
+or `campus`, and the kit cannot recognise a column by any other name. An
+app whose team column had another name starts with every group's records
+shown together if its keys are removed first, so split its database
+before removing them. An app that kept its teams in files holds each
+group's records in that group's own file, and each new copy of the app
+starts from one group's file.
 
 First, remove `teams`, `tenancy`, `events` and `resources` from `app.yaml`,
 and the `team`, `baseline`, `scope` and `tenant` keys from each table under

@@ -305,7 +305,9 @@ func foreignKey(ctx context.Context, db *sql.DB, t, pt table) error {
 // table, told apart only by that column. Removing the team keys alone would
 // show every group's records to every other group, so the app does not start
 // until the records are split into a copy of the app for each group and the
-// column is dropped.
+// column is dropped. app.yaml once let an app name its team column anything,
+// and nothing the old releases left in the database records that name, so
+// only the two default names can be recognised.
 func teamColumn(tbl string, have map[string]string) error {
 	for col := range have {
 		switch strings.ToLower(col) {

@@ -80,3 +80,28 @@ CREATE TABLE audit (id INTEGER PRIMARY KEY, team TEXT)`); err != nil {
 		t.Errorf("New with no team column on a declared table: %v", err)
 	}
 }
+
+// The README says that the kit recognises a team column only by the names
+// team and tenant. A column that app.yaml once named with team: workspace
+// is an ordinary column to this release, so New starts; the upgrade note
+// tells the author to split the database first. If this test fails because
+// New now refuses such a column, correct the README's claim to match.
+func TestNewCannotRecogniseATeamColumnByAnotherName(t *testing.T) {
+	m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\nrecords:\n  - {table: drafts, label: Drafts, owner: author_email, read: private, change: private}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, col := range []string{"workspace", "ws", "campus"} {
+		db, err := sqlitex.Open(filepath.Join(t.TempDir(), col+".db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`CREATE TABLE drafts (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, ` + col + ` TEXT)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(context.Background(), db, m); err != nil {
+			t.Errorf("New with a %s column: %v", col, err)
+		}
+		db.Close()
+	}
+}
