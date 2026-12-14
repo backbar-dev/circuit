@@ -60,10 +60,38 @@
 //	         switching off that check of the parent's is caught (or is
 //	         itself guarded by its own parent's), and is MISSED otherwise
 //	unused   with -ops, no test reached that operation's check, which is
-//	         right when the app has no page that does it; the run passes
+//	         right when the app has no page that does it; the run passes.
+//	         A run of every check on a table is unused only when no code
+//	         reaches the table at all (below)
 //	MISSED   the matrix passed although switching the checks off let
 //	         someone reach a record they would have refused, or the tests
 //	         never reached the table's checks at all; the run fails
+//
+// A run of every check on a table that no test reached is MISSED, because
+// the matrix proves nothing about the table. An app can also keep a table
+// that no code reads or changes, such as one left for a rollback to the
+// previous version, with no page and no query. kitmutate reports that run
+// unused instead, but only when all three of these hold:
+//
+//   - the run's tests passed and package ownership's report is empty;
+//   - kitmutate ran with -ops, the table has at least one operation run,
+//     and every one of them was unused; and
+//   - the app's source never names the table as a table it queries.
+//
+// The source is the app's Go files other than tests, and its .sql files,
+// migrations included, in the directories searched for declarations
+// (below). A Go string literal names the table when it is the table's name
+// alone, when it begins with the name as a word (the tail of a statement
+// split across literals), or when the name follows FROM, JOIN, INTO or
+// UPDATE, after an optional schema and in optional quotes or brackets. A
+// line of a .sql file names it when the name follows one of those words;
+// CREATE TABLE and the other definitions do not reach a record, and are
+// not counted. The test errs towards MISSED: a message that happens to
+// read "from notes" keeps the run MISSED, and the places that name the
+// table are listed with it. A name the app builds at run time from parts
+// that never spell it is not seen, which is why the runtime evidence must
+// agree as well: a page that reached the table in any test would have put
+// a line in the report.
 //
 //	go run github.com/backbar-dev/circuit/cmd/kitmutate@<version> [-ops] [-pkg ./...] [-run REGEXP] [dir]
 //
@@ -587,9 +615,22 @@ func mutate(o options, w io.Writer) ([]result, error) {
 	for _, mu := range list {
 		listed[mu.String()] = true
 	}
+	// opRuns names, for each run of every check on a table, the runs of
+	// one operation on that table.
+	opRuns := map[string][]string{}
+	for _, mu := range list {
+		if mu.op != "" && !mu.signature {
+			whole := mutation{table: mu.table, file: mu.file}.String()
+			opRuns[whole] = append(opRuns[whole], mu.String())
+		}
+	}
 	var results []result
 	done := map[string]result{}
 	var waiting []int
+	// pending are the runs of every check on a table that no test reached,
+	// which wait for the table's operation runs (unreached).
+	var pending []int
+	var settleErr error
 	report := func(r result, out string, testErr error) {
 		fmt.Fprintf(w, "%-8s %s: %s\n", r.outcome, r.mutation, r.message)
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
@@ -613,6 +654,22 @@ func mutate(o options, w io.Writer) ([]result, error) {
 	settle := func() {
 		for changed := true; changed; {
 			changed = false
+			var later []int
+			for _, i := range pending {
+				name := results[i].mutation.String()
+				ok, err := unreached(&results[i], opRuns[name], done, filepath.Dir(rootManifest))
+				if err != nil && settleErr == nil {
+					settleErr = err
+				}
+				if ok {
+					done[name] = results[i]
+					report(results[i], "", nil)
+					changed = true
+				} else {
+					later = append(later, i)
+				}
+			}
+			pending = later
 			var still []int
 			for _, i := range waiting {
 				if resolve(&results[i], done, listed) {
@@ -638,13 +695,24 @@ func mutate(o options, w io.Writer) ([]result, error) {
 			checkParent(&r, manifests[mu.file])
 		}
 		results = append(results, r)
-		if r.outcome == guardedByParent {
+		switch {
+		case r.outcome == guardedByParent:
 			waiting = append(waiting, i)
-		} else {
+		case r.outcome == missed && o.ops && testErr == nil && len(lines) == 0 && mu.op == "" && !mu.signature:
+			pending = append(pending, i)
+		default:
 			done[mu.String()] = r
 			report(r, out, testErr)
 		}
 		settle()
+		if settleErr != nil {
+			return nil, settleErr
+		}
+	}
+	// A table's operation runs all follow its run of every check, so none
+	// is still pending here; one that were would stay MISSED.
+	for _, i := range pending {
+		report(results[i], "", nil)
 	}
 	// Whatever still waits names a parent run that never ends, which cannot
 	// happen with an acyclic chain of parents; it is MISSED rather than
@@ -673,12 +741,7 @@ func nestedDeclarations(root, rootManifest string) ([]string, error) {
 			if path == root {
 				return nil
 			}
-			switch name := d.Name(); {
-			case name == ".git", name == "vendor", name == "node_modules", name == "testdata",
-				strings.HasPrefix(name, "."), strings.HasPrefix(name, "_"):
-				return filepath.SkipDir
-			}
-			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+			if skipDir(path, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

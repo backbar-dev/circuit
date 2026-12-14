@@ -1,0 +1,22 @@
+name: unreached
+title: Unreached
+subdomain: unreached
+data_class: personal
+roles:
+  - name: moderator
+    label: Moderator
+records:
+  - table: suggestions
+    label: Suggestions
+    read: role:moderator
+    change: role:moderator
+  # Kept for a rollback: no code reads or changes it.
+  - table: legacy
+    label: Legacy
+    read: role:moderator
+    change: role:moderator
+  # Read by Archived, which no test calls.
+  - table: archived
+    label: Archived
+    read: role:moderator
+    change: role:moderator
