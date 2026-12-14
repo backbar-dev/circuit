@@ -1128,15 +1128,33 @@ func hidden(page string) url.Values {
 // --- sign-in ----------------------------------------------------------------
 
 func (t *tester) codeFor(email string, after int) (string, error) {
-	re := regexp.MustCompile(`to=` + regexp.QuoteMeta(email) + ` subject="(\d+) is your sign-in code"`)
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if all := re.FindAllStringSubmatch(t.logs("auth"), -1); len(all) > after {
-			return all[len(all)-1][1], nil
+		if codes := mailedCodes(t.logs("auth"), email); len(codes) > after {
+			return codes[len(codes)-1], nil
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
 	return "", fmt.Errorf("%w to %s", errNoCode, email)
+}
+
+// mailedCodes returns, in order, the sign-in codes the gateway's log mailer
+// sent to email. The gateway logs each mail as a JSON record
+// ({"msg":"[email:log]","to":"...","subject":"... is your sign-in code"});
+// older gateways logged it as text (to=... subject="..."), and both are read.
+func mailedCodes(logs, email string) []string {
+	q := regexp.QuoteMeta(email)
+	re := regexp.MustCompile(`to=` + q + ` subject="(\d+) is your sign-in code"` +
+		`|"to":"` + q + `","subject":"(\d+) is your sign-in code"`)
+	var codes []string
+	for _, m := range re.FindAllStringSubmatch(logs, -1) {
+		if m[1] != "" {
+			codes = append(codes, m[1])
+		} else {
+			codes = append(codes, m[2])
+		}
+	}
+	return codes
 }
 
 // errNoCode is codeFor's answer when the gateway mailed no code.
