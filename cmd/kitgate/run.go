@@ -36,15 +36,25 @@ func newRun() error {
 	}
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	for name, p := range map[string]*int{"port": port, "inside-port": insidePort} {
+	// Each listener stays open until both ports are chosen, so the system
+	// cannot hand the same port to both.
+	var held []net.Listener
+	defer func() {
+		for _, l := range held {
+			l.Close()
+		}
+	}()
+	ports := map[string]*int{"port": port, "inside-port": insidePort}
+	for _, name := range []string{"port", "inside-port"} {
 		if set[name] {
 			continue
 		}
-		free, err := freePort()
+		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return err
 		}
-		*p = free
+		held = append(held, l)
+		*ports[name] = l.Addr().(*net.TCPAddr).Port
 	}
 	return nil
 }
@@ -56,16 +66,6 @@ func runProject(pid int, suffix string) string {
 }
 
 var runProjectRe = regexp.MustCompile(`^kitgate-(\d+)-[0-9a-f]+$`)
-
-// freePort asks the system for a local port no one is listening on.
-func freePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
-}
 
 // pickSubnet chooses a /24 in testRange that overlaps none of taken, at
 // random, so that two runs rarely try the same one.
