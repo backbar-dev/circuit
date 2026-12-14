@@ -23,3 +23,6 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+// v0.31.0 was tagged before Machine released, so kitlint all and kitgate refuse to run.
+retract v0.31.0

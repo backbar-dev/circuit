@@ -61,8 +61,8 @@ import (
 const (
 	defaultGatewayImage = "ghcr.io/backbar-dev/interlock:latest@sha256:e202489291d8f2e985a540ae1c4bf0b4e7ab9c54c419e1a57b58cb2cf358efce"
 	defaultGatewayRef   = "76f0f63b368aad3d7c9cd7d45b7a3b6593b54264"
-	// C0 has no published Machine renderer. A caller override cannot bind the release.
-	defaultScaffoldRef = ""
+	// Machine v2026.12.14, the first release of backbar-dev/machine.
+	defaultScaffoldRef = "34abbb302c3346aafa5c6705a4c27f007bef7eaa"
 	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 	// A TCP forwarder that stands for the organisation's network: requests through
 	// it reach Caddy from insideAddr, which the gateway is told is a network.
@@ -86,7 +86,7 @@ var (
 	gatewayImage = flag.String("gateway-image", defaultGatewayImage, "the gateway image")
 	gatewayRef   = flag.String("gateway-ref", defaultGatewayRef, "the gateway commit whose deploy/auth.caddy is used")
 	caddyImage   = flag.String("caddy-image", defaultCaddyImage, "the Caddy image")
-	scaffoldRef  = flag.String("scaffold-ref", defaultScaffoldRef, "the vps-base-template commit whose route renderer is used")
+	scaffoldRef  = flag.String("scaffold-ref", defaultScaffoldRef, "the Machine commit whose route renderer is used")
 	port         = flag.Int("port", 18443, "local port for Caddy")
 	socatImage   = flag.String("socat-image", defaultSocatImage, "the TCP forwarder that stands for a network")
 	insidePort   = flag.Int("inside-port", 18444, "local port for requests from inside the test network")

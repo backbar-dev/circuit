@@ -52,7 +52,7 @@ type finding struct {
 //	                                 workflows and the manifest
 
 // Remove only after checking Machine main against the accepted release.
-const machineReleasePending = true
+const machineReleasePending = false
 
 func main() {
 	args := os.Args[1:]
