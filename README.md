@@ -27,7 +27,7 @@ at its next update.
 | [Recurring work](#recurring-work) | Schedules that survive downtime, and what a missed run becomes |
 | [Work that must run in one place](#work-that-must-run-in-one-place), [Background work](#background-work) and [Email through the job queue](#email-through-the-job-queue) | Leases, the job queue and mail |
 | [Telling another app something](#telling-another-app-something) and [Shown inside the Front desk](#shown-inside-the-front-desk) | Events, which have been removed, and framing an app |
-| [Records within a page](#records-within-a-page) | Declaring tables, teams, records added for someone else and the access matrix |
+| [Records within a page](#records-within-a-page) | Declaring tables, records added for someone else, assigned work and the access matrix |
 | [Refusing listed words in forms](#refusing-listed-words-in-forms) | The optional word filter and the `WORD_FILTER` setting |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
 | [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Whether the previous release survives a rollback](#whether-the-previous-release-survives-a-rollback) | The migration tests and the rollback promise |
@@ -56,7 +56,7 @@ app should be built some other way.
 | `release` | Names the build the app is running, from `RELEASE_ID`, a link-time flag or the git commit. |
 | `lifecycle` | Tracks the app from starting through ready, active and draining to stopped, and starts background work only once the app is active. |
 | `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, how often a transaction was retried, the longest and slow transactions, the statements run and the WAL's size (`Counters`, `LogEvery`), runs numbered migrations and refuses an edited one, reports whether every migration has run, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. Every transaction begins `IMMEDIATE`, so a check and a write inside one transaction cannot be split, even by a second container on the same file; `RetryBusy` runs a transaction again when that container held the lock past the busy timeout. |
-| `seed` | Builds deterministic synthetic data for performance tests: a `Plan` gives each record's owner, team, time and text from its index alone, skewed so that a few owners hold most records; `ViaStore` seeds through the app's own store up to 10,000 records, `Bulk` writes larger sets and `Verify` reads a sample back through the store, and `Checksum` proves two datasets are the same. `seed.As(ctx, identity)` makes a context act as a verified team and person, for an offline seeding command (an app's `cmd/seed`), in both storage modes; for files, call `teamstore`'s `Ensure` on that context first, as the router does. It exists only in a binary built with `-tags kitseed` (`go run -tags kitseed ./cmd/seed`) or `-tags kittest`, so a build without them cannot refer to it, and `kitlint` refuses the tag in a Dockerfile, a build input or beside `GOFLAGS`, and a call outside `cmd/seed` or a test file, and the server itself refuses to serve (`serve.RunWith`) when the binary carries `kittest` or `kitseed`, or `dev` on anything but a loopback address. A command that must act as a team in production, such as an admin tool or a back-fill, is deliberately not offered. |
+| `seed` | Builds deterministic synthetic data for performance tests: a `Plan` gives each record's owner, time and text from its index alone, skewed so that a few owners hold most records; `ViaStore` seeds through the app's own store up to 10,000 records, `Bulk` writes larger sets and `Verify` reads a sample back through the store, and `Checksum` proves two datasets are the same. `seed.As(ctx, identity)` makes a context act as a verified person, for an offline seeding command (an app's `cmd/seed`). It exists only in a binary built with `-tags kitseed` (`go run -tags kitseed ./cmd/seed`) or `-tags kittest`, so a build without them cannot refer to it, and `kitlint` refuses the tag in a Dockerfile, a build input or beside `GOFLAGS`, and a call outside `cmd/seed` or a test file, and the server itself refuses to serve (`serve.RunWith`) when the binary carries `kittest` or `kitseed`, or `dev` on anything but a loopback address. A command that must act as a person in production, such as an admin tool or a back-fill, is deliberately not offered. |
 | `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address other than the server's egress proxy (`VPS_EGRESS_PROXY`). |
 | `wallclock` | Loads the app's time zone from the embedded zone database, reads a date and time a person typed as an instant and refuses a time the clocks skip or repeat unless the app chooses one, gives a day's start and end (23 or 25 hours when the clocks change), and writes UTC stamps that sort as text and UTC times for calendar files. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
@@ -68,8 +68,7 @@ app should be built some other way.
 | `provisional` | Finds the decisions an unattended build marked `provisional:` for the author to confirm, and the hard-to-undo ones marked `provisional: HARD:`. kitlint and the declaration read them with it. |
 | `manifest` | Reads and validates `app.yaml` (an app with no website says `site: false`), and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
-| `teamstore` | Keeps each team's records in a SQLite file of its own, `<data>/teams/<team>/team.db`, and hands a request or a job the handle of its own team's file only. No function takes a team identifier: `Tx` and `Read` read the team from the context that the router or the job queue verified, and give the function a transaction or a `Reader`, never the `*sql.DB`. A file names its team and is refused in another team's folder, refuses `ATTACH`, `VACUUM INTO` and `load_extension`, migrates on its own when opened (`MigrateAll` migrates every file at start-up, and one team's failed migration marks only that team broken for a minute), refuses a Tx or Read while another is running for the same request or job, nested or from another goroutine (one connection, so it would wait for ever: make one Tx or Read at a time for each request, and run parallel queries inside one Read), refuses a link in place of a team folder or file, is closed after five idle minutes, and is held to 16 open handles, of which running jobs may hold half. `Ensure`, called by the router, is the only way a file is created. `NewID` makes the global record identifier. `CheckScope` compares the tables that `app.yaml` declares with those that exist, and refuses an undeclared table in the app's database, a team column in a `scope: app` table, and a table in the wrong place. Designed in `design-docs/proposals/file-per-team.md`; `ownership.NewWithStore` is the way an app starts with it: it checks the settings, runs `CheckScope` and `MigrateAll` before the app serves, and tells the router, which then creates a verified team's file on its first request, binds every write to the team without `BindTeam`, and adds the hidden `kit_team` field, `hx-headers` and a `kit-team` meta tag to each HTML page it sends. `kitlint` refuses table-creating SQL outside migrations, `ATTACH`, a second database opened, and a GET handler that writes, and `testkit.TwoFiles` puts a record in two real team files and fails when a route shows one team the other's record. `Ensure` creates at most `MaxTeams` files (default 1,000, or `KIT_TEAM_MAX`), counting those already present, and refuses a new team beyond that with `ErrTooManyTeams` and a log line. `kitlint` works from names and string literals, so it does not see SQL built at run time, a database opened through a helper in another package or by another name, or a write reached through an interface or a function value; it is a backstop for a mistake, and the server contains a hostile author. `Usage` counts the rows of each team table in the team's file (and records the team's row count and file size in `kit_team_stats`, which only the kit writes). `Expire` writes the team's row in `kit_team_tombstone`, deletes its jobs, waits for the requests and jobs holding the file, removes the team's folder and runs the `OnExpire` hooks; a tombstoned team gets a 403 and no file, until the coordinator calls `/_kit/team/clear` with the same token (`teams.PathClear`). A start-up sweep removes the folder of any tombstoned team that a restore has brought back. `EnqueueEachTeam` queues one job for each team that has a file, whether or not it holds a record, and the job's handler reaches only that team's file. `kitmutate` has a `team` arm for these apps, which hands the lookup the first team's file whoever asks, and `kitcompat -team-migrations <folder>` checks the team migrations as it checks the app's. |
-| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit attach a verified team, and without it a test that asks for one stops with a message that says so. |
+| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit act as a verified person, and without it a test that asks for one stops with a message that says so. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `wordfilter` | An optional check that refuses a submitted form when any text field holds a word from a short built-in list. An app switches it on with `WORD_FILTER=on`; with the setting absent it does nothing. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
@@ -178,7 +177,7 @@ data_class: personal
 
 An app that leaves `site` out, or writes `site: true`, is unchanged: it needs a
 `subdomain`, and its `port` defaults to 8080. With `site: false` the manifest
-refuses `subdomain`, `port`, `webhooks`, `roles`, `card_pages`, `members`, `records` and `teams`,
+refuses `subdomain`, `port`, `webhooks`, `roles`, `card_pages`, `members` and `records`,
 because nobody can reach the app to use them, and `SiteHost` returns `""`.
 `declaration.Build` accepts a nil router, or one that holds only `/healthz`,
 and refuses any other route. It writes the same fields as for any app, with
@@ -314,10 +313,10 @@ removes a key finished cleanly before relying on the removal.
 
 The assertion's identity claims are bound to their headers through one table
 in `gateway/assertion.go`. A claim the assertion does not carry binds its
-header to empty. The `team` claim has no header: the gateway sends the
-team only inside the assertion, and the router deletes any `Remote-Tenant`
-header on every route (see "Records kept apart for each team"). The
-verifier ignores claims it does not know, `uid` among them.
+header to empty. The verifier ignores claims it does not know, `uid`
+among them, and the `team` and `tenant` claims of the releases that had
+teams. The router deletes any `Remote-Team` or `Remote-Tenant` header on
+every route, so that no handler reads one.
 
 ### Testing with signed identity
 
@@ -538,9 +537,7 @@ refuse. An app that builds `mail.SMTP` itself is unchanged.
 `Mailer`. `Mailer.Send(ctx, msg)`, or `Mailer.SendTx(ctx, tx, msg)` to queue
 it in the same transaction as the write that calls for it, checks the message in the request
 (including the capture transport's rules) and enqueues it, so the request
-never waits on the mail server. The job keeps the request's team, so
-expiring a team deletes its unsent mail and the message is sent as that
-team. A temporary failure is retried; a 5xx reply or a refusal is not
+never waits on the mail server. A temporary failure is retried; a 5xx reply or a refusal is not
 (`jobs.Permanent`). The job is `jobs.Ephemeral`: once it is done or failed
 its payload is emptied (with SQLite's secure delete for that statement),
 and every error it records or logs is only its class.
@@ -552,10 +549,7 @@ address that is not a single service name or a private IP; a domain not
 under `.invalid`, `.test`, `.example` or `.localhost`; any address not
 exactly at that domain in plain ASCII; more than one recipient; at
 `demo.example.invalid`, a recipient that is not a persona's address
-(`first.last.suffix`); a message over 64 KiB; and in an app with teams,
-a message with no team. It writes the sending team as
-`X-Backbar-Workspace`, which the listener checks against the recipient's
-team. A 250 to the message's data counts as delivered, whatever
+(`first.last.suffix`); and a message over 64 KiB. A 250 to the message's data counts as delivered, whatever
 happens to the closing QUIT.
 
 ## Telling another app something
@@ -880,267 +874,62 @@ for the whole site rather than one person, and add a second limiter keyed on
 the device cookie where the app sets one. Never log the address with what
 the visitor sent.
 
-### Records kept apart for each team
+### Records outside a request
 
-An app that serves several groups who must never see one another's records,
-such as the teams of a demonstration, declares `teams` and names each
-table's team column:
+A `Scope` is for reading only. Never build an `UPDATE` or `DELETE` from one,
+because it admits rows that no grant may change, and kitlint warns about a
+function that takes a `Scope` and changes rows.
 
-```yaml
-teams:
-  label: Team
-records:
-  - table: requests
-    label: Requests
-    owner: author_email
-    team: team       # the team the gateway named when the record was added
-    read: managed:admin
-    change: managed:admin
-  - table: resources
-    label: Resources
-    team: team
-    baseline: true          # rows with a NULL team are seed data every team reads
-    read: public
-    change: role:admin
-    reason: Everyone in a team sees the resources they may book
-```
-
-`Check`, `Visible`, `Create`, `CreateUnder`, `CreateOnBehalf` and
-`Grant.Where` then confine every statement to the team in
-`gateway.From(ctx).Team`, which comes only from the `team` claim of the
-gateway's signed assertion, verified with its published key. The router
-reads the claim only once `ownership.New` has loaded an `app.yaml` that
-declares teams, so there is nothing to set by hand, and an app without
-teams never reads it. A `Remote-Tenant` header is deleted on every route
-and never read, whatever it holds. An absent claim means no team, and a
-claim that is not a team identifier (a lower-case letter, then up to 63
-lower-case letters, digits, hyphens or underscores) is refused with 401.
-Declare each team column `TEXT`:
-`ownership.New` refuses any other affinity, because SQLite would store
-teams such as `100` and `0100` as one number. Store a new record's team
-from the grant, beside its owner:
-
-```go
-g, err := s.own.Create(ctx, "requests")
-owner, _ := g.Owner("requests")
-team, err := g.Team("requests") // the person's team, never the form's
-_, err = db.ExecContext(ctx, `INSERT INTO requests(author_email, team, body) VALUES (?, ?, ?)`, owner, team, body)
-```
-
-A `Scope` is for reading only. Never build an `UPDATE` or `DELETE` from one:
-it admits rows no grant may change, such as the shared baseline, and kitlint
-warns about a function that takes a `Scope` and changes rows.
-
-A child table (`child_of`) names a team column of its own. `CreateUnder`
-checks the parent in the person's team, and the grant's `Team` is that
-team, so a child is always stored in its parent's team. A record added
-with `CreateOnBehalf` is stored in the team of the person who adds it,
-whatever address they name.
-
-Outside a request, `Unrestricted`'s `CreateFor` and `CreateUnderFor` give a
-grant that allows nothing on a team-scoped table (its accessors answer
-`ErrNoTeam`), so a webhook or a command cannot add a record that belongs
-to no team, or one every team would read. Use `CreateForTeam(owner,
-team)` or `CreateUnderForTeam(parentKey, owner, team)` with a team
-from the app's own data, such as `Job.Team`, never one from a request.
-`CreateUnderForTeam`'s `Under` also checks that the parent is in that
-team. To read or change one team's records outside a request, use
-`ScopeIn(team)` and `GrantIn(id, action, team)` rather than `Scope` and
-`Grant`, which cross every team. `Grant(id, ownership.Edit)` never
-reaches a baseline row: the baseline changes only through migrations and
-seed data.
-
-A job enqueued from a request keeps the person's team in a column of its
-own, never in the payload. The worker runs the handler with an identity that
-names only that team, so its `Check` and `Visible` calls are confined to
-it, and a `Key` is unique within a team. A `Key` may not hold the unit
-separator (`\x1f`). In every app, team-scoped or not, `jobs.New` adds a
-nullable column, still named `tenant`, to an existing `kit_jobs` table; an older release
-sharing the database during a deploy is unaffected.
-
-A job's handler runs with its team and with no person, whether `Enqueue` or
-`EnqueueEachTeam` queued it: the context names no address and holds no
-role. Every rule that names a person or a role, `private`, `managed:` and
+A job's handler runs with no person: the context names no address and holds
+no role. Every rule that names a person or a role, `private`, `managed:` and
 `role:`, therefore refuses inside the handler, and `Check` and `Visible` find
-only the records whose read mode is `public`, the records flagged for
-sharing by a read flag, and the team's shared baseline.
-Work that has to read or change other records for the team goes through an
-`Unrestricted` value, declared once at start-up with a reason that the records
-page publishes. Use `ScopeIn(job.Team)` to read or count the team's records,
-`GrantIn(id, ownership.Edit, job.Team)` to change one, and
-`CreateForTeam(owner, job.Team)` to add one for a person the app already
-knows. The queue never carries the person who enqueued the job, so a job
-that needs one person's records finds them from an identifier in its payload,
-with `ScopeIn`.
-
-`testkit.Keys` now lists seven identities, the administrator in another
-team (`testkit.Outsider`) among them; code that loops over it sees the
-outsider too.
-
-Key every cache with `id.TeamKey(...)`, which answers `ErrNoTeamKey`
-for an identity with no valid team, so such a request is answered without
-the cache rather than from a key every such identity would share. Each part
-is written with its length in front, so `TeamKey("a|b")` and
-`TeamKey("a", "b")` never collide. The access matrix needs a column
-headed Another team, whose cells all read `no`. testkit then:
-
-- seeds records in a second team and fails any response that carries
-  another team's record;
-- forges team fields into every form and checks the stored team;
-- seeds one baseline row in every baseline table and fails any request that
-  changes it;
-- sends a `Remote-Tenant` header naming the other team with every request,
-  which must change nothing;
-- tries signed team claims that are not team identifiers, which must be
-  refused with 401;
-- checks that `Seed` and `SeedUnder` stored the seeding identity's team,
-  and that a child is in its parent's team.
-
-The matrix of an app with teams runs signed: pass `Options.Signer` from
-`testkit.SignedIdentity`, whose assertions carry each identity's team.
-Every signed-in identity acts in `testkit.TeamA`, and the administrator in
-another team in `testkit.TeamB`. A visitor, the network and a card have
-no team, and so reach only baselines. `Seed` must handle every baseline
-table. kitmutate's `-ops` adds a `team`
-run that switches off only the team condition.
-
-The refusal runs the other way too. An app that declares no teams refuses to
-start (`ownership.ErrTeamsUndeclared`) when the server sets
-`GATEWAY_SENDS_TEAM=true`, because with no teams declared a rule such as
-`managed:admin` would cover every team's records. The message names what to
-add: a `teams:` section, a `team:` column on each table under `records`, and the
-migration. Machine sets the setting only for an app whose snippet carries the
-team marker, so an app that keeps no teams never has it; if one does, remove
-the setting from the app's settings on the server. The router backstops this for an app that never calls `ownership.New`: its
-`/healthz` answers 503, so a deploy keeps the previous release, and every gated
-request answers 503, when the setting is true and no manifest declared teams.
-The setting is `GATEWAY_SENDS_TEAM`. A nonempty `GATEWAY_SENDS_TENANT` is
-refused with a migration message; it no longer enables teams. Tests see what a server
-would: `testkit.SignedIdentity` sets the setting only when the app's `app.yaml`
-declares teams, so plain `go test` of an app without teams is unaffected.
-
-An app that declares teams refuses to start unless the server sets
-`GATEWAY_SENDS_TEAM=true`, which means that the gateway signs a team
-claim for this app, and `GATEWAY_ASSERTION=enforce`. Tests need both too;
-`testkit.SignedIdentity` sets them, so call it before `ownership.New`. The
-team column must be declared `TEXT` with the default collation: `COLLATE
-NOCASE` or `RTRIM`, or a generated column, is refused, because two
-different teams could then compare as equal.
-A forgotten change on the server is therefore a refused start rather than an
-open one.
-
-#### What these checks protect against
-
-The checks in the kit and in kitlint (the verified team and person, the refusal of `kittest` outside a `go test` command, the refusal of a `vendor` directory) protect against an honest but mistaken app author, who is often an AI model. They cannot stop a hostile author, who controls their own binary and can change anything inside it. Hostile apps are contained by Machine: each app runs in its own container with its own data, and the deploy-time image policy decides what may run. The kit does not try to close that gap in-process.
-
-#### Counting and expiring a team
-
-The coordinator that admits and evicts teams (in the demonstration, the
-Front desk) counts and deletes one team's records through two calls,
-derived from `app.yaml`:
-
-- `p.Usage(ctx, team)` counts the team's rows in every team-scoped table,
-  listing each table, zeros included;
-- `p.Expire(ctx, team)` deletes them in one transaction, children before
-  parents, together with the team's jobs in the queue on the same
-  database, stops the team's running jobs before and after, and returns
-  what it deleted. It never touches a baseline row or another team's. A
-  failure deletes nothing, and a second call deletes nothing more.
-
-`Expire` refuses, deleting nothing, while a child record stored in another
-team or in none belongs to one of the team's records, since `ON DELETE
-CASCADE` would delete it too (`ErrChildElsewhere`, naming the table). Both
-calls refuse a value that is not a team identifier (`ErrNoTeam`) and an
-app without teams (`ErrNotTeamScoped`). A store outside the declared tables,
-such as a cache keyed with `TeamKey`, registers `p.OnExpire(func(ctx,
-team) error)`; every hook runs after the commit, with no identity, even
-when one fails, and their errors are returned together.
-
-The coordinator reaches the calls through package `teams`, on a second
-listener that Caddy does not proxy:
-
-```go
-lc, err := teams.FromEnv(policy, log) // nil when KIT_TEAM_TOKEN is unset
-// ...
-serve.RunWith(ctx, serve.Options{Addr: ":8080", Handler: rt, Internal: lc})
-```
-
-It answers `POST /_kit/team/usage` and `POST /_kit/team/expire`, each
-with the URL-encoded form field `team` and nothing else, and the header
-`Authorization: Bearer <KIT_TEAM_TOKEN>` (at least 32 bytes, no white
-space, delivered through SOPS). The token is compared as a SHA-256 digest
-in constant time. A request that carries anything a browser or the proxy
-adds (`Origin`, `Cookie`, `Referer`, any `Sec-` header, `Via`,
-`X-Forwarded-*`, `Forwarded`, `X-Real-IP` or any `Remote-` header) is
-refused with 403. The answer is JSON, `no-store`. The listener's address
-is `KIT_INTERNAL_ADDR`, `:8081` by default; with `KIT_TEAM_TOKEN` unset
-there is no listener at all. The router answers 404 for every path under
-`/_kit` and refuses to register one, so no app route can be reached there.
-
-`Expire` also refuses (`ErrChildElsewhere`, answered 409 by the handler)
-when any other foreign key, from a declared table or not, would cascade
-into, or set NULL or a default on, a row outside the team. It stops the
-team's running jobs in this process only; during a blue/green overlap the
-other release's running job of the team stops when its lock renewal finds
-the job gone, within a third of the lock time.
-
-The server must put the coordinator and the app on an internal network of
-their own, which Caddy does not join, for this listener. The coordinator
-revokes the team's sessions at the gateway before it calls `expire`, and
-calls it again for every evicted team after a backup is restored.
+only the records whose read mode is `public` and the records flagged for
+sharing by a read flag. Work that has to read or change other records goes
+through an `Unrestricted` value, declared once at start-up with a reason that
+the records page publishes. The queue never carries the person who enqueued
+the job, so a job that needs one person's records finds them from an
+identifier in its payload. A job's `Key` may not hold the unit separator
+(`\x1f`). `jobs.New` adds a nullable column named `tenant` to an existing
+`kit_jobs` table; nothing writes or reads it, and it stays so that an older
+release sharing the database during a deploy or a rollback is unaffected.
 
 The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
 and reach a declared table only where a rule is `public` or names a card role.
 
-### Where each team's records live
-
-`teams:` takes `storage: files` for an app whose teams keep their records in a SQLite file of
-their own (package `teamstore`); the default, `rows`, is the layout with a team column on each
-table. With `files` a table under `records` lives in each team's file unless it says
-`scope: app` and gives a `reason:`, which puts it in the app's one database for every team to
-share. A table has no `team:` column and no `baseline:` then, because the file is the team, and
-a child table must be in the same scope as its parent, since a key cannot cross between files. A `scope: app` table may not use `private`, `managed:` or `on_behalf:`, which key a record on the person's address alone, the same in every team; only `public` and `role:<name>` are allowed, and `change: role:X` lets the holder of X in any one team change what every team sees.
-Where a table lives follows from the migration directory: the tables that the team migrations
-make are in the team files, and those that the app's own migrations make are in the app's
-database. `Store.CheckScope` runs at start-up, after the migrations, and refuses an app whose
-database holds a table that `app.yaml` does not declare `scope: app`, whose `scope: app` table
-has a column that holds a team, or whose declared tables are in the wrong place. An app with
-`storage: files` starts through `ownership.NewWithStore`.
-
-For an app with `storage: files`, set `router.Options.BindTeam`. The router then answers 409 to
-a write on a gated route that does not name the team the gateway signed, in the form field
-`kit_team` or the header `X-Kit-Team`, so that a form opened under one team and posted under
-another, or a hand-written form or `fetch` that leaves the binding out, is refused. Put
-`{{teamField}}` (`router.TeamField(ctx)`) in each form, and `hx-headers='{{teamHeaders}}'`
-(`router.TeamHeaders(ctx)`) on htmx requests.
+The router answers 404 for every path under `/_kit` and refuses to register
+one, so that the kit can use the prefix later without breaking an app.
 
 For load measurements, sample `policy.LoadCounters()` before and after the
-workload. This includes the shared handle and every team file this store
-opened successfully, including SQL used to identify and migrate a team file.
-Statement executions, connection-pool wait counts and durations, and slow
-transactions accumulate across idle closes, eviction, removal and reopen.
-`ProcessBusyRetries` covers all stores in the process and is counted once.
-Take both readings while the shared database is live. Subtract only when both
-are available and their `Lifetime` byte arrays match. Opening a team file
-temporarily makes a reading unavailable. If cancellation leaves a retired
-handle finishing a rollback, sampling resumes once its final counts are
-available. The store retains at most its configured open-handle limit of these
-outstanding retirements. Exceeding that bound, or a SQLite open returning no
-measurable handle, prevents complete readings for the rest of this store's
-lifetime.
+workload, and subtract only when both readings are available and their
+`Lifetime` byte arrays match. Statement executions, connection-pool wait
+counts and durations, and slow transactions accumulate for the life of the
+policy's database. `ProcessBusyRetries` covers every store in the process and
+is counted once. No query, argument or file name is reported.
+`sqlitex.Counters(db)` and `LogEvery` keep the single-handle measurements,
+the WAL's size and the longest transaction among them.
 
-A sample reads live handles in turn. Stop the measured work before the final
-sample when an exact interval count is required. The policy does not count
-unrelated database handles or startup scratch files. Its readings have no
-WAL-size gauge or longest-transaction interval. `sqlitex.Counters(db)` and
-`LogEvery` retain those single-handle measurements and their existing reset
-behavior. No query, argument, file name or team identity is reported.
+#### What these checks protect against
+
+The checks in the kit and in kitlint (the verified person, the refusal of `kittest` outside a `go test` command, the refusal of a `vendor` directory) protect against an honest but mistaken app author, who is often an AI model. They cannot stop a hostile author, who controls their own binary and can change anything inside it. Hostile apps are contained by Machine: each app runs in its own container with its own data, and the deploy-time image policy decides what may run. The kit does not try to close that gap in-process.
+
+#### Teams have been removed
+
+Teams, and the layout that kept each team's records in a file of its own,
+have been removed from Backbar. An organisation that needs separate records
+for each group runs a separate copy of the app for each group. An `app.yaml`
+that declares `teams`, `tenancy`, or a `team`, `baseline`, `scope` or
+`tenant` key on a table is refused when it is read, and an app whose server
+still sets `GATEWAY_SENDS_TEAM`, `GATEWAY_SENDS_TENANT`, `KIT_TEAM_TOKEN`,
+`KIT_TENANT_TOKEN` or `KIT_TEAM_MAX` refuses to start; remove the setting
+from the app's settings on the server. A `team` or `tenant` claim in the
+gateway's assertion is ignored, and the router deletes any `Remote-Team` or
+`Remote-Tenant` header on every route.
 
 ### Work assigned to one person
 
-A team's requests can have both a sender and an assigned worker. Add a nullable
-`TEXT` column with the ordinary SQLite collation in a team migration. Existing
+A request can have both a sender and an assigned worker. Add a nullable
+`TEXT` column with the ordinary SQLite collation in a migration. Existing
 rows start unassigned. An index on the column helps with the worker's list.
 
 ```yaml
@@ -1152,7 +941,7 @@ rows start unassigned. An index on the column helps with the worker's list.
   change: managed:admin
 ```
 
-An administrator can read and change the team's requests, including when they
+An administrator can read and change every request, including when they
 also hold the volunteer role. A volunteer can read, list, comment on and change
 requests assigned to their signed address. Their own unassigned submissions
 stay off their list. Other members keep access to the requests they sent.
@@ -1164,9 +953,9 @@ inside the store. Use `scope.WhereContext` for a list, `WhereAsContext` for an
 aliased table, and `grant.UnderContext(ctx, "comments")` for a child insert.
 Build the condition inside each store operation with that operation's request
 context. The accessor checks the caller then. At execution the SQL checks
-the current assignment and the identity stored in the team file. Keep the
-returned SQL and arguments within the request. Reusing them in another
-request on the same file would reuse the first caller's predicate.
+the current assignment against the person of the request that built it, and
+refuses the condition in any other request or job. Keep the returned SQL and
+arguments within the request.
 Reserve assignment changes for the signed manager route. Store a blank
 selection as SQL `NULL` and validate a named selection with
 `ownership.PlainAddress` before saving the normalized address.
@@ -1190,7 +979,7 @@ func confirm(ctx context.Context, tx *sql.Tx, grant ownership.Grant) error {
 Return the outcome of confirmation. Keep the thread on the ordinary read
 route and any audit entry in the same transaction as the state change.
 In the access matrix, write `assigned` in the volunteer's column for
-assigned work and `own` for confirmation. The standard file-backed runner
+assigned work and `own` for confirmation. The runner
 seeds the sender and assignment independently and tests two people with the
 volunteer role. The list includes the fixture marker for an assigned request.
 [The runnable example](testkit/assignedexample) covers these routes and their
@@ -1345,31 +1134,9 @@ person's record, a record that does not exist (which must answer exactly as
 another person's does), forged owner fields, the same requests as htmx
 fragments, and searches every response for a record its reader may not see.
 
-For `teams.storage: files`, give `Run` the same team store that you passed to
-`ownership.NewWithStore`. It opens both fixture teams before the first seed.
-In `Seed`, `SeedUnder` and `State`, pass `owner.Context(t.Context())` to the
-app's store. Use `DB` for a table declared `scope: app`.
-
-```go
-testkit.Run(t, "access-matrix.md", testkit.Options{
-	Handler: rt, Origin: origin, Manifest: m, Signer: signer,
-	DB: appDB, TeamStore: store, Seed: seed, SeedUnder: seedUnder,
-}, actions)
-```
-
-Write requests get the fixture person's team binding. After a create, the
-matrix looks for the marker in both files, including when the app refused
-the request. The runner repeats admitted actions with invalid assertions and
-writes with a stale team binding. A refusal must keep seeded records out of
-the response. Refused file-mode writes must leave the addressed record
-unchanged and save no new record with the request marker.
-The **Another team** cell stays `no`. That administrator may
-list and add records in their own team. On an action for a shared app table
-they hold all the ordinary roles, so the runner checks the permissions those
-roles have in the row. The [files example](testkit/filesexample) exercises a
-page that shows shared categories alongside the current team's requests.
-`Options.Queries` counts statements on the app database. The runner reports
-an error if asked to use it to measure lists with team files.
+When the matrix runs signed, a refused write must also leave the addressed
+record unchanged and save no new record with the request marker.
+`Options.Queries` counts statements on the app database.
 
 On a table with a `read_flag`, two more cells apply to reading. `flagged`
 allows the action on any flagged record and refuses it, with 404, on every
@@ -1578,27 +1345,6 @@ reviewer sees every one. The declaration covers that statement only, and a
 comment without a reason fails. The kit's own tables are skipped. Findings
 hold the statement with its literals replaced by `'?'`, never an argument.
 
-For an app with team files, compile the plan test with `-tags kittest` and
-open the store normally. After seeding, run its signed journeys inside
-`testkit.ObserveQueries(t, policy, fixtureTeams, testkit.PlanOptions{}, run)`.
-The policy comes from `ownership.NewWithStore`. Pass the fixture identities
-in the order you want their reports. Use an isolated store and join work
-started by the journey before returning. Capture freezes before analysis and
-the handles stay reserved until analysis finishes, so another observer cannot
-count the analysis queries. Every requested team and the app
-database must execute an eligible statement. The result covers those journeys.
-
-`report.App` and `report.Teams[i]` give execution and distinct statement
-counts. Each finding gives its level and the first-seen statement number,
-starting at one within that scope. The plan uses the most recent argument
-sample for that statement. Reports contain no SQL or values. Only single
-SELECT, WITH, INSERT, UPDATE, DELETE and REPLACE statements are planned.
-Transaction control and PRAGMAs are excluded. An incomplete capture returns
-an error, including unexpected teams, unsupported SQL or an exceeded bound.
-The limits are eight teams, 128 distinct statements per database, 16 KiB of
-SQL per statement, 128 parameters, 32 KiB per parameter, a shared 1 MiB
-capture budget and 256 findings. The observer cannot open a missing team file.
-
 #### Tests outside the matrix in the mutation run
 
 kitmutate runs every test in the app with one ownership check switched off,
@@ -1762,123 +1508,44 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
-## Upgrading to v0.30.0
+## Upgrading from v0.32
 
-The deprecated team-rename aliases have been removed as announced. Use the
-canonical names in the table under "Upgrading from v0.28". Package `tenancy`
-and the old Go fields and methods no longer compile. Rename `tenancy:` to
-`teams:` and each record's `tenant:` key to `team:` in `app.yaml`; the parser
-refuses the old keys and still refuses unknown fields.
+Teams, the file-per-team layout, noticeboard events and declared resources
+have been removed. Three things fall to an app that used them.
 
-Remove `GATEWAY_SENDS_TENANT` and use `GATEWAY_SENDS_TEAM` where the gateway
-signs team claims. A nonempty old setting stops ownership startup and makes
-the router's health and gated routes refuse requests, even when no manifest
-declares teams. This prevents a forgotten rename silently unscoping an app.
-An app with no team settings remains supported.
+First, remove `teams`, `tenancy`, `events` and `resources` from `app.yaml`,
+and the `team`, `baseline`, `scope` and `tenant` keys from each table under
+`records`. The manifest refuses each of them with a message that names it.
+An organisation that needs separate records for each group runs a separate
+copy of the app for each group, and an app that needs to tell another app
+something sends an ordinary HTTP POST to an address it reads from a setting.
 
-Rename `KIT_TENANT_TOKEN` to `KIT_TEAM_TOKEN`, and change coordinator requests
-to `/_kit/team/usage` and `/_kit/team/expire`. The old token setting is refused;
-the two old routes return 404. Verify the coordinator's actual settings and
-routes before adopting the release on a deployment.
+Second, remove `GATEWAY_SENDS_TEAM`, `GATEWAY_SENDS_TENANT`,
+`KIT_TEAM_TOKEN`, `KIT_TENANT_TOKEN`, `KIT_TEAM_MAX` and `KIT_INTERNAL_ADDR`
+from the app's settings on the server. A server that still sets any of the
+first five refuses to start the app, and the message names the setting.
 
-The signed `tenant` claim fallback and conflicting-claim refusal remain, as do
-`Remote-Tenant` stripping, `X-Backbar-Workspace`, and `kit_jobs.tenant`. Canonical
-lifecycle routes still accept a single `tenant` form field and return both
-`team` and `tenant`. Team-key encoding and deterministic seed streams also stay
-the same. No stored-data migration is required. Unmarked `Manifest.Resolve`
-and `Manifest.Deprecated` remain available.
+Third, remove the team columns from the app's tests: the **Another team**
+column of the access matrix, which testkit refuses, and any use of
+`testkit.TeamA`, `TeamB`, `Outsider`, `TwoFiles`, `ObserveQueries` or
+`Options.TeamStore`, which no longer compile. Assigned records and every
+other access rule work as before on the app's one database.
+
+The kit's own `kit_jobs` table keeps its `tenant` column, unwritten, so no
+migration runs and a rollback to the previous release still works.
 
 ## Upgrading from v0.29.0
 
 If the performance seeder uses `seed.As`, keep the call in `cmd/seed` and run
 `go run -tags perf,kitseed ./cmd/seed`. Build the server without `kitseed` or
-`kittest`. For a local `dev` build, bind the public listener to loopback. If
-the app also enables the coordinator listener, set
-`KIT_INTERNAL_ADDR=127.0.0.1:8081` so that it listens on loopback too.
+`kittest`. For a local `dev` build, bind the public listener to loopback.
 
 ## Upgrading from v0.28
 
-Three things fall to each existing app when it moves to v0.29.0.
-
-First, run the app's tests with `go test -tags kittest ./...`, in the Makefile
-and in CI. Only a build with that tag lets `testkit` attach a verified team, and
-a test that asks for one without the tag stops with a message that says so.
-
-Second, rename the server setting `GATEWAY_SENDS_TENANT` to
-`GATEWAY_SENDS_TEAM`. The fallback was retained in v0.29 and removed in
-v0.30.0. The old setting now produces a refusal that names its replacement.
-
-Third, declare the app's teams in `app.yaml`. An app that has no `teams:`
-section refuses to start when the server sets `GATEWAY_SENDS_TEAM=true`, and the
-message names the `teams:` section, the `team:` column and the migration to add.
-
-File-per-team storage is new in this release and is opt-in. An app that does
-nothing keeps the layout it has, with a team column on each table
-(`storage: rows`, the default). An app that wants each team's records in a
-SQLite file of its own sets `storage: files` under `teams:` and starts through
-`ownership.NewWithStore`; the section "Where each team's records live" says
-what that changes.
-
-A request's team (called a tenant or a workspace in older text) is now the one
-the router verified, and the job queue takes a job's team only from it. A
-context built with `gateway.WithIdentity` that names a team the context has
-not verified is refused by `Enqueue` and `EnqueueTx` with `jobs.ErrInvalid`, so
-an identity swapped in after the router cannot send a job into another team.
-In an app's tests, build contexts with `testkit`'s `Identity.Context`, which
-marks the team; `testkit` marks nothing outside a test binary. Work that
-concerns every team runs through `Policy.EnqueueEachTeam(ctx, queue, kind,
-payload)`, which queues one job for each team that holds a row, each with that
-team verified, so the handler sees that team alone.
-
-kitlint fails an app that declares teams for importing `testkit` from code
-that ships, dot-importing `gateway` or `ownership`, calling
-`gateway.WithIdentity`, importing `reflect` or `unsafe`, or importing a
-package outside the standard library, the kit, the app's own module and a
-short allowlist (`gopkg.in/yaml.v3`, `golang.org/x/`, the brand packs). The
-checks go by name and import, so they are a backstop and not a proof.
+Run the app's tests with `go test -tags kittest ./...`, in the Makefile and in
+CI. Only a build with that tag lets `testkit` act as a verified person, and a
+test that asks for one without the tag stops with a message that says so.
 `manifest.KitTables` lists, exactly, the tables the kit creates.
-
-Tenant and workspace were renamed team in v0.29. That version kept deprecated
-aliases for one release; v0.30.0 removes them. `kitlint all` still names the
-replacement when it recognises an old Go spelling, while the compiler rejects
-the removed API and manifest parsing rejects removed YAML keys.
-
-| Before | Now |
-| --- | --- |
-| package `tenancy` | package `teams` |
-| `gateway.Identity.Tenant`, `Assertion.Tenant()`, `Identity.TenantKey` | `Identity.Team`, `Assertion.Team()`, `Identity.TeamKey` |
-| `gateway.ValidTenant`, `TenantRe`, `ErrBadTenant`, `ErrNoTenantKey` | `ValidTeam`, `TeamRe`, `ErrBadTeam`, `ErrNoTeamKey` |
-| `gateway.RequireTenancy`, `TenancyRequired`, `EnvSendsTenant` | `RequireTeams`, `TeamsRequired`, `EnvSendsTeam` |
-| `ownership.SettingTenant`, `ErrNoTenant`, `ErrNotTenanted` | `SettingTeam`, `ErrNoTeam`, `ErrNotTeamScoped` |
-| `Policy.Tenanted()`, `Manifest.Tenanted()` | `TeamScoped()` |
-| `manifest.Tenancy`, `Manifest.Tenancy`, `Record.Tenant` | `Teams`, `Manifest.Teams`, `Record.Team` |
-| `CreateForTenant`, `CreateUnderForTenant`, `Grant.Tenant` | `CreateForTeam`, `CreateUnderForTeam`, `Grant.Team` |
-| `jobs.CancelTenant`, `Queue.ExpireTenant`, `Job.Tenant` | `CancelTeam`, `ExpireTeam`, `Job.Team` |
-| `mail.HeaderTenant`, `seed.Plan.Tenant` and `Tenants` | `mail.HeaderTeam`, `Plan.Team` and `Teams` |
-| `testkit.Identity.Tenant`, `TenantA`, `TenantB` | `Identity.Team`, `TeamA`, `TeamB` |
-| `tenancy:` and a record's `tenant:` in `app.yaml` | `teams:` and `team:` |
-| `KIT_TENANT_TOKEN` / `teams.EnvTokenTenant` | `KIT_TEAM_TOKEN` / `teams.EnvToken` |
-| `teams.PathUsageTenant`, `PathExpireTenant` | `PathUsage`, `PathExpire` |
-
-testkit's failure messages say team where they once said tenant. Update tests that match the old wording, and use the canonical sentinel errors with `errors.Is`.
-
-Three things on the wire do not change, because Interlock and the Front desk
-define them: the `Remote-Tenant` header, which the kit still deletes on every
-route beside `Remote-Team`; the `tenant` claim, which Interlock signs beside
-`team` for its own transition, and which the kit reads only when `team` is
-absent; and `X-Backbar-Workspace` on captured mail. Interlock sends no team
-header, so the kit reads none. The internal lifecycle listener answers
-`/_kit/team/usage` and `/_kit/team/expire`. It retains the form field `tenant`
-and carries the team as both `team` and `tenant` in its answer. The old route
-names and `KIT_TENANT_TOKEN` were removed in v0.30.0. The kit's own `kit_jobs`
-table keeps its `tenant` column, so no migration runs.
-
-Interlock signs both a `team` and a `tenant` claim, with the same value, for a
-transition period. The kit reads the `team` claim first and falls back to
-`tenant`, so an app on an older gateway keeps working. If the two claims are
-both present and differ, the kit refuses the request (the same refusal as a
-malformed claim) and reports it through the rate-limited warning, one line a
-minute.
 
 ## Upgrading from v0.15
 
@@ -1986,7 +1653,7 @@ repository. It runs the checks below.
 | Job | Checks | When |
 |---|---|---|
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks; govulncheck too, on the daily schedule and on demand only | Every push and pull request, and the app's daily schedule |
-| `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities. An app that declares teams runs with `GATEWAY_SENDS_TEAM=true` and, in the probe, the app's `testdata/dev-signing-keys.pub` | Every push and pull request |
+| `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities. | Every push and pull request |
 | `publish` | Refuses to publish while any `provisional: HARD:` line remains (see the provisional decisions above). Otherwise pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
 | `mutation` (only with the input `mutation-on-access-changes: true`) | `kitmutate`, as below, when the pull request changes `app.yaml`, `design-docs/access-matrix.md`, anything under `internal/store/`, or a Go line that names package `ownership` or package `access` | Pull requests only |
 | `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. A further run switches off the signature check on the signed identity assertion, and a matrix run with `testkit.SignedIdentity` must fail it too. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes. A child table's check that only matters over the whole table, on a list read through `VisibleUnder` under a parent the matrix's run of the parent's own check catches, is reported as guarded by parent and passes. A nested `app.yaml` that a package of the app embeds or reads is mutated in the same way, and its runs name the file | Weekly and on each release, from the app's own `mutation.yml` |

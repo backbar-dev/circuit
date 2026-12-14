@@ -20,6 +20,8 @@ not_capabilities:
     reason: The register's sources file for Backbar components.
   - path: internal/c1reviewer
     reason: Review regression tests, which are evidence for other capabilities.
+  - path: internal/removed
+    reason: Refuses the settings of teams, which were removed; its tests are evidence for the retired circuit.teams.
   - path: internal/c5reviewer
     reason: Review regression tests, which are evidence for other capabilities.
   - path: internal/c7reviewer
