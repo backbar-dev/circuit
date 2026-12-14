@@ -2,6 +2,7 @@ package main
 
 import (
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -72,9 +73,12 @@ func checkTeamFiles(root string, m *manifest.Manifest) ([]finding, error) {
 		}
 		rel, _ := filepath.Rel(root, path)
 		fset := token.NewFileSet()
-		f, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution)
+		f, err := parser.ParseFile(fset, rel, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return err
+		}
+		if !inServerBuild(f) {
+			return nil
 		}
 		files = append(files, file{rel, f, fset})
 		return nil
@@ -233,4 +237,34 @@ func writesInBody(body ast.Node, decls map[string][]*ast.FuncDecl, seen map[*ast
 		return true
 	})
 	return found
+}
+
+// inServerBuild reports whether a file can be part of the server that a
+// production build makes: Linux on amd64 or arm64, with no build tags. A file
+// that only a tagged build includes, such as a perf seeding tool built with
+// -tags perf, never runs on the server and may open the database files it
+// prepares. kitgate and serve refuse a server built with kittest.
+func inServerBuild(f *ast.File) bool {
+	for _, group := range f.Comments {
+		if group.Pos() >= f.Package {
+			break
+		}
+		for _, c := range group.List {
+			if !constraint.IsGoBuild(c.Text) {
+				continue
+			}
+			expr, err := constraint.Parse(c.Text)
+			if err != nil {
+				return true
+			}
+			return expr.Eval(func(tag string) bool {
+				switch tag {
+				case "linux", "unix", "amd64", "arm64", "gc":
+					return true
+				}
+				return strings.HasPrefix(tag, "go1.")
+			})
+		}
+	}
+	return true
 }

@@ -123,3 +123,33 @@ func TestTeamFilesOnlyForFileStorage(t *testing.T) {
 		t.Errorf("an app that keeps teams in rows got %v", got)
 	}
 }
+
+// A tool that only a tagged build includes never runs on the server, so its
+// own sqlitex.Open is not a second open; a file the server build includes is.
+func TestTeamFilesOpensCountOnlyServerFiles(t *testing.T) {
+	store := "package store\nimport \"github.com/backbar-dev/circuit/sqlitex\"\nvar db, _ = sqlitex.Open(\"app.db\")\n"
+	tool := func(build string) string {
+		return build + "\n\npackage main\nimport \"github.com/backbar-dev/circuit/sqlitex\"\nvar db, _ = sqlitex.Open(\"seed.db\")\n"
+	}
+	for build, want := range map[string]int{
+		"//go:build perf && (kitseed || kittest)": 0,
+		"//go:build kittest":                      0,
+		"//go:build linux":                        1,
+		"//go:build !windows":                     1,
+		"// no constraint":                        1,
+	} {
+		got := lintTeamFilesApp(t, teamFilesManifest, map[string]string{
+			"internal/store/store.go": store,
+			"cmd/seed/main.go":        tool(build),
+		})
+		n := 0
+		for _, f := range got {
+			if strings.Contains(f.msg, "called more than once") {
+				n++
+			}
+		}
+		if n != want {
+			t.Errorf("%s: %d second-open findings, want %d: %v", build, n, want, got)
+		}
+	}
+}
