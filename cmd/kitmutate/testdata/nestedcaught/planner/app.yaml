@@ -1,0 +1,12 @@
+name: planner
+title: Planner
+subdomain: planner
+data_class: personal
+roles:
+  - name: staff
+    label: Staff
+records:
+  - table: slots
+    label: Slots
+    read: role:staff
+    change: role:staff
