@@ -271,6 +271,12 @@ func WithIdentity(ctx context.Context, id Identity) context.Context {
 	return context.WithValue(ctx, ctxKey{}, id)
 }
 
+// WithoutIdentity returns ctx with no identity, whatever ctx carried, so that
+// From reports none. The job queue runs every job through it.
+func WithoutIdentity(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxKey{}, nil)
+}
+
 // From returns the identity the router attached. ok is false on public and
 // webhook routes, which carry none.
 func From(ctx context.Context) (Identity, bool) {

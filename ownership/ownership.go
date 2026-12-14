@@ -235,7 +235,11 @@ func (p *Policy) build(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*
 		if t.recordedBy != "" {
 			cols = append(cols, t.recordedBy)
 		}
-		if _, err := columnTypes(ctx, db, t.name, cols); err != nil {
+		have, err := columnTypes(ctx, db, t.name, cols)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if err := teamColumn(t.name, have); err != nil {
 			errs = append(errs, err)
 		}
 		if t.assignee.Column != "" {
@@ -292,6 +296,22 @@ func foreignKey(ctx context.Context, db *sql.DB, t, pt table) error {
 	if n == 0 {
 		return fmt.Errorf("ownership: %s.%s must reference %s(%s), such as %s INTEGER NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, so that a deleted %s record never leaves its children to the next record given its key",
 			t.name, t.parentCol, pt.name, pt.id, t.parentCol, pt.name, pt.id, pt.name)
+	}
+	return nil
+}
+
+// teamColumn refuses a declared table that still has a team or tenant
+// column. An app that kept teams in rows held every team's records in one
+// table, told apart only by that column. Removing the team keys alone would
+// show every group's records to every other group, so the app does not start
+// until the records are split into a copy of the app for each group and the
+// column is dropped.
+func teamColumn(tbl string, have map[string]string) error {
+	for col := range have {
+		switch strings.ToLower(col) {
+		case "team", "tenant":
+			return fmt.Errorf("ownership: %s still has a %s column, so the app does not start. Teams have been removed from Backbar: split the records into a separate copy of the app for each group, then drop the column", tbl, col)
+		}
 	}
 	return nil
 }

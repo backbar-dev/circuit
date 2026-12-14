@@ -83,6 +83,42 @@ func TestAJobRunsAsNobody(t *testing.T) {
 	}
 }
 
+// A queue started from a request's context still runs every job as nobody:
+// the run drops the verified person and the gateway's identity, so a job
+// never inherits the person whose request started the queue.
+func TestAJobDoesNotInheritTheStartingPerson(t *testing.T) {
+	db := openDB(t, dbPath(t))
+	q := newQueue(t, db, Options{})
+	type seen struct {
+		identity, person bool
+		token            bool
+	}
+	var mu sync.Mutex
+	var got []seen
+	q.Handle("sync", func(ctx context.Context, j Job) error {
+		_, id := gateway.From(ctx)
+		_, _, _, person := verified.Person(ctx)
+		mu.Lock()
+		got = append(got, seen{id, person, verified.Token(ctx) != nil})
+		mu.Unlock()
+		return nil
+	})
+	if _, _, err := q.Enqueue(context.Background(), "sync", nil); err != nil {
+		t.Fatal(err)
+	}
+	rctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user", "admin"}})), "a@example.org", "", []string{"user", "admin"})
+	ctx, cancel := context.WithCancel(rctx)
+	done := make(chan struct{})
+	go func() { _ = q.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	eventually(t, "the job ran", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if s := got[0]; s.identity || s.person || !s.token {
+		t.Fatalf("a job run under a request's context saw identity %v, person %v, token %v; want none, none and its own token", s.identity, s.person, s.token)
+	}
+}
+
 // Each run of a job carries a token of its own, so that a grant on an
 // assigned record made in one run cannot be used in another.
 func TestEachRunHasItsOwnToken(t *testing.T) {

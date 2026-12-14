@@ -1,5 +1,5 @@
-# Reviewer fixture for C1: the same app with NO teams declared. Its team
-# columns are ordinary columns, which the kit never reads.
+# Reviewer fixture for C1: the same app with NO teams declared. Its grp
+# columns, once the team columns, are ordinary columns.
 name: teamdemo
 title: Team demo
 subdomain: teamdemo

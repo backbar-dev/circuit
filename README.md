@@ -880,8 +880,9 @@ A `Scope` is for reading only. Never build an `UPDATE` or `DELETE` from one,
 because it admits rows that no grant may change, and kitlint warns about a
 function that takes a `Scope` and changes rows.
 
-A job's handler runs with no person: the context names no address and holds
-no role. Every rule that names a person or a role, `private`, `managed:` and
+A job's handler runs with no person, even when the queue was started from a
+request's context: the kit removes the gateway's identity and the verified
+person, so the context names no address and holds no role. Every rule that names a person or a role, `private`, `managed:` and
 `role:`, therefore refuses inside the handler, and `Check` and `Visible` find
 only the records whose read mode is `public` and the records flagged for
 sharing by a read flag. Work that has to read or change other records goes
@@ -922,7 +923,9 @@ that declares `teams`, `tenancy`, or a `team`, `baseline`, `scope` or
 `tenant` key on a table is refused when it is read, and an app whose server
 still sets `GATEWAY_SENDS_TEAM`, `GATEWAY_SENDS_TENANT`, `KIT_TEAM_TOKEN`,
 `KIT_TENANT_TOKEN` or `KIT_TEAM_MAX` refuses to start; remove the setting
-from the app's settings on the server. A `team` or `tenant` claim in the
+from the app's settings on the server. A table under `records` that still
+has a `team` or `tenant` column is refused at start too, because its rows
+may hold several groups' records; "Upgrading from v0.32" says what to do. A `team` or `tenant` claim in the
 gateway's assertion is ignored, and the router deletes any `Remote-Team` or
 `Remote-Tenant` header on every route.
 
@@ -1512,6 +1515,15 @@ back. Set the label back to `compatible` in the next release.
 
 Teams, the file-per-team layout, noticeboard events and declared resources
 have been removed. Three things fall to an app that used them.
+
+An app that kept its teams in rows, the default layout, holds every team's
+records in one database, told apart only by the team column. Removing the
+team keys alone would show every group's records to every other group. Such
+an app must first split its database into a separate copy for each group,
+and only then remove the keys and drop the team column. `ownership.New`
+refuses to start while a table under `records` still has a `team` or
+`tenant` column. An app that kept its teams in files starts each new copy
+with an empty database.
 
 First, remove `teams`, `tenancy`, `events` and `resources` from `app.yaml`,
 and the `team`, `baseline`, `scope` and `tenant` keys from each table under

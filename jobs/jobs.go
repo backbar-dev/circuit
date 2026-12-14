@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/verified"
 )
 
@@ -437,9 +438,11 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	q.mu.Lock()
 	h := q.handlers[j.Kind]
 	q.mu.Unlock()
-	// The kit marks each run with a token of its own, so that a grant on
-	// an assigned record made inside the job is held to this run.
-	jctx, cancel := context.WithCancel(verified.Mark(ctx))
+	// A job runs as nobody, even when the queue was started from a request:
+	// the kit drops the verified person and the gateway's identity. It marks
+	// each run with a token of its own, so that a grant on an assigned record
+	// made inside the job is held to this run.
+	jctx, cancel := context.WithCancel(verified.Mark(verified.Forget(gateway.WithoutIdentity(ctx))))
 	defer cancel()
 	renewDone := make(chan struct{})
 	go func() {

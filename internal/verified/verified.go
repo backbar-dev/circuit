@@ -60,6 +60,13 @@ func MarkPerson(ctx context.Context, email, card string, roles []string) context
 	return context.WithValue(ctx, personKey{}, person{email, card, append([]string(nil), roles...)})
 }
 
+// Forget returns ctx with no verified person, whatever ctx carried. The job
+// queue runs every job through it, so that a job never acts as the person
+// whose request started the queue.
+func Forget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, personKey{}, nil)
+}
+
 // Person returns the verified address, card label and roles. ok is false
 // when nothing verified a person was attached.
 func Person(ctx context.Context) (email, card string, roles []string, ok bool) {
