@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -146,43 +147,35 @@ func FuzzFromRequest(f *testing.F) {
 		if id.Email != "" && id.Domain() == "" {
 			t.Fatalf("accepted address %q without a domain", id.Email)
 		}
-		if id.Team != "" {
-			t.Fatalf("FromRequest read the team %q", id.Team)
-		}
 	})
 }
 
-func TestValidTeamAndHeaderIgnored(t *testing.T) {
-	req := func(teams ...string) *http.Request {
+// The team headers of the releases before teams were removed mean nothing:
+// FromRequest reads the same identity with or without them, even a
+// malformed or repeated one, and StripHeaders deletes both.
+func TestTeamHeadersIgnoredAndStripped(t *testing.T) {
+	req := func(header string, teams ...string) *http.Request {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set(HeaderEmail, "a@example.org")
 		r.Header.Set(HeaderRoles, "user")
 		for _, v := range teams {
-			r.Header.Add(HeaderTenant, v)
+			r.Header.Add(header, v)
 		}
 		return r
 	}
-	for _, good := range []string{"a", "ws-7f3a", "w0123456789abcdefghijklmnop", "t" + strings.Repeat("a", 63)} {
-		if !ValidTeam(good) {
-			t.Errorf("%q: refused", good)
+	want, err := FromRequest(req(HeaderTenant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{HeaderTenant, HeaderTeam} {
+		for _, v := range [][]string{{"ws-7f3a"}, {"100"}, {"a", "b"}, {""}} {
+			id, err := FromRequest(req(h, v...))
+			if err != nil || !reflect.DeepEqual(id, want) {
+				t.Fatalf("FromRequest with %s %q: %+v, %v", h, v, id, err)
+			}
 		}
 	}
-	// Anything SQLite could read as a number is refused, so that no column
-	// affinity can make two teams equal.
-	for _, bad := range []string{"", "100", "0100", "1e2", "0x64", "-1", "inf", "infinity", "nan", "Team-A", "a b", "a/b", strings.Repeat("a", 65), "-a", "_a", "a\x1fb", "a\x00", "{http.reverse_proxy.header.Remote-Tenant}", "а"} {
-		if ValidTeam(bad) {
-			t.Errorf("%q: accepted", bad)
-		}
-	}
-	// FromRequest never reads the team, so the header means nothing,
-	// even a malformed or repeated one.
-	for _, v := range [][]string{{"ws-7f3a"}, {"100"}, {"a", "b"}, {""}} {
-		id, err := FromRequest(req(v...))
-		if err != nil || id.Team != "" {
-			t.Fatalf("FromRequest with Remote-Tenant %q: %+v, %v", v, id, err)
-		}
-	}
-	r := req("ws-7f3a")
+	r := req(HeaderTenant, "ws-7f3a")
 	StripHeaders(r)
 	if r.Header.Get(HeaderTenant) != "" {
 		t.Fatal("StripHeaders left Remote-Tenant")
@@ -193,29 +186,5 @@ func TestValidTeamAndHeaderIgnored(t *testing.T) {
 	StripHeaders(r)
 	if len(r.Header.Values(HeaderTeam)) != 0 || len(r.Header.Values("remote-team")) != 0 {
 		t.Fatal("StripHeaders left Remote-Team")
-	}
-}
-
-func TestTeamKeySeparatesTeams(t *testing.T) {
-	key := func(id Identity, parts ...string) string {
-		k, err := id.TeamKey(parts...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return k
-	}
-	a, b := key(Identity{Team: "a"}, "list", "x"), key(Identity{Team: "b"}, "list", "x")
-	if a == b {
-		t.Fatalf("keys collide: %q %q", a, b)
-	}
-	if key(Identity{Team: "a"}, "b|c") == key(Identity{Team: "a"}, "b", "c") {
-		t.Fatal("parts are ambiguous")
-	}
-	// An identity with no team gets no key, so no two such identities can
-	// share a cache entry.
-	for _, id := range []Identity{{}, {Email: "a@example.org", Roles: []string{"user"}}, {Team: "0100"}} {
-		if k, err := id.TeamKey("list"); err != ErrNoTeamKey || k != "" {
-			t.Fatalf("%+v: %q, %v; want ErrNoTeamKey", id, k, err)
-		}
 	}
 }

@@ -7,51 +7,95 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/verified"
 	"github.com/backbar-dev/circuit/manifest"
 	"github.com/backbar-dev/circuit/sqlitex"
-	"github.com/backbar-dev/circuit/teamstore"
 )
 
-func assignmentFixture(t *testing.T) (*Policy, *teamstore.Store) {
+const assignmentManifest = `name: demo
+title: Demo
+subdomain: demo
+data_class: personal
+roles:
+  - name: volunteer
+    label: Volunteer
+  - name: admin
+    label: Administrator
+records:
+  - table: requests
+    label: Requests
+    assignee: {column: assignee_email, role: volunteer}
+    owner: author_email
+    read: managed:admin
+    change: managed:admin
+  - table: comments
+    label: Comments
+    child_of: requests
+    parent: request_id
+  - table: categories
+    label: Categories
+    reason: The categories are the same list for everyone
+    read: public
+    change: role:admin
+  - table: notes
+    label: Notes
+    child_of: requests
+    parent: request_id
+    read: role:admin
+    change: role:admin
+`
+
+const assignmentSchema = `
+CREATE TABLE requests (id TEXT PRIMARY KEY, author_email TEXT NOT NULL, body TEXT NOT NULL, assignee_email TEXT);
+CREATE TABLE comments (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id) ON DELETE CASCADE, body TEXT NOT NULL);
+CREATE TABLE categories (id TEXT PRIMARY KEY, label TEXT);
+CREATE TABLE notes (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id), body TEXT NOT NULL);
+`
+
+func assignmentFixture(t *testing.T) (*Policy, *sql.DB) {
 	t.Helper()
-	m := strings.Replace(filesManifest, "roles:\n", "roles:\n  - name: volunteer\n    label: Volunteer\n", 1)
-	m = strings.Replace(m, "    owner: author_email", "    assignee: {column: assignee_email, role: volunteer}\n    owner: author_email", 1)
-	m += "  - table: notes\n    label: Notes\n    child_of: requests\n    parent: request_id\n    read: role:admin\n    change: role:admin\n"
-	migrations := fstest.MapFS{
-		"0001_requests.sql":   filesMigrations["0001_requests.sql"],
-		"0002_assignment.sql": {Data: []byte("ALTER TABLE requests ADD COLUMN assignee_email TEXT; CREATE TABLE notes (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id), body TEXT NOT NULL);")},
+	t.Setenv(gateway.EnvAssertion, "enforce")
+	resetRegistry(t)
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	p, st, _ := filesSetupFor(t, m, migrations, "ws-a", "ws-b")
-	return p, st
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(assignmentSchema); err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Parse([]byte(assignmentManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(context.Background(), db, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, db
 }
 
 func TestAssignmentCheckedAtTheStatement(t *testing.T) {
-	p, st := assignmentFixture(t)
-	worker := gateway.Identity{Team: "ws-a", Email: "worker@example.org", Roles: []string{"user", "volunteer"}}
+	p, db := assignmentFixture(t)
+	worker := gateway.Identity{Email: "worker@example.org", Roles: []string{"user", "volunteer"}}
 	ctx := as(worker)
 	second := worker
 	second.Email = "other@example.org"
-	cross := worker
-	cross.Team = "ws-b"
 	member := worker
 	member.Roles = []string{"user"}
 	manager := worker
 	manager.Roles = []string{"user", "admin", "volunteer"}
-	write := func(c context.Context, query string, args ...any) {
+	write := func(query string, args ...any) {
 		t.Helper()
-		if err := st.Tx(c, func(tx *sql.Tx) error { _, err := tx.ExecContext(c, query, args...); return err }); err != nil {
+		if _, err := db.Exec(query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, c := range []context.Context{ctx, as(cross)} {
-		write(c, `INSERT INTO requests(id,author_email,assignee_email,body) VALUES ('r',?,?, 'resolved'),('mine',?,NULL,'resolved'),('peer',?,?, 'resolved')`, ownerA.Email, worker.Email, worker.Email, ownerA.Email, second.Email)
-		write(c, `INSERT INTO comments VALUES ('k','r','comment')`)
-		write(c, `INSERT INTO notes VALUES ('n','r','internal')`)
-	}
+	write(`INSERT INTO requests(id,author_email,assignee_email,body) VALUES ('r',?,?, 'resolved'),('mine',?,NULL,'resolved'),('peer',?,?, 'resolved')`, owner.Email, worker.Email, worker.Email, owner.Email, second.Email)
+	write(`INSERT INTO comments VALUES ('k','r','comment')`)
+	write(`INSERT INTO notes VALUES ('n','r','internal')`)
 	for _, tc := range []struct {
 		actor   gateway.Identity
 		key     string
@@ -61,12 +105,19 @@ func TestAssignmentCheckedAtTheStatement(t *testing.T) {
 		{worker, "r", Read, true}, {worker, "r", Edit, true}, {second, "r", Read, false}, {second, "peer", Edit, true},
 		{worker, "mine", Read, false}, {worker, "mine", Edit, false}, {worker, "mine", EditOwn, true}, {worker, "r", EditOwn, false},
 		{member, "r", Edit, false}, {member, "mine", Read, true}, {manager, "peer", Edit, true}, {manager, "peer", EditOwn, false},
-		{ownerA, "r", EditOwn, true},
+		{owner, "r", EditOwn, true},
 	} {
 		_, err := p.Check(as(tc.actor), "requests", tc.key, tc.action)
 		if (err == nil) != tc.allowed || (err != nil && !errors.Is(err, ErrNotFound)) {
 			t.Errorf("%s %v on %s with %v: %v", tc.actor.Email, tc.action, tc.key, tc.actor.Roles, err)
 		}
+	}
+	// A grant on an assigned record is held to the request or job that made
+	// it, so a context the kit never marked, which has neither, is refused
+	// even when it names the verified person.
+	unmarked := verified.MarkPerson(gateway.WithIdentity(context.Background(), worker), worker.Email, "", worker.Roles)
+	if _, err := p.Check(unmarked, "requests", "r", Read); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a context with no token read an assigned record: %v", err)
 	}
 	if _, err := p.Check(ctx, "notes", "n", Read); !errors.Is(err, ErrNotFound) {
 		t.Errorf("worker read an internal note: %v", err)
@@ -138,7 +189,7 @@ func TestAssignmentCheckedAtTheStatement(t *testing.T) {
 	if _, err = p.VisibleUnder(ctx, "comments", confirm); err == nil {
 		t.Error("EditOwn opened the thread")
 	}
-	for _, wrong := range []context.Context{as(second), as(cross), as(worker), verified.MarkPerson(ctx, worker.Email, "", member.Roles), gateway.WithIdentity(context.Background(), worker)} {
+	for _, wrong := range []context.Context{as(second), as(worker), unmarked, verified.MarkPerson(ctx, worker.Email, "", member.Roles), gateway.WithIdentity(context.Background(), worker)} {
 		_, _, err = read.WhereAsContext(wrong, "requests", Read, "r")
 		refused(err)
 		_, _, err = thread.WhereContext(wrong, "comments")
@@ -154,7 +205,7 @@ func TestAssignmentCheckedAtTheStatement(t *testing.T) {
 	}
 	// The accessor verified the request above. These returned fragments
 	// contain SQL and arguments for that request only. Executing them sees
-	// the live assignment and file identity, independently of the accessor.
+	// the live assignment, independently of the accessor.
 	type predicate struct {
 		from, where string
 		args        []any
@@ -175,32 +226,19 @@ func TestAssignmentCheckedAtTheStatement(t *testing.T) {
 	save("requests")(list.WhereContext(ctx, "requests"))
 	save("comments")(thread.WhereContext(ctx, "comments"))
 	save("requests")(add.UnderContext(ctx, "comments"))
-	count := func(c context.Context, want int) {
+	count := func(want int) {
 		t.Helper()
 		for _, q := range predicates {
 			var n int
-			if err := st.Read(c, func(rd teamstore.Reader) error {
-				return rd.QueryRowContext(c, "SELECT count(*) FROM "+q.from+" WHERE "+q.where, q.args...).Scan(&n)
-			}); err != nil || n != want {
+			if err := db.QueryRow("SELECT count(*) FROM "+q.from+" WHERE "+q.where, q.args...).Scan(&n); err != nil || n != want {
 				t.Errorf("count %s: got %d, %v; want %d", q.from, n, err, want)
 			}
 		}
 	}
-	count(ctx, 1)
-	count(as(cross), 0)
-	// A query embedding the condition may already use kit_team as a CTE
-	// name. That alias cannot stand in for the second file's metadata.
-	q := predicates[0]
-	var n int
-	crossCtx := as(cross)
-	if err := st.Read(crossCtx, func(rd teamstore.Reader) error {
-		return rd.QueryRowContext(crossCtx, "WITH kit_team(team) AS (VALUES ('ws-a')) SELECT count(*) FROM "+q.from+" WHERE "+q.where, q.args...).Scan(&n)
-	}); err != nil || n != 0 {
-		t.Errorf("file metadata shadowed: count %d, %v", n, err)
-	}
+	count(1)
 
-	write(ctx, `UPDATE requests SET assignee_email = ? WHERE id='r'`, second.Email)
-	count(ctx, 0)
+	write(`UPDATE requests SET assignee_email = ? WHERE id='r'`, second.Email)
+	count(0)
 	w, a, err := edit.WhereContext(ctx, "requests", Edit)
 	if err != nil {
 		t.Fatal(err)
@@ -209,16 +247,11 @@ func TestAssignmentCheckedAtTheStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Tx(ctx, func(tx *sql.Tx) error {
-		if e := Changed(tx.Exec("UPDATE requests SET body='changed' WHERE "+w, a...)); !errors.Is(e, ErrNotFound) {
-			t.Errorf("stale edit: %v", e)
-		}
-		if e := Changed(tx.Exec("INSERT INTO comments SELECT 'new',requests.id,'new' FROM requests WHERE "+under, ua...)); !errors.Is(e, ErrNotFound) {
-			t.Errorf("stale parent: %v", e)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	if e := Changed(db.Exec("UPDATE requests SET body='changed' WHERE "+w, a...)); !errors.Is(e, ErrNotFound) {
+		t.Errorf("stale edit: %v", e)
+	}
+	if e := Changed(db.Exec("INSERT INTO comments SELECT 'new',requests.id,'new' FROM requests WHERE "+under, ua...)); !errors.Is(e, ErrNotFound) {
+		t.Errorf("stale parent: %v", e)
 	}
 }
 
@@ -231,6 +264,10 @@ func TestAssigneeSchema(t *testing.T) {
 		{"worker TEXT", false}, {"assignee_email INTEGER", false}, {"assignee_email TEXT NOT NULL", false},
 		{"assignee_email TEXT DEFAULT 'worker@example.org'", false}, {"assignee_email TEXT COLLATE NOCASE", false},
 		{"assignee_email TEXT COLLATE RTRIM", false}, {"assignee_email TEXT GENERATED ALWAYS AS (author_email)", false},
+		// A comment cannot hide a collation: SQLite is asked, not the
+		// statement parsed.
+		{"-- the assigned address\n assignee_email TEXT COLLATE NOCASE", false},
+		{"assignee_email TEXT /* opaque */ COLLATE NOCASE", false},
 	} {
 		t.Run(tc.column, func(t *testing.T) {
 			db, err := sqlitex.Open(filepath.Join(t.TempDir(), "fixture.db"))
@@ -245,22 +282,25 @@ func TestAssigneeSchema(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Errorf("schema %q: %v", tc.column, err)
 			}
+			var n int
+			_ = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name LIKE 'kit_%'`).Scan(&n)
+			if n != 0 {
+				t.Errorf("schema %q: the probe index was left behind", tc.column)
+			}
 		})
 	}
 }
 
 func TestGoPolicyRefusesAmbiguousDeclarations(t *testing.T) {
-	p, st := assignmentFixture(t)
+	p, _ := assignmentFixture(t)
 	for _, tc := range []struct{ kind, name string }{
 		{"table", "requests"}, {"table", "comments"}, {"role", "admin"}, {"role", "volunteer"},
 	} {
 		t.Run(tc.kind+"-"+tc.name, func(t *testing.T) {
-			m, err := manifest.Parse([]byte(filesManifest))
+			m, err := manifest.Parse([]byte(assignmentManifest))
 			if err != nil {
 				t.Fatal(err)
 			}
-			m.Roles = append(m.Roles, manifest.RoleDecl{Name: "volunteer", Label: "Volunteer"})
-			m.Records[0].Assignee = &manifest.Assignee{Column: "assignee_email", Role: "volunteer"}
 			if tc.kind == "table" {
 				record, ok := m.RecordFor(tc.name)
 				if !ok {
@@ -273,7 +313,7 @@ func TestGoPolicyRefusesAmbiguousDeclarations(t *testing.T) {
 			} else {
 				m.Roles = append(m.Roles, manifest.RoleDecl{Name: tc.name, Card: true})
 			}
-			got, err := NewWithStore(t.Context(), p.db, st, m)
+			got, err := New(t.Context(), p.db, m)
 			if got != nil || err == nil || !strings.Contains(err.Error(), tc.name) || !strings.Contains(err.Error(), "declared twice") {
 				t.Errorf("ambiguous %s %s: %v, %v", tc.kind, tc.name, got, err)
 			}

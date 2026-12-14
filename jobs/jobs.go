@@ -22,21 +22,6 @@
 //     failing in the old one. Claims are single statements, so the old and
 //     new containers can both run workers against one database.
 //
-// Teams: in an app whose app.yaml declares teams, a job enqueued from a
-// request keeps the team of the person who made it, in a column of its
-// own, never in the payload. The worker runs the job with an identity that
-// names that team and nobody else (gateway.From in the handler), so the
-// job's ownership calls are confined to the team: it reads the team's
-// records whose read mode is public, those flagged for sharing by a read
-// flag, and the shared baseline. The identity
-// names no person either: it holds no address and no role, whether Enqueue
-// or ownership's EnqueueEachTeam queued the job, so the private, managed and
-// role rules refuse inside a handler. A job that must read or change other
-// records of its team uses an ownership.Unrestricted value, with ScopeIn,
-// GrantIn and CreateForTeam given Job.Team. A job that must add a record for
-// a named person takes the grant from CreateForTeam the same way. The queue never
-// reads a team from a payload, and a Key is unique within a team.
-//
 // The payload and the error text are stored in the database. Keep the
 // payload to identifiers (a record's ID, not its contents), and never put
 // a secret or a person's details in either. The queue never logs a payload.
@@ -56,7 +41,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/verified"
 )
 
@@ -67,9 +51,6 @@ type Job struct {
 	Payload []byte
 	Key     string // the idempotency key, or ""
 	Attempt int    // 1 on the first run
-	// Team is the team of the person whose request enqueued the job,
-	// or "" for none. The handler's context carries it as the identity.
-	Team string
 	// ephemeral is true for a job enqueued with Ephemeral.
 	ephemeral bool
 }
@@ -142,10 +123,11 @@ const schema = `CREATE TABLE IF NOT EXISTS kit_jobs (
 	ephemeral INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS kit_jobs_due ON kit_jobs (state, run_at);`
 
-// addTeam adds the team column to a kit_jobs table made before it
-// existed. An older release that shares the database during a deploy
-// leaves it NULL, so its jobs run with no team.
-func addTeam(ctx context.Context, db *sql.DB) error {
+// addTenant adds the tenant column to a kit_jobs table made before it
+// existed. The column held a job's team before teams were removed from
+// Backbar. Nothing writes or reads it now, but it stays in the schema so
+// that the previous release, which reads it, survives a rollback.
+func addTenant(ctx context.Context, db *sql.DB) error {
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('kit_jobs') WHERE name = 'tenant'`).Scan(&n); err != nil || n == 1 {
 		return err
@@ -165,10 +147,10 @@ func addEphemeral(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
-// teamSep separates a team from a Key in idem_key. No team
-// identifier can contain it, and Enqueue refuses a Key that does, so a job
-// with no team can never take a key a team's job holds.
-const teamSep = "\x1f"
+// keySep is the unit separator. The releases with teams wrote it between a
+// team and a Key in idem_key, and Enqueue still refuses a Key that holds
+// it, so that no Key can match one of those stored keys.
+const keySep = "\x1f"
 
 // New returns a queue on db, creating kit_jobs if needed.
 func New(ctx context.Context, db *sql.DB, o Options) (*Queue, error) {
@@ -196,7 +178,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Queue, error) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, err
 	}
-	if err := addTeam(ctx, db); err != nil {
+	if err := addTenant(ctx, db); err != nil {
 		return nil, err
 	}
 	if err := addEphemeral(ctx, db); err != nil {
@@ -312,7 +294,7 @@ func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payloa
 		return 0, false, fmt.Errorf("%w: kind %q", ErrInvalid, kind)
 	case len(payload) > MaxPayload:
 		return 0, false, fmt.Errorf("%w: payload of %d bytes is over %d", ErrInvalid, len(payload), MaxPayload)
-	case len(e.key) > 200 || strings.ContainsAny(e.key, "\x00\r\n"+teamSep):
+	case len(e.key) > 200 || strings.ContainsAny(e.key, "\x00\r\n"+keySep):
 		return 0, false, fmt.Errorf("%w: key", ErrInvalid)
 	case e.maxAttempts < 1 || e.maxAttempts > 100:
 		return 0, false, fmt.Errorf("%w: max attempts %d", ErrInvalid, e.maxAttempts)
@@ -320,37 +302,18 @@ func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payloa
 	if payload == nil {
 		payload = []byte{}
 	}
-	// The team comes only from the team the router or the queue verified,
-	// never from the payload, an option, or an identity a caller built with
-	// gateway.WithIdentity. An identity that names a team the context has
-	// not verified is refused, so a forged one cannot launder a job into
-	// another team.
-	team, _ := verified.Team(ctx)
-	if id0, ok := gateway.From(ctx); ok && id0.Team != "" && id0.Team != team {
-		return 0, false, fmt.Errorf("%w: the identity names a team that was not verified", ErrInvalid)
-	}
-	var teamArg any
-	if team != "" {
-		if !gateway.ValidTeam(team) {
-			return 0, false, fmt.Errorf("%w: team", ErrInvalid)
-		}
-		teamArg = team
-	}
 	var key any
 	if e.key != "" {
 		key = e.key
-		if team != "" {
-			key = team + teamSep + e.key
-		}
 	}
 	now := q.now().UnixMilli()
 	var id int64
 	err := db.QueryRowContext(ctx, `INSERT INTO kit_jobs
-		(kind, payload, idem_key, state, max_attempts, run_at, created_at, updated_at, tenant, ephemeral)
-		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
+		(kind, payload, idem_key, state, max_attempts, run_at, created_at, updated_at, ephemeral)
+		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)
 		ON CONFLICT (idem_key) DO NOTHING
 		RETURNING id`,
-		kind, payload, key, e.maxAttempts, now+e.delay.Milliseconds(), now, now, teamArg, e.ephemeral).Scan(&id)
+		kind, payload, key, e.maxAttempts, now+e.delay.Milliseconds(), now, now, e.ephemeral).Scan(&id)
 	if err == nil {
 		return id, true, nil
 	}
@@ -443,7 +406,7 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 	}
 	args = append(args, now, now)
 	var j Job
-	var key, team sql.NullString
+	var key sql.NullString
 	var maxAttempts int
 	err := q.db.QueryRowContext(ctx, `UPDATE kit_jobs
 		SET state = 'running', attempts = attempts + 1, locked_by = ?, locked_until = ?, updated_at = ?
@@ -451,8 +414,8 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 			WHERE kind IN (`+marks+`)
 			AND ((state = 'queued' AND run_at <= ?) OR (state = 'running' AND locked_until <= ?))
 			ORDER BY run_at, id LIMIT 1)
-		RETURNING id, kind, payload, idem_key, attempts, max_attempts, tenant, ephemeral`, args...).
-		Scan(&j.ID, &j.Kind, &j.Payload, &key, &j.Attempt, &maxAttempts, &team, &j.ephemeral)
+		RETURNING id, kind, payload, idem_key, attempts, max_attempts, ephemeral`, args...).
+		Scan(&j.ID, &j.Kind, &j.Payload, &key, &j.Attempt, &maxAttempts, &j.ephemeral)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -460,10 +423,6 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 		return Job{}, false, err
 	}
 	j.Key = key.String
-	if team.String != "" {
-		j.Team = team.String
-		j.Key = strings.TrimPrefix(j.Key, j.Team+teamSep)
-	}
 	if j.Attempt > maxAttempts {
 		// Reclaimed after its worker died during the final attempt.
 		q.finish(worker, j, "failed", 0, "the worker stopped during the final attempt")
@@ -478,27 +437,10 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	q.mu.Lock()
 	h := q.handlers[j.Kind]
 	q.mu.Unlock()
-	// A job with a team acts as nobody, in its team. A job without one
-	// runs with ctx as it is, as before teams existed.
-	base := ctx
-	if j.Team != "" {
-		base = verified.MarkJob(verified.Mark(gateway.WithIdentity(ctx, gateway.Identity{Team: j.Team}), j.Team))
-	} else {
-		// A job with no team names no team, whatever ctx carried.
-		base = verified.MarkJob(verified.Mark(ctx, ""))
-	}
-	jctx, cancel := context.WithCancel(base)
+	// The kit marks each run with a token of its own, so that a grant on
+	// an assigned record made inside the job is held to this run.
+	jctx, cancel := context.WithCancel(verified.Mark(ctx))
 	defer cancel()
-	if j.Team != "" {
-		done := trackRunning(q.db, j.Team, cancel)
-		defer done()
-		// An expiry between the claim and the line above found nothing to
-		// cancel; the job's row is then gone, so the job does not run.
-		var held int
-		if err := q.db.QueryRowContext(ctx, `SELECT count(*) FROM kit_jobs WHERE id = ? AND locked_by = ?`, j.ID, worker).Scan(&held); err != nil || held == 0 {
-			return
-		}
-	}
 	renewDone := make(chan struct{})
 	go func() {
 		defer close(renewDone)
@@ -668,107 +610,3 @@ func (q *Queue) Counts(ctx context.Context) (map[string]int, error) {
 	}
 	return out, rows.Err()
 }
-
-// runningByDB holds the cancel function of every running job that has a
-// team, by database and team, so that expiring a team stops its jobs
-// in every queue on that database at once.
-var (
-	runMu       sync.Mutex
-	runningByDB = map[*sql.DB]map[string]map[*context.CancelFunc]struct{}{}
-)
-
-func trackRunning(db *sql.DB, team string, cancel context.CancelFunc) (done func()) {
-	key := &cancel
-	runMu.Lock()
-	if runningByDB[db] == nil {
-		runningByDB[db] = map[string]map[*context.CancelFunc]struct{}{}
-	}
-	if runningByDB[db][team] == nil {
-		runningByDB[db][team] = map[*context.CancelFunc]struct{}{}
-	}
-	runningByDB[db][team][key] = struct{}{}
-	runMu.Unlock()
-	return func() {
-		runMu.Lock()
-		delete(runningByDB[db][team], key)
-		if len(runningByDB[db][team]) == 0 {
-			delete(runningByDB[db], team)
-		}
-		if len(runningByDB[db]) == 0 {
-			delete(runningByDB, db)
-		}
-		runMu.Unlock()
-	}
-}
-
-// CancelTeam cancels the context of every job of the team running in
-// this process on db, in any queue. ownership.Expire calls it before and
-// after it deletes the team's records and jobs, so that a running job
-// cannot write the team's records back. A handler must use the context it
-// is given for every write.
-func CancelTeam(db *sql.DB, team string) {
-	runMu.Lock()
-	var fns []context.CancelFunc
-	for k := range runningByDB[db][team] {
-		fns = append(fns, *k)
-	}
-	var ws []func(string)
-	for _, w := range watchers[db] {
-		ws = append(ws, *w)
-	}
-	runMu.Unlock()
-	for _, f := range fns {
-		f()
-	}
-	for _, w := range ws {
-		w(team)
-	}
-}
-
-// watchers are told of every CancelTeam on their database.
-var watchers = map[*sql.DB][]*func(string){}
-
-// WatchCancel calls f with the team each time CancelTeam runs for db,
-// such as when the team expires, for work a job has handed on outside the
-// queue (package events). It returns a function that stops the watch.
-func WatchCancel(db *sql.DB, f func(team string)) (stop func()) {
-	p := &f
-	runMu.Lock()
-	watchers[db] = append(watchers[db], p)
-	runMu.Unlock()
-	return func() {
-		runMu.Lock()
-		defer runMu.Unlock()
-		ws := watchers[db]
-		for i, w := range ws {
-			if w == p {
-				watchers[db] = append(ws[:i:i], ws[i+1:]...)
-				break
-			}
-		}
-		if len(watchers[db]) == 0 {
-			delete(watchers, db)
-		}
-	}
-}
-
-// ExpireTeam deletes every job of the team, whatever its state, cancels
-// those running, and returns how many it deleted. ownership.Expire already
-// does the same for the queue on the policy's database, so an app need not
-// call it; it is for a queue kept elsewhere. It refuses a value that is not
-// a team identifier.
-func (q *Queue) ExpireTeam(ctx context.Context, team string) (int64, error) {
-	if !gateway.ValidTeam(team) {
-		return 0, fmt.Errorf("%w: team", ErrInvalid)
-	}
-	CancelTeam(q.db, team)
-	defer CancelTeam(q.db, team)
-	res, err := q.db.ExecContext(ctx, `DELETE FROM kit_jobs WHERE tenant = ?`, team)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
-// WatchCancel is the package's WatchCancel for the queue's database.
-func (q *Queue) WatchCancel(f func(team string)) (stop func()) { return WatchCancel(q.db, f) }

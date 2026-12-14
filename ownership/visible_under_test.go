@@ -30,29 +30,25 @@ func scopeKeys(t *testing.T, db *sql.DB, sc Scope, table string) string {
 // VisibleUnder narrows Visible's scope to the records under the parent the
 // Grant names, inside the scope's own condition.
 func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
-	p, db := teamChildSetup(t)
-	if _, err := db.Exec(`INSERT INTO requests(id, author_email, team, body) VALUES (3, 'owner@example.org', 'ws-a', 'a2');
-		INSERT INTO comments(id, request_id, team, body) VALUES (4, 3, 'ws-a', 'c-a2')`); err != nil {
-		t.Fatal(err)
-	}
+	p, db := underSetup(t)
 	for _, a := range []Action{Read, Edit} {
-		g, err := p.Check(as(adminA), "requests", 1, a)
+		g, err := p.Check(as(admin), "requests", 1, a)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sc, err := p.VisibleUnder(as(adminA), "comments", g)
+		sc, err := p.VisibleUnder(as(admin), "comments", g)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := scopeKeys(t, db, sc, "comments"); got != "1" {
-			t.Errorf("%v: comments under request 1 are %q, want 1 (not 4, under request 3, nor 3, in another team)", a, got)
+			t.Errorf("%v: comments under request 1 are %q, want 1 (not 2 or 3, under requests 2 and 3)", a, got)
 		}
 		cond, _, _ := sc.Where("comments")
 		if !strings.Contains(cond, `"comments"."request_id" = ?`) {
 			t.Errorf("the scope's condition does not name the parent's key: %s", cond)
 		}
 	}
-	if got := visibleKeys(t, p, db, as(adminA), "comments"); got != "1,4" {
+	if got := visibleKeys(t, p, db, as(admin), "comments"); got != "1,2,3" {
 		t.Errorf("Visible changed: %q", got)
 	}
 }
@@ -60,8 +56,8 @@ func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
 // VisibleUnder takes only a Grant from Check on the child's own parent.
 func TestVisibleUnderRefusesEveryOtherGrant(t *testing.T) {
 	resetRegistry(t)
-	p, _ := teamChildSetup(t)
-	ctx := as(adminA)
+	p, _ := underSetup(t)
+	ctx := as(admin)
 	checked, err := p.Check(ctx, "requests", 1, Read)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +70,7 @@ func TestVisibleUnderRefusesEveryOtherGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loan, err := p.Create(ctx, "loans")
+	resource, err := p.Create(ctx, "resources")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,8 +82,8 @@ func TestVisibleUnderRefusesEveryOtherGrant(t *testing.T) {
 		"a Grant from Unrestricted":       {"comments", Everyone{table: "requests"}.Grant(1, Read)},
 		"a Grant from Create":             {"comments", created},
 		"a Grant from CreateUnder":        {"comments", under},
-		"a Grant on another table":        {"comments", loan},
-		"a table that is not a child":     {"loans", checked},
+		"a Grant on another table":        {"comments", resource},
+		"a table that is not a child":     {"resources", checked},
 		"a Grant for the child's own row": {"comments", mustReadGrant(t, p, ctx, "comments", 1)},
 	} {
 		if sc, err := p.VisibleUnder(ctx, c.table, c.g); err == nil {
@@ -106,4 +102,13 @@ func mustReadGrant(t *testing.T, p *Policy, ctx context.Context, table string, i
 		t.Fatal(err)
 	}
 	return g
+}
+
+func visibleKeys(t *testing.T, p *Policy, db *sql.DB, ctx context.Context, table string) string {
+	t.Helper()
+	sc, err := p.Visible(ctx, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return scopeKeys(t, db, sc, table)
 }

@@ -14,13 +14,8 @@
 package router
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"html/template"
 	"log/slog"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,11 +29,9 @@ import (
 	"github.com/backbar-dev/circuit/access"
 	"github.com/backbar-dev/circuit/frame"
 	"github.com/backbar-dev/circuit/gateway"
-	"github.com/backbar-dev/circuit/internal/teamfiles"
-	"github.com/backbar-dev/circuit/internal/teamsetting"
+	"github.com/backbar-dev/circuit/internal/removed"
 	"github.com/backbar-dev/circuit/internal/verified"
 	"github.com/backbar-dev/circuit/secure"
-	"github.com/backbar-dev/circuit/teamstore"
 	"github.com/backbar-dev/circuit/wordfilter"
 )
 
@@ -51,16 +44,6 @@ type Options struct {
 	// "https://bookings.example.org". Writes from any other origin are
 	// refused. Required.
 	PublicOrigin string
-	// BindTeam makes the router refuse every write on a gated route, in an app
-	// that declares teams, unless the request names the team it was made for
-	// and that is the team the gateway signed: in the form field kit_team
-	// (TeamField) or in the header X-Kit-Team (TeamHeaders). A form opened
-	// under one team, then posted after the person's team changed, or a
-	// hand-written form or fetch that leaves the binding out, is answered 409.
-	// An app whose teams keep their records in files has the binding on
-	// whatever this says, and the router adds the field and the header to its
-	// pages itself (ownership.NewWithStore records that the app is so).
-	BindTeam bool
 	// MaxBody caps every request body except a webhook's. Default 64 KiB.
 	MaxBody int64
 	// MaxWebhookBody caps a webhook body, in the app and in Caddy.
@@ -143,8 +126,8 @@ type Router struct {
 	// sealed is set by the first request; registering a route after that
 	// panics. Atomic, because requests are served concurrently.
 	sealed atomic.Bool
-	// teamless makes the refusal for a teamless app log once.
-	teamless sync.Once
+	// removedOnce makes the refusal of a removed setting log once.
+	removedOnce sync.Once
 	// shed bounds the requests answered at once; nil when switched off.
 	shed *shedder
 	// assert checks the signed identity assertion; its mode may be off.
@@ -201,16 +184,12 @@ func New(opts Options) *Router {
 	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if err := teamsetting.Check(); err != nil {
+		if err := removed.Check(); err != nil {
+			// A server still configured for a removed feature fails the
+			// health check, so that a deploy keeps the previous release.
+			// serve.RunWith and ownership.New refuse at start-up; this is
+			// the backstop for an app that starts its router some other way.
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		if !gateway.TeamsRequired() && gateway.SendsTeams() {
-			// The server says the gateway signs team claims, and no manifest
-			// declared teams: fail the health check, so that a deploy keeps
-			// the previous release. ownership.New refuses at start-up for an
-			// app that calls it; this is the backstop for one that does not.
-			http.Error(w, "the server sends team claims and app.yaml declares no teams", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("ok\n"))
@@ -243,7 +222,7 @@ func (rt *Router) Handle(pattern string, level access.Level, h http.Handler) {
 	}
 	method, path := splitPattern(pattern)
 	if KitPath(path) {
-		panic("router: " + pattern + " is under /_kit, which the kit keeps for its internal listener")
+		panic("router: " + pattern + " is under /_kit, which the kit keeps for itself")
 	}
 	if prev, ok := rt.levels[path]; ok && !prev.Equal(level) {
 		panic(fmt.Sprintf("router: %s is %s, but %s was already registered as %s; a path has one access level", pattern, level, path, prev))
@@ -299,9 +278,9 @@ func (rt *Router) words(h http.Handler) http.Handler {
 	return rt.opts.WordFilter.Guard(rt.opts.MaxBody, rt.opts.WordFilterRefused)(h)
 }
 
-// dropTeamHeader deletes Remote-Tenant and Remote-Team on every route. The gateway never
-// sends it (the team travels only in the signed assertion), so any copy
-// came from somewhere else, and nothing may read it.
+// dropTeamHeader deletes Remote-Tenant and Remote-Team on every route.
+// Teams have been removed from Backbar and the gateway never sends either,
+// so any copy came from somewhere else, and nothing may read it.
 func dropTeamHeader(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
@@ -319,8 +298,8 @@ func stripIdentity(h http.Handler) http.Handler {
 
 func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := teamsetting.Check(); err != nil {
-			rt.teamless.Do(func() {
+		if err := removed.Check(); err != nil {
+			rt.removedOnce.Do(func() {
 				lg := rt.opts.Log
 				if lg == nil {
 					lg = slog.Default()
@@ -335,43 +314,12 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusUnauthorized)
 			return
 		}
-		// The team comes only from the verified assertion's team claim,
-		// and only for an app whose app.yaml declares teams, which
-		// ownership.New records with gateway.RequireTeams; there is no
-		// option to forget. The dev stand-in carries its own team.
-		teamScoped := gateway.TeamsRequired()
-		if !teamScoped && gateway.SendsTeams() {
-			// The server says its gateway signs a team claim for this app,
-			// yet no manifest declared teams, so every team's records would
-			// be served alike. The router is built before ownership.New
-			// has run, so the refusal comes with the first gated request;
-			// ownership.New refuses at start-up for an app that calls it.
-			rt.teamless.Do(func() {
-				lg := rt.opts.Log
-				if lg == nil {
-					lg = slog.Default()
-				}
-				lg.Error("router: " + gateway.EnvSendsTeam + "=true says that the server's gateway signs a team claim for this app, but app.yaml declares no teams, so every gated request is refused. Add a teams: section and a team: column to each table under records, or remove the setting from the app's settings on the server")
-			})
-			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
-			return
-		}
-		if !id.Dev || !teamScoped {
-			id.Team = ""
-		}
 		mode := rt.assert.Mode()
 		if mode != gateway.AssertionOff && !id.Dev {
 			a, err := rt.assert.Verify(r)
 			switch {
 			case err == nil:
 				id.Reader = a.Reader
-				if teamScoped {
-					if id.Team, err = a.Team(); err != nil {
-						rt.assert.Report(r, err)
-						rt.opts.Deny(w, r, http.StatusUnauthorized)
-						return
-					}
-				}
 			case mode == gateway.AssertionEnforce:
 				rt.opts.Deny(w, r, http.StatusUnauthorized)
 				return
@@ -379,37 +327,11 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 				rt.assert.Report(r, err)
 			}
 		}
-		if teamScoped && !id.Dev && mode != gateway.AssertionEnforce {
-			// ownership.New refuses to start in this case; this is the
-			// second lock, for a router built without it.
-			rt.opts.Deny(w, r, http.StatusUnauthorized)
-			return
-		}
 		if !level.Allows(id) {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
-		files := teamfiles.Store()
-		if (rt.opts.BindTeam || files != nil) && teamScoped && id.Team != "" && !safeMethod(r.Method) {
-			if !rt.teamBound(r, id.Team) {
-				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				w.WriteHeader(http.StatusConflict)
-				_, _ = w.Write([]byte("This page was opened for a different team, or was not opened from this app. Reload the page and try again.\n"))
-				return
-			}
-		}
-		ctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Team), id.Email, id.Card, id.Roles)
-		if files != nil && teamScoped && id.Team != "" {
-			// The team's file is made on the first request of a team whose claim
-			// the gateway signed, and nowhere else.
-			if err := files.Ensure(ctx); err != nil {
-				rt.teamFileRefused(w, r, id.Team, err)
-				return
-			}
-			bw := &bindWriter{ResponseWriter: w, team: id.Team}
-			defer bw.finish()
-			w = bw
-		}
+		ctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id)), id.Email, id.Card, id.Roles)
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -435,9 +357,8 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if KitPath(r.URL.Path) {
-		// The kit's internal paths are served only on the internal
-		// listener (package teams), never on the app's router, whatever
-		// catch-all route the app registers.
+		// The kit keeps its paths for itself, and no app route answers
+		// under them, whatever catch-all route the app registers.
 		rt.opts.Deny(w, r, http.StatusNotFound)
 		return
 	}
@@ -473,8 +394,8 @@ func (rt *Router) Table() string {
 	return b.String()
 }
 
-// KitPath reports whether path is under /_kit, which the kit keeps for its
-// internal listener. The router answers 404 for every such request and
+// KitPath reports whether path is under /_kit, which the kit keeps for
+// itself. The router answers 404 for every such request and
 // refuses to register a route there.
 func KitPath(path string) bool {
 	p := strings.ToLower(path)
@@ -516,86 +437,4 @@ func (rt *Router) intoDesk(r *http.Request) (string, bool) {
 		RawPath: "/" + rt.opts.Frame.App() + p, RawQuery: r.URL.RawQuery}
 	u.Path, _ = url.PathUnescape(u.RawPath)
 	return u.String(), true
-}
-
-// BindField is the name of the form field that binds a form to its team, and
-// BindHeader the name of the header that does the same for a fetch or an htmx
-// request.
-const (
-	BindField  = "kit_team"
-	BindHeader = "X-Kit-Team"
-)
-
-func safeMethod(m string) bool {
-	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions || m == http.MethodTrace
-}
-
-// teamBound reports whether the write names the team the gateway signed. The
-// header counts when it is present. Otherwise the form field must be, in a
-// urlencoded or multipart body; a body of any other kind needs the header.
-func (rt *Router) teamBound(r *http.Request, team string) bool {
-	if vals := r.Header.Values(BindHeader); len(vals) > 0 {
-		return len(vals) == 1 && vals[0] == team
-	}
-	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	switch ct {
-	case "application/x-www-form-urlencoded":
-		if r.ParseForm() != nil {
-			return false
-		}
-		vals := r.PostForm[BindField]
-		return len(vals) == 1 && vals[0] == team
-	case "multipart/form-data":
-		if r.ParseMultipartForm(rt.opts.MaxBody) != nil {
-			return false
-		}
-		vals := r.MultipartForm.Value[BindField]
-		return len(vals) == 1 && vals[0] == team
-	}
-	return false
-}
-
-// TeamField returns the hidden form field that binds a form to the team of
-// the request that rendered it. Put it inside every form that writes, in an
-// app whose Options.BindTeam is set. It is empty for a request that names no
-// team.
-func TeamField(ctx context.Context) template.HTML {
-	team, _ := verified.Team(ctx)
-	if team == "" {
-		return ""
-	}
-	return template.HTML(`<input type="hidden" name="` + BindField + `" value="` + template.HTMLEscapeString(team) + `">`)
-}
-
-// TeamHeaders returns the JSON object for an htmx hx-headers attribute that
-// binds the request to the team of the request that rendered the page, such
-// as hx-headers='{{teamHeaders}}'. It is "{}" for a request that names no team.
-func TeamHeaders(ctx context.Context) string {
-	team, _ := verified.Team(ctx)
-	if team == "" {
-		return "{}"
-	}
-	b, _ := json.Marshal(map[string]string{BindHeader: team})
-	return string(b)
-}
-
-// teamFileRefused answers a request whose team's file could not be opened: a
-// team whose migration failed, or a file that cannot be opened, is refused
-// with a plain page, and the other teams are served as before.
-func (rt *Router) teamFileRefused(w http.ResponseWriter, r *http.Request, team string, err error) {
-	lg := rt.opts.Log
-	if lg == nil {
-		lg = slog.Default()
-	}
-	if errors.Is(err, teamstore.ErrTombstoned) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte("This team has been removed.\n"))
-		return
-	}
-	lg.Error("a team's file could not be opened", "team", team, "err", err)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Retry-After", "30")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write([]byte("Your team's records cannot be opened at the moment. Try again shortly.\n"))
 }

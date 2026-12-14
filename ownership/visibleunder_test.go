@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/manifest"
 	"github.com/backbar-dev/circuit/sqlitex"
 )
@@ -23,25 +24,20 @@ data_class: personal
 roles:
   - name: admin
     label: Administrator
-teams:
-  label: Team
 records:
   - table: requests
     label: Requests
     owner: author_email
-    team: team
     read: managed:admin
     change: managed:admin
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    team: team
   - table: notes
     label: Internal notes
     child_of: requests
     parent: request_id
-    team: team
     read: role:admin
     change: role:admin
   - table: replies
@@ -49,37 +45,34 @@ records:
     owner: author_email
     child_of: comments
     parent: comment_id
-    team: team
     read: private
     change: private
   - table: resources
     label: Resources
     owner: author_email
-    team: team
     read: private
     change: private
 `
 
-// Requests 1 and 2 are the owner's and the peer's in ws-a, 3 the owner's
-// address in ws-b. Comment n sits under request n; notes 1 and 2 under
-// requests 1 and 2. Replies 1 and 2 sit under comment 1, the owner's and
-// the peer's. Resource 1 is the owner's in ws-a.
+// Requests 1 and 3 are the owner's and 2 the peer's. Comment n sits under
+// request n; notes 1 and 2 under requests 1 and 2. Replies 1 and 2 sit
+// under comment 1, the owner's and the peer's. Resource 1 is the owner's.
 const underSchema = `
-CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);
-CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, team TEXT, body TEXT NOT NULL);
-CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, team TEXT, body TEXT NOT NULL);
-CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);
-CREATE TABLE resources (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);
-INSERT INTO requests(id, author_email, team, body) VALUES (1, 'owner@example.org', 'ws-a', 'r1'), (2, 'peer@example.org', 'ws-a', 'r2'), (3, 'owner@example.org', 'ws-b', 'r3');
-INSERT INTO comments(id, request_id, team, body) VALUES (1, 1, 'ws-a', 'c1'), (2, 2, 'ws-a', 'c2'), (3, 3, 'ws-b', 'c3');
-INSERT INTO notes(id, request_id, team, body) VALUES (1, 1, 'ws-a', 'n1'), (2, 2, 'ws-a', 'n2');
-INSERT INTO replies(id, comment_id, author_email, team, body) VALUES (1, 1, 'owner@example.org', 'ws-a', 'x1'), (2, 1, 'peer@example.org', 'ws-a', 'x2');
-INSERT INTO resources(id, author_email, team, body) VALUES (1, 'owner@example.org', 'ws-a', 'res1');
+CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, body TEXT NOT NULL);
+CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, body TEXT NOT NULL);
+CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE, author_email TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE resources (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, body TEXT NOT NULL);
+INSERT INTO requests(id, author_email, body) VALUES (1, 'owner@example.org', 'r1'), (2, 'peer@example.org', 'r2'), (3, 'owner@example.org', 'r3');
+INSERT INTO comments(id, request_id, body) VALUES (1, 1, 'c1'), (2, 2, 'c2'), (3, 3, 'c3');
+INSERT INTO notes(id, request_id, body) VALUES (1, 1, 'n1'), (2, 2, 'n2');
+INSERT INTO replies(id, comment_id, author_email, body) VALUES (1, 1, 'owner@example.org', 'x1'), (2, 1, 'peer@example.org', 'x2');
+INSERT INTO resources(id, author_email, body) VALUES (1, 'owner@example.org', 'res1');
 `
 
 func underSetup(t *testing.T) (*Policy, *sql.DB) {
 	t.Helper()
-	teamsEnv(t)
+	t.Setenv(gateway.EnvAssertion, "enforce")
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -145,12 +138,13 @@ func TestVisibleUnderConfinesToTheParent(t *testing.T) {
 		a      Action
 		want   string
 	}{
-		{"owner reads under own request", as(ownerA), 1, Read, "1"},
-		{"owner edits under own request", as(ownerA), 1, Edit, "1"},
-		{"admin reads under request 1", as(adminA), 1, Read, "1"},
-		{"admin reads under request 2", as(adminA), 2, Read, "2"},
-		{"admin edits under request 2", as(adminA), 2, Edit, "2"},
-		{"owner in ws-b under request 3", as(ownerB), 3, Read, "3"},
+		{"owner reads under own request", as(owner), 1, Read, "1"},
+		{"owner edits under own request", as(owner), 1, Edit, "1"},
+		{"admin reads under request 1", as(admin), 1, Read, "1"},
+		{"admin reads under request 2", as(admin), 2, Read, "2"},
+		{"admin edits under request 2", as(admin), 2, Edit, "2"},
+		{"owner under their other request", as(owner), 3, Read, "3"},
+		{"owner edits under their other request", as(owner), 3, Edit, "3"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustCheck(t, p, c.ctx, "requests", c.parent, c.a)
@@ -165,16 +159,16 @@ func TestVisibleUnderConfinesToTheParent(t *testing.T) {
 // read the notes, and only an author reads their replies.
 func TestVisibleUnderKeepsTheChildsRule(t *testing.T) {
 	p, db := underSetup(t)
-	g := mustCheck(t, p, as(ownerA), "requests", 1, Read)
-	if got := underKeys(t, p, db, as(ownerA), "notes", g); got != "" {
+	g := mustCheck(t, p, as(owner), "requests", 1, Read)
+	if got := underKeys(t, p, db, as(owner), "notes", g); got != "" {
 		t.Errorf("the owner reads notes %q under their request; notes are for administrators", got)
 	}
-	ga := mustCheck(t, p, as(adminA), "requests", 1, Read)
-	if got := underKeys(t, p, db, as(adminA), "notes", ga); got != "1" {
+	ga := mustCheck(t, p, as(admin), "requests", 1, Read)
+	if got := underKeys(t, p, db, as(admin), "notes", ga); got != "1" {
 		t.Errorf("the administrator reads notes %q, want 1", got)
 	}
-	gc := mustCheck(t, p, as(ownerA), "comments", 1, Read)
-	if got := underKeys(t, p, db, as(ownerA), "replies", gc); got != "1" {
+	gc := mustCheck(t, p, as(owner), "comments", 1, Read)
+	if got := underKeys(t, p, db, as(owner), "replies", gc); got != "1" {
 		t.Errorf("the owner reads replies %q under comment 1, want only their own, 1", got)
 	}
 }
@@ -183,17 +177,17 @@ func TestVisibleUnderKeepsTheChildsRule(t *testing.T) {
 // the person signed in now, not the one the grant was checked for.
 func TestVisibleUnderReplayedGrant(t *testing.T) {
 	p, db := underSetup(t)
-	gOwner := mustCheck(t, p, as(ownerA), "requests", 1, Read)
-	gAdmin := mustCheck(t, p, as(adminA), "requests", 1, Read)
+	gOwner := mustCheck(t, p, as(owner), "requests", 1, Read)
+	gAdmin := mustCheck(t, p, as(admin), "requests", 1, Read)
 	for _, c := range []struct {
 		name string
 		ctx  context.Context
 		g    Grant
 	}{
-		{"a peer in the same team with the owner's grant", as(peerA), gOwner},
-		{"the same address in another team", as(ownerB), gOwner},
-		{"an administrator in another team", as(adminB), gAdmin},
-		{"a person with no team", as(noTeam), gAdmin},
+		{"a peer with the owner's grant", as(peer), gOwner},
+		{"a peer with the administrator's grant", as(peer), gAdmin},
+		{"the network with the administrator's grant", as(network), gAdmin},
+		{"a break-glass card with the owner's grant", as(card), gOwner},
 		{"nobody signed in", context.Background(), gOwner},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -220,7 +214,7 @@ func TestVisibleUnderReplayedGrant(t *testing.T) {
 func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
 	resetRegistry(t)
 	p, _ := underSetup(t)
-	ctx := as(adminA)
+	ctx := as(admin)
 	every := Unrestricted("requests", "The reviewer's test of VisibleUnder refusing an Unrestricted grant")
 	create, err := p.Create(ctx, "requests")
 	if err != nil {
@@ -237,10 +231,9 @@ func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
 	}{
 		{"the zero Grant", "comments", Grant{}},
 		{"an Unrestricted grant", "comments", every.Grant(1, Read)},
-		{"an Unrestricted grant in a team", "comments", every.GrantIn(1, Read, "ws-a")},
 		{"a Create grant", "comments", create},
 		{"a CreateUnder grant", "replies", under},
-		{"a grant on another table", "comments", mustCheck(t, p, as(ownerA), "resources", 1, Read)},
+		{"a grant on another table", "comments", mustCheck(t, p, as(owner), "resources", 1, Read)},
 		{"a grant on a sibling child", "comments", mustCheck(t, p, ctx, "notes", 1, Read)},
 		{"a grant on the child itself", "comments", mustCheck(t, p, ctx, "comments", 1, Read)},
 		{"a grant on the grandparent", "replies", mustCheck(t, p, ctx, "requests", 1, Read)},
@@ -264,8 +257,8 @@ func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
 // rules: no other table's name, and not a parent's name as the alias.
 func TestVisibleUnderScopeIsForTheChild(t *testing.T) {
 	p, db := underSetup(t)
-	g := mustCheck(t, p, as(ownerA), "requests", 1, Read)
-	sc, err := p.VisibleUnder(as(ownerA), "comments", g)
+	g := mustCheck(t, p, as(owner), "requests", 1, Read)
+	sc, err := p.VisibleUnder(as(owner), "comments", g)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,20 +278,5 @@ func TestVisibleUnderScopeIsForTheChild(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("under an alias the scope read %d comments, want 1", n)
-	}
-}
-
-// A child row whose team differs from its parent's stays out of reach
-// under the parent, as it does under Visible.
-func TestVisibleUnderOddTeamChild(t *testing.T) {
-	p, db := underSetup(t)
-	if _, err := db.Exec(`INSERT INTO comments(id, request_id, team, body) VALUES (9, 1, 'ws-b', 'odd')`); err != nil {
-		t.Fatal(err)
-	}
-	for _, ctx := range []context.Context{as(ownerA), as(adminA)} {
-		g := mustCheck(t, p, ctx, "requests", 1, Read)
-		if got := underKeys(t, p, db, ctx, "comments", g); got != "1" {
-			t.Errorf("comments under request 1: %q, want 1", got)
-		}
 	}
 }

@@ -7,7 +7,7 @@
 // before C1, and must not be regenerated on the C1 branch.
 //
 // This file uses only API that exists on main, so it compiles there. It
-// runs in its own binary, which never loads a teams manifest.
+// runs in its own binary.
 package plain_test
 
 import (
@@ -200,8 +200,7 @@ func TestGoldenConditionsAreUnchanged(t *testing.T) {
 }
 
 // A plain app needs no new setting to start.
-func TestPlainAppStartsWithoutTeamsSettings(t *testing.T) {
-	t.Setenv("GATEWAY_SENDS_TENANT", "")
+func TestPlainAppStartsWithoutNewSettings(t *testing.T) {
 	t.Setenv(gateway.EnvAssertion, "off")
 	plainPolicy(t)
 }

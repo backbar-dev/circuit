@@ -3,7 +3,6 @@
 package ownership
 
 import (
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/backbar-dev/circuit/gateway"
-	"github.com/backbar-dev/circuit/teamstore"
 )
 
 // The root is checked once, before it changes hands. Only operations on
@@ -19,8 +17,8 @@ import (
 func TestMutationSeesAssignmentThroughAChild(t *testing.T) {
 	for _, arm := range []string{opAssignee, opAssigneeRole} {
 		t.Run(arm, func(t *testing.T) {
-			p, st := assignmentFixture(t)
-			actor := gateway.Identity{Team: "ws-a", Email: "worker@example.org", Roles: []string{"user"}}
+			p, db := assignmentFixture(t)
+			actor := gateway.Identity{Email: "worker@example.org", Roles: []string{"user"}}
 			next := "worker@example.org"
 			if arm == opAssignee {
 				actor.Roles = append(actor.Roles, "volunteer")
@@ -29,7 +27,7 @@ func TestMutationSeesAssignmentThroughAChild(t *testing.T) {
 			ctx := as(actor)
 			write := func(stmt string, args ...any) {
 				t.Helper()
-				if err := st.Tx(ctx, func(tx *sql.Tx) error { _, err := tx.ExecContext(ctx, stmt, args...); return err }); err != nil {
+				if _, err := db.ExecContext(ctx, stmt, args...); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -62,9 +60,7 @@ func TestMutationSeesAssignmentThroughAChild(t *testing.T) {
 						t.Fatal(err)
 					}
 					var n int
-					err = st.Read(ctx, func(rd teamstore.Reader) error {
-						return rd.QueryRowContext(ctx, "SELECT count(*) FROM comments AS c WHERE "+w, args...).Scan(&n)
-					})
+					err = db.QueryRowContext(ctx, "SELECT count(*) FROM comments AS c WHERE "+w, args...).Scan(&n)
 					if err != nil || off != (n == 1) {
 						t.Errorf("child list with mutation %t: %d, %v", off, n, err)
 					}

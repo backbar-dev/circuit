@@ -44,23 +44,10 @@ const (
 	Network = "network"
 	// Card is a break-glass card's session.
 	Card = "card"
-	// Outsider is an administrator in another team, for an app whose
-	// app.yaml declares teams. Its column is required then and refused
-	// otherwise, and every cell in it reads no: nothing the outsider does
-	// reaches a record of the team the other identities share.
-	Outsider = "outsider"
-)
-
-// The teams the fixture identities act in, for an app that declares
-// teams: every identity that is signed in acts in TeamA, except the
-// Outsider, who acts in TeamB.
-const (
-	TeamA = "tenant-a"
-	TeamB = "tenant-b"
 )
 
 // Keys lists the identities in the order the matrix's columns take.
-var Keys = []string{Owner, Peer, Admin, Anonymous, Network, Card, Outsider}
+var Keys = []string{Owner, Peer, Admin, Anonymous, Network, Card}
 
 // Identity is one fixture identity.
 type Identity struct {
@@ -73,9 +60,6 @@ type Identity struct {
 	Roles []string
 	// CardLabel is the break-glass card's label, for Card.
 	CardLabel string
-	// Team is the team the gateway names, or "" for none. Seed must
-	// use its verified context for a team file, or store it in the team column for rows.
-	Team string
 }
 
 // Named reports whether the identity is a signed-in person, who can own
@@ -97,15 +81,12 @@ func (i Identity) Sign(r *http.Request) {
 	if len(i.Roles) > 0 {
 		r.Header.Set(gateway.HeaderRoles, strings.Join(i.Roles, ","))
 	}
-	if team := i.Team; team != "" {
-		r.Header.Set(gateway.HeaderTenant, team)
-	}
 }
 
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...), Team: i.Team}
+	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...)}
 }
 
 // Context returns ctx carrying the identity, as a handler would receive it.
@@ -114,7 +95,7 @@ func (i Identity) Context(ctx context.Context) context.Context {
 		return ctx
 	}
 	g := i.Gateway()
-	return verified.MarkForTest(gateway.WithIdentity(ctx, g), g.Team, g.Email, g.Card, g.Roles)
+	return verified.MarkForTest(gateway.WithIdentity(ctx, g), g.Email, g.Card, g.Roles)
 }
 
 // Identities builds the six fixture identities. userRoles are the roles

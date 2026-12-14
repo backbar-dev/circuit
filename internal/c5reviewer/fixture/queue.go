@@ -110,13 +110,12 @@ type Row struct {
 	State     string
 	Attempts  int
 	LastError sql.NullString
-	Team      sql.NullString
 }
 
 // Rows returns every kit_jobs row of kind ("" for all).
 func Rows(t *testing.T, db *sql.DB, kind string) []Row {
 	t.Helper()
-	q := `SELECT id, kind, payload, state, attempts, last_error, tenant FROM kit_jobs`
+	q := `SELECT id, kind, payload, state, attempts, last_error FROM kit_jobs`
 	var args []any
 	if kind != "" {
 		q += ` WHERE kind = ?`
@@ -130,7 +129,7 @@ func Rows(t *testing.T, db *sql.DB, kind string) []Row {
 	var out []Row
 	for rs.Next() {
 		var r Row
-		if err := rs.Scan(&r.ID, &r.Kind, &r.Payload, &r.State, &r.Attempts, &r.LastError, &r.Team); err != nil {
+		if err := rs.Scan(&r.ID, &r.Kind, &r.Payload, &r.State, &r.Attempts, &r.LastError); err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, r)
@@ -138,18 +137,17 @@ func Rows(t *testing.T, db *sql.DB, kind string) []Row {
 	return out
 }
 
-// InTeam is a request context for a member of team.
-func InTeam(team string) context.Context {
-	return verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{
-		Email: "member@" + Domain, Roles: []string{"user"}, Team: team,
-	}), team)
+// InRequest is a request context for a signed-in member.
+func InRequest() context.Context {
+	id := gateway.Identity{Email: "member@" + Domain, Roles: []string{"user"}}
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id)), id.Email, "", id.Roles)
 }
 
 // RawDump returns every byte stored in kit_jobs, as text, so a test can
 // look for an address or a phrase in any column (payload, last_error, key).
 func RawDump(t *testing.T, db *sql.DB) string {
 	t.Helper()
-	rs, err := db.Query(`SELECT quote(kind)||quote(payload)||quote(idem_key)||quote(last_error)||quote(tenant), payload, coalesce(last_error, '') FROM kit_jobs`)
+	rs, err := db.Query(`SELECT quote(kind)||quote(payload)||quote(idem_key)||quote(last_error), payload, coalesce(last_error, '') FROM kit_jobs`)
 	if err != nil {
 		t.Fatal(err)
 	}

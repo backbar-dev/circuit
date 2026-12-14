@@ -5,11 +5,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -184,9 +184,9 @@ func TestAnonymousRoutesNeverSeeIdentity(t *testing.T) {
 	}
 }
 
-// The gateway's identity contract reserves Remote-Tenant. A copy a client
-// sends never reaches a public or webhook handler, ahead of teams, even
-// sent twice or in another case.
+// Remote-Tenant and Remote-Team named a team before teams were removed from
+// Backbar. A copy a client sends never reaches a public or webhook handler,
+// even sent twice or in another case.
 func TestPublicAndWebhookRoutesNeverSeeRemoteTeam(t *testing.T) {
 	var seen []string
 	rt := New(Options{PublicOrigin: origin})
@@ -604,19 +604,18 @@ func TestCaddyRoleDeclarations(t *testing.T) {
 	}
 }
 
-// The router takes the team only from the verified assertion's team
-// claim, and only once ownership.New has loaded an app.yaml that declares
-// teams, which it records with gateway.RequireTeams. That record is set
-// once for the process, so the half of this test that needs it runs in a
-// child process. A Remote-Tenant header is deleted on every route and never
-// read.
-func TestTeamsFollowsTheManifest(t *testing.T) {
+// A request that carries the headers and signed claims that named a team
+// before teams were removed is served exactly as one without them, in every
+// assertion mode: the headers never reach the handler, gated or public, and
+// the identity is the same. Malformed values change nothing either.
+func TestTeamHeadersAndClaimsAreIgnored(t *testing.T) {
 	k := signedid.Generate()
 	type sent struct {
-		code              int
-		team, hdr, public string
+		code        int
+		id          gateway.Identity
+		hdr, public string
 	}
-	send := func(mode gateway.AssertionMode, claim string, headers ...string) sent {
+	send := func(mode gateway.AssertionMode, claims string, headers ...string) sent {
 		var v *gateway.Verifier
 		if mode != gateway.AssertionOff {
 			var err error
@@ -628,22 +627,26 @@ func TestTeamsFollowsTheManifest(t *testing.T) {
 		rt := New(Options{PublicOrigin: origin, App: "notes", Assertion: v})
 		var out sent
 		rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
-			id, _ := gateway.From(r.Context())
-			out.team, out.hdr = id.Team, r.Header.Get(gateway.HeaderTenant)
+			out.id, _ = gateway.From(r.Context())
+			out.hdr = strings.Join(append(r.Header.Values(gateway.HeaderTenant), r.Header.Values(gateway.HeaderTeam)...), ",")
 		})
 		rt.HandleFunc("GET /open", access.Public("a test page anyone may open"), func(w http.ResponseWriter, r *http.Request) {
-			out.public = strings.Join(r.Header.Values(gateway.HeaderTenant), ",")
+			out.public = strings.Join(append(r.Header.Values(gateway.HeaderTenant), r.Header.Values(gateway.HeaderTeam)...), ",")
 		})
 		req := func(path string) *http.Request {
 			r := httptest.NewRequest("GET", path, nil)
 			r.Header.Set(gateway.HeaderEmail, "u@example.net")
 			r.Header.Set(gateway.HeaderUser, "u@example.net")
 			r.Header.Set(gateway.HeaderRoles, "user")
-			c := signedid.NewClaims("notes", "u@example.net", "user", "person", time.Now())
-			c.Team = claim
-			r.Header.Set(gateway.HeaderAssertion, k.Mint(c))
+			base, err := json.Marshal(signedid.NewClaims("notes", "u@example.net", "user", "person", time.Now()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := append(base[:len(base)-1:len(base)-1], claims+"}"...)
+			r.Header.Set(gateway.HeaderAssertion, k.MintRaw(`{"alg":"EdDSA","typ":"JWT","kid":"`+k.KID+`"}`, body))
 			for _, h := range headers {
 				r.Header.Add(gateway.HeaderTenant, h)
+				r.Header.Add(gateway.HeaderTeam, h)
 			}
 			return r
 		}
@@ -653,138 +656,55 @@ func TestTeamsFollowsTheManifest(t *testing.T) {
 		rt.ServeHTTP(httptest.NewRecorder(), req("/open"))
 		return out
 	}
-	if os.Getenv("ROUTER_TEAMS_CHILD") == "1" {
-		gateway.RequireTeams()
-		enf := gateway.AssertionEnforce
-		// The normal case: a claim and no header.
-		if got := send(enf, "ws-a"); got.code != 200 || got.team != "ws-a" {
-			t.Errorf("a team claim: %+v; want 200 and ws-a", got)
-		}
-		// A header never names the team, and never reaches the handler.
-		for _, h := range [][]string{{"ws-b"}, {""}, {"{http.reverse_proxy.header.Remote-Tenant}"}, {"ws-a", "ws-b"}} {
-			if got := send(enf, "ws-a", h...); got.code != 200 || got.team != "ws-a" || got.hdr != "" || got.public != "" {
-				t.Errorf("claim ws-a with Remote-Tenant %q: %+v; want 200, ws-a and no header", h, got)
-			}
-			if got := send(enf, "", h...); got.code != 200 || got.team != "" || got.hdr != "" {
-				t.Errorf("no claim with Remote-Tenant %q: %+v; want 200 and no team", h, got)
-			}
-		}
-		// A claim that is not a team identifier is refused.
-		for _, bad := range []string{"100", "Ws-A", "{http.reverse_proxy.header.Remote-Tenant}"} {
-			if got := send(enf, bad); got.code != 401 {
-				t.Errorf("claim %q: %d, want 401", bad, got.code)
-			}
-		}
-		// Without enforce there is no team, and every gated request is
-		// refused.
-		for _, mode := range []gateway.AssertionMode{gateway.AssertionOff, gateway.AssertionWarn} {
-			if got := send(mode, "ws-a"); got.code != 401 {
-				t.Errorf("mode %v with teams: %d, want 401", mode, got.code)
-			}
-		}
-		return
-	}
-	if gateway.TeamsRequired() {
-		t.Fatal("teams was required before the test; nothing in the router's tests may require it")
-	}
-	// Without teams neither the claim nor the header is read: a malformed
-	// claim or header changes nothing, and the identity names no team.
 	for _, mode := range []gateway.AssertionMode{gateway.AssertionOff, gateway.AssertionWarn, gateway.AssertionEnforce} {
-		for _, claim := range []string{"", "ws-a", "100"} {
-			for _, h := range [][]string{nil, {"ws-a"}, {"100"}, {"ws-a", "ws-b"}} {
-				if got := send(mode, claim, h...); got.code != 200 || got.team != "" || got.hdr != "" || got.public != "" {
-					t.Errorf("without teams, mode %v, claim %q, Remote-Tenant %q: %+v; want 200 and no team", mode, claim, h, got)
+		want := send(mode, "")
+		if want.code != 200 || want.id.Email != "u@example.net" {
+			t.Fatalf("mode %v, plain request: %+v", mode, want)
+		}
+		for _, claims := range []string{"", `,"team":"ws-a"`, `,"tenant":"ws-a"`, `,"team":"ws-a","tenant":"ws-b"`, `,"team":"100"`, `,"team":"{http.reverse_proxy.header.Remote-Tenant}"`} {
+			for _, h := range [][]string{nil, {"ws-a"}, {"100"}, {""}, {"ws-a", "ws-b"}} {
+				got := send(mode, claims, h...)
+				if got.code != want.code || !reflect.DeepEqual(got.id, want.id) || got.hdr != "" || got.public != "" {
+					t.Errorf("mode %v, claims %q, headers %q: %+v; want %+v and no header", mode, claims, h, got, want)
 				}
 			}
 		}
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTeamsFollowsTheManifest$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "ROUTER_TEAMS_CHILD=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("with teams required:\n%s", out)
-	}
 }
 
-// A server that says its gateway signs a team claim for the app, with no
-// manifest declaring teams, gets a router that refuses every gated request,
-// whichever name the setting has, and a health probe that fails.
-func TestTeamlessAppOnATeamGatewayIsRefused(t *testing.T) {
-	if gateway.TeamsRequired() {
-		t.Skip("another test required teams in this process")
+// A server still configured for teams gets a router that refuses every
+// gated request and a health probe that fails, so that a deploy keeps the
+// previous release. Every removed setting counts, whatever its value.
+func TestRemovedTeamSettingsAreRefused(t *testing.T) {
+	get := func(rt *Router, path string) int {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set(gateway.HeaderEmail, "u@example.net")
+		r.Header.Set(gateway.HeaderUser, "u@example.net")
+		r.Header.Set(gateway.HeaderRoles, "user")
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, r)
+		return w.Code
 	}
-	for _, name := range []string{gateway.EnvSendsTeam, "GATEWAY_SENDS_TENANT"} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(name, "true")
-			rt := New(Options{PublicOrigin: origin, App: "notes"})
-			rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {})
-			get := func(path string) int {
-				r := httptest.NewRequest("GET", path, nil)
-				r.Header.Set(gateway.HeaderEmail, "u@example.net")
-				r.Header.Set(gateway.HeaderUser, "u@example.net")
-				r.Header.Set(gateway.HeaderRoles, "user")
-				w := httptest.NewRecorder()
-				rt.ServeHTTP(w, r)
-				return w.Code
-			}
-			if got := get("/home"); got != http.StatusServiceUnavailable {
-				t.Errorf("a gated route: %d, want 503", got)
-			}
-			if got := get("/healthz"); got != http.StatusServiceUnavailable {
-				t.Errorf("/healthz: %d, want 503, so that a deploy keeps the old release", got)
-			}
-		})
+	for _, name := range []string{"GATEWAY_SENDS_TEAM", "GATEWAY_SENDS_TENANT", "KIT_TEAM_TOKEN", "KIT_TENANT_TOKEN", "KIT_TEAM_MAX"} {
+		for _, value := range []string{"true", "false"} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				t.Setenv(name, value)
+				rt := New(Options{PublicOrigin: origin, App: "notes"})
+				called := false
+				rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) { called = true })
+				if got := get(rt, "/home"); got != http.StatusServiceUnavailable || called {
+					t.Errorf("a gated route: %d, called %t; want 503 and not called", got, called)
+				}
+				if got := get(rt, "/healthz"); got != http.StatusServiceUnavailable {
+					t.Errorf("/healthz: %d, want 503", got)
+				}
+			})
+		}
 	}
-	t.Setenv(gateway.EnvSendsTeam, "")
-	t.Setenv("GATEWAY_SENDS_TENANT", "")
 	rt := New(Options{PublicOrigin: origin, App: "notes"})
-	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {})
-	r := httptest.NewRequest("GET", "/home", nil)
-	r.Header.Set(gateway.HeaderEmail, "u@example.net")
-	r.Header.Set(gateway.HeaderUser, "u@example.net")
-	r.Header.Set(gateway.HeaderRoles, "user")
-	w := httptest.NewRecorder()
-	rt.ServeHTTP(w, r)
-	if w.Code != http.StatusOK {
-		t.Errorf("no setting: %d, want 200", w.Code)
-	}
-}
-
-// Exercise both global-manifest states in independent processes so another
-// router test cannot make this migration guard skip its unscoped case.
-func TestRemovedGatewaySettingRefusesBeforeGatedWork(t *testing.T) {
-	mode := os.Getenv("ROUTER_RETIRED_SETTING_CHILD")
-	if mode == "" {
-		for _, state := range []string{"plain", "teams"} {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestRemovedGatewaySettingRefusesBeforeGatedWork$", "-test.count=1")
-			cmd.Env = append(os.Environ(), "ROUTER_RETIRED_SETTING_CHILD="+state)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("%s: %v\n%s", state, err, out)
-			}
-		}
-		return
-	}
-	if mode == "teams" {
-		gateway.RequireTeams()
-	}
-	for _, canonical := range []string{"", "false", "true"} {
-		t.Setenv(gateway.EnvSendsTeam, canonical)
-		t.Setenv("GATEWAY_SENDS_TENANT", "true")
-		rt := New(Options{PublicOrigin: origin, App: "notes"})
-		called := false
-		rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) { called = true })
-		for _, path := range []string{"/home", "/healthz"} {
-			r := httptest.NewRequest("GET", path, nil)
-			r.Header.Set(gateway.HeaderEmail, "u@example.net")
-			r.Header.Set(gateway.HeaderUser, "u@example.net")
-			r.Header.Set(gateway.HeaderRoles, "user")
-			w := httptest.NewRecorder()
-			rt.ServeHTTP(w, r)
-			if w.Code != http.StatusServiceUnavailable || called {
-				t.Fatalf("%s canonical=%q: %d, called=%t", path, canonical, w.Code, called)
-			}
-		}
-		if gateway.SendsTeams() != (canonical == "true") {
-			t.Fatal("removed setting still enables teams")
-		}
+	called := false
+	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) { called = true })
+	if got := get(rt, "/home"); got != http.StatusOK || !called {
+		t.Errorf("no setting: %d, called %t; want 200", got, called)
 	}
 }

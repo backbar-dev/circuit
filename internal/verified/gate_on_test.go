@@ -8,8 +8,9 @@ import (
 )
 
 func TestMarkForTestMarksWithTheTag(t *testing.T) {
-	team, ok := Team(MarkForTest(context.Background(), "ws-a", "a@b", "", []string{"user"}))
-	if !ok || team != "ws-a" {
-		t.Fatalf("got %q, %v", team, ok)
+	c := MarkForTest(context.Background(), "a@b", "", []string{"user"})
+	email, _, roles, ok := Person(c)
+	if !ok || email != "a@b" || len(roles) != 1 || Token(c) == nil {
+		t.Fatalf("got %q, %v, %v, token %v", email, roles, ok, Token(c))
 	}
 }

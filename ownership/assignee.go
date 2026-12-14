@@ -35,8 +35,10 @@ func (p *Policy) tableReach(t table, r rule, who gateway.Identity) reach {
 	return base
 }
 
-// A grant or scope checks its request when the store asks for the predicate.
-// The resulting SQL checks the file and row, and carries no live caller.
+// A grant or scope on an assigned table checks its request when the store
+// asks for the predicate: the predicate is handed only to the request, or the
+// job, that made the grant, and only while the person is the same. The
+// resulting SQL checks the row and carries no live caller.
 type requestBinding struct {
 	token any
 	who   gateway.Identity
@@ -53,18 +55,9 @@ func (b *requestBinding) matches(ctx context.Context) bool {
 	if b == nil {
 		return true
 	}
-	if ctx == nil || b.token == nil || b.token != verified.Token(ctx) || b.who.Team == "" {
+	if ctx == nil || b.token == nil || b.token != verified.Token(ctx) {
 		return false
 	}
 	who := identity(ctx)
-	return who.Team == b.who.Team && who.Email == b.who.Email && who.Card == b.who.Card && slices.Equal(who.Roles, b.who.Roles)
-}
-
-func (b *requestBinding) inFile(c cond) cond {
-	if b == nil {
-		return c
-	}
-	c.sql = "(" + c.sql + ") AND EXISTS (SELECT 1 FROM main.kit_team WHERE team = ?)"
-	c.args = append(append([]any(nil), c.args...), b.who.Team)
-	return c
+	return who.Email == b.who.Email && who.Card == b.who.Card && slices.Equal(who.Roles, b.who.Roles)
 }

@@ -27,8 +27,8 @@ func buildTags(settings []debug.BuildSetting) map[string]bool {
 // refuseBuild returns an error when the binary was built with a tag that a
 // server must never carry, and nil otherwise:
 //
-//   - kittest and kitseed let a context act as a verified team that nothing
-//     verified (testkit, seed.As), so a binary built with either does not serve;
+//   - kittest and kitseed let a context act as a verified person that
+//     nothing verified (testkit, seed.As), so a binary built with either does not serve;
 //   - dev adds the sign-in stand-in, so a binary built with it serves only on
 //     loopback addresses, which is how make run starts it.
 //
@@ -48,7 +48,7 @@ func refuseBuildIn(isTest bool, addrs ...net.Addr) error {
 	tags := buildTags(info.Settings)
 	for _, t := range []string{"kittest", "kitseed"} {
 		if tags[t] {
-			return fmt.Errorf("serve: this binary was built with -tags %s, which lets code act as a team that nothing verified, so it will not serve; build the server without it", t)
+			return fmt.Errorf("serve: this binary was built with -tags %s, which lets code act as a person that nothing verified, so it will not serve; build the server without it", t)
 		}
 	}
 	if tags["dev"] {

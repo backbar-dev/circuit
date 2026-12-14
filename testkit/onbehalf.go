@@ -44,25 +44,7 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	// spaces around it; the record must belong to it in lower case.
 	w := r.do(t, who, a.onBehalf("  "+strings.ToUpper(address)+" ", marker), a.table, true)
 	saved, found := r.saved(t, a.table, marker, "")
-	owner, team := saved.owner, saved.team
-	if who.Key == Outsider && r.inTeamFile(a.table) {
-		cell = No
-		if allowed(w.Code) {
-			cell = Yes
-		}
-	} else if who.Key == Outsider {
-		// The outsider holds the role in their own team, and names a
-		// person of the other team: the record must stay in the
-		// outsider's team.
-		if found && team != who.Team {
-			fail(t, "%s saved the record in the team %q instead of %q, the outsider's own; take the team from ownership's CreateOnBehalf grant, never from the form", what, team, who.Team)
-		}
-		if found {
-			r.markers[marker] = markerInfo{table: a.table, owner: named, team: team}
-		}
-		r.leaks(t, what, who, a.table, cell, w)
-		return
-	}
+	owner := saved.owner
 	if !r.expect(t, what, w, cell, cell) {
 		return
 	}
@@ -73,7 +55,7 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 		r.leaks(t, what, who, a.table, cell, w)
 		return
 	}
-	r.markers[marker] = markerInfo{table: a.table, owner: named, team: team}
+	r.markers[marker] = markerInfo{table: a.table, owner: named}
 	r.leaks(t, what, who, a.table, cell, w)
 	switch {
 	case !found:
@@ -81,14 +63,9 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 		return
 	case owner != address:
 		fail(t, "%s saved the owner %q instead of %q, the person named; take the owner from ownership's CreateOnBehalf grant", what, owner, address)
-	case team != who.Team:
-		fail(t, "%s saved the team %q instead of %q, the team of the person who added it; take the team from ownership's CreateOnBehalf grant", what, team, who.Team)
 	}
 	rec, _ := r.o.Manifest.RecordFor(a.table)
 	checkRecordedBy(t, what, rec, saved, who.Email)
-	if r.inTeamFile(a.table) {
-		r.tampered(t, what, who, a, address)
-	}
 
 	// A name that is not a plain address must be refused, and nothing saved.
 	bad := r.newMarker()
@@ -114,7 +91,7 @@ func (r *runner) recordedByOf(t *testing.T, table, key string) string {
 		return ""
 	}
 	var v sql.NullString
-	err := r.scan(t, table, key, `SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&v})
+	err := r.scan(t, `SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&v})
 	if err != nil && err != sql.ErrNoRows {
 		t.Fatalf("matrix fixture: reading %s.%s: %v", table, rec.RecordedBy, err)
 	}
@@ -130,7 +107,7 @@ func (r *runner) recordedByKept(t *testing.T, what, table, key, was string) {
 		return
 	}
 	var v sql.NullString
-	err := r.scan(t, table, key, `SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&v})
+	err := r.scan(t, `SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&v})
 	if err == sql.ErrNoRows {
 		return // deleted
 	}

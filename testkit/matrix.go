@@ -102,10 +102,16 @@ var headers = map[string]string{
 	"anonymous": Anonymous, "not signed in": Anonymous, "a visitor": Anonymous, "visitor": Anonymous,
 	"network": Network, "the network": Network, "organisation's network": Network, "on the network": Network,
 	"card": Card, "break-glass card": Card, "a break-glass card": Card,
-	"outsider": Outsider, "another team": Outsider, "administrator in another team": Outsider,
-	// The retired names, still read from an app's access matrix.
-	"another tenant": Outsider, "administrator in another tenant": Outsider,
-	"another workspace": Outsider, "administrator in another workspace": Outsider,
+}
+
+// removedHeaders are the headings of the column for an administrator in
+// another team, which the matrix carried before teams were removed from
+// Backbar. ParseMatrix refuses a matrix that still has one, rather than
+// reading it as a role.
+var removedHeaders = map[string]bool{
+	"outsider": true, "another team": true, "administrator in another team": true,
+	"another tenant": true, "administrator in another tenant": true,
+	"another workspace": true, "administrator in another workspace": true,
 }
 
 var (
@@ -170,6 +176,25 @@ func columns(cells []string) []string {
 	return out
 }
 
+// removedHeader returns the heading of a removed column in a header row
+// that otherwise names every required identity, or "".
+func removedHeader(cells []string) string {
+	found := ""
+	var rest []string
+	for i, c := range cells {
+		text := strings.ToLower(strings.Trim(c, "*` "))
+		if i > 0 && removedHeaders[text] {
+			found = strings.Trim(c, "* ")
+			continue
+		}
+		rest = append(rest, c)
+	}
+	if found == "" || columns(rest) == nil {
+		return ""
+	}
+	return found
+}
+
 func isKey(k string) bool {
 	for _, key := range Keys {
 		if key == k {
@@ -192,6 +217,12 @@ func ParseMatrix(src string) (*Matrix, error) {
 	}
 	for i := 0; i < len(lines); i++ {
 		if !strings.HasPrefix(strings.TrimSpace(lines[i]), "|") || i+1 >= len(lines) || !sepRe.MatchString(strings.TrimSpace(lines[i+1])) {
+			continue
+		}
+		if h := removedHeader(splitRow(lines[i])); h != "" {
+			bad(i+1, "the column %q is for an administrator in another team, and teams have been removed from Backbar; delete the column, and run a separate copy of the app for each group that needs its own records", h)
+			for i += 2; i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|"); i++ {
+			}
 			continue
 		}
 		cols := columns(splitRow(lines[i]))
@@ -229,10 +260,6 @@ func ParseMatrix(src string) (*Matrix, error) {
 				v, ok := cellWords[strings.Join(strings.Fields(strings.ToLower(strings.Trim(c, "* "))), " ")]
 				if !ok {
 					bad(n, "the %s cell of `%s` reads %q; write yes, no, own, assigned, flagged or own or flagged", cols[j], row.ID, c)
-					continue
-				}
-				if cols[j] == Outsider && v != No {
-					bad(n, "the Another team cell of `%s` reads %q; it must read no, because no page reaches another team's records (the only way across is ownership.Unrestricted, whose reason is published)", row.ID, c)
 					continue
 				}
 				row.Cells[cols[j]] = v

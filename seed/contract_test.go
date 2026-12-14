@@ -49,19 +49,18 @@ func TestParseSize(t *testing.T) {
 
 func TestDefaultPlanAndValidate(t *testing.T) {
 	p := seed.DefaultPlan(10000)
-	if p != (seed.Plan{Size: 10000, Seed: 1, Owners: 50, Teams: 1, Skew: 1.1}) {
+	if p != (seed.Plan{Size: 10000, Seed: 1, Owners: 50, Skew: 1.1}) {
 		t.Errorf("DefaultPlan(10000) = %+v", p)
 	}
 	if err := p.Validate(); err != nil {
 		t.Errorf("the default plan is invalid: %v", err)
 	}
 	bad := []seed.Plan{
-		{Size: 0, Seed: 1, Owners: 1, Teams: 1},
-		{Size: 10000001, Seed: 1, Owners: 1, Teams: 1},
-		{Size: 10, Seed: 1, Owners: 0, Teams: 1},
-		{Size: 10, Seed: 1, Owners: 1, Teams: 0},
-		{Size: 10, Seed: 1, Owners: 1, Teams: 1, Skew: -0.1},
-		{Size: 10, Seed: 1, Owners: 1, Teams: 1, Skew: 3.01},
+		{Size: 0, Seed: 1, Owners: 1},
+		{Size: 10000001, Seed: 1, Owners: 1},
+		{Size: 10, Seed: 1, Owners: 0},
+		{Size: 10, Seed: 1, Owners: 1, Skew: -0.1},
+		{Size: 10, Seed: 1, Owners: 1, Skew: 3.01},
 	}
 	for _, b := range bad {
 		if b.Validate() == nil {
@@ -69,8 +68,8 @@ func TestDefaultPlanAndValidate(t *testing.T) {
 		}
 	}
 	for _, ok := range []seed.Plan{
-		{Size: 1, Seed: 0, Owners: 1, Teams: 1, Skew: 0},
-		{Size: 10000000, Seed: 9, Owners: 5, Teams: 3, Skew: 3},
+		{Size: 1, Seed: 0, Owners: 1, Skew: 0},
+		{Size: 10000000, Seed: 9, Owners: 5, Skew: 3},
 	} {
 		if err := ok.Validate(); err != nil {
 			t.Errorf("Validate refused %+v: %v", ok, err)
@@ -176,43 +175,6 @@ func TestSkewZeroIsUniform(t *testing.T) {
 	}
 	if float64(hi)/float64(lo) > 1.4 {
 		t.Errorf("with Skew 0 the counts run from %d to %d, which is not uniform", lo, hi)
-	}
-}
-
-func TestTeams(t *testing.T) {
-	p := seed.DefaultPlan(5000)
-	for i := 0; i < p.Size; i++ {
-		if n := p.Team(i); n != 1 {
-			t.Fatalf("Team(%d) = %d with Teams 1", i, n)
-		}
-	}
-	p.Teams = 8
-	counts := make([]int, 9)
-	for i := 0; i < p.Size; i++ {
-		n := p.Team(i)
-		if n < 1 || n > 8 {
-			t.Fatalf("Team(%d) = %d, outside 1..8", i, n)
-		}
-		counts[n]++
-		if p.Team(i) != n {
-			t.Fatalf("Team(%d) changed between calls", i)
-		}
-	}
-	for n := 2; n <= 8; n++ {
-		if counts[1] <= counts[n] {
-			t.Errorf("team 1 has %d rows and team %d has %d; team 1 must be the heaviest", counts[1], n, counts[n])
-		}
-	}
-	// Teams are keyed separately from owners.
-	same := 0
-	for i := 0; i < 2000; i++ {
-		o := ownerRe.FindStringSubmatch(p.Owner(i))[1]
-		if o == strconv.Itoa(p.Team(i)) {
-			same++
-		}
-	}
-	if same == 2000 {
-		t.Errorf("Team(i) is the owner's number for every row; the two must be drawn from separate keys")
 	}
 }
 
@@ -632,10 +594,10 @@ func TestHelperProcess(t *testing.T) {
 func fingerprint(t *testing.T, dir string) string {
 	t.Helper()
 	ctx := context.Background()
-	p := seed.Plan{Size: 2000, Seed: 99, Owners: 20, Teams: 4, Skew: 1.3}
+	p := seed.Plan{Size: 2000, Seed: 99, Owners: 20, Skew: 1.3}
 	var b strings.Builder
 	for i := 0; i < p.Size; i += 97 {
-		fmt.Fprintf(&b, "%s|%d|%s|%s;", p.Owner(i), p.Team(i), p.Time(i).Format(time.RFC3339), p.Text(i, 5))
+		fmt.Fprintf(&b, "%s|%s|%s;", p.Owner(i), p.Time(i).Format(time.RFC3339), p.Text(i, 5))
 	}
 	fmt.Fprintf(&b, "%d;", p.Stream("x").Uint64())
 	seed.Verify(ctx, p, 10, func(_ context.Context, i int) error { fmt.Fprintf(&b, "v%d,", i); return nil })
