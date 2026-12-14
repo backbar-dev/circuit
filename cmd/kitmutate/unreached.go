@@ -126,6 +126,17 @@ func namesTable(root, table string) ([]string, error) {
 	return out, err
 }
 
+// sourceRoot is the directory the app's code is read from: the package
+// kitmutate tests, under the app's directory. For the usual ./... it is the
+// app's directory itself, wherever the manifest sits.
+func sourceRoot(dir, pkg string) string {
+	p := strings.TrimSuffix(strings.TrimSuffix(pkg, "..."), "/")
+	if p == "" || p == "." {
+		return dir
+	}
+	return filepath.Join(dir, filepath.FromSlash(p))
+}
+
 // walkSource calls f for each Go file other than a test, and each .sql
 // file, under root, in the directories nestedDeclarations searches.
 func walkSource(root string, f func(path string) error) error {

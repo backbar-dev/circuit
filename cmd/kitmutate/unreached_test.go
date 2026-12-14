@@ -111,3 +111,19 @@ func TestUnreachedDecision(t *testing.T) {
 		t.Errorf("a table no code reaches gave %v", r.outcome)
 	}
 }
+
+// TestSourceRoot: the search covers the package kitmutate tests, which for
+// ./... is the app's whole directory, not the manifest's folder.
+func TestSourceRoot(t *testing.T) {
+	for _, c := range []struct{ dir, pkg, want string }{
+		{".", "./...", "."},
+		{"/app", "./...", "/app"},
+		{"/app", "", "/app"},
+		{"../..", "./cmd/kitmutate/testdata/unreached/", filepath.FromSlash("../../cmd/kitmutate/testdata/unreached")},
+		{"/app", "./internal/...", filepath.FromSlash("/app/internal")},
+	} {
+		if got := sourceRoot(c.dir, c.pkg); got != c.want {
+			t.Errorf("sourceRoot(%q, %q) = %q, want %q", c.dir, c.pkg, got, c.want)
+		}
+	}
+}
