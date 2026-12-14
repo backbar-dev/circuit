@@ -67,6 +67,18 @@
 //
 //	go run github.com/backbar-dev/circuit/cmd/kitmutate@<version> [-ops] [-pkg ./...] [-run REGEXP] [dir]
 //
+// An app may hold more than one declaration: a package under the app's
+// directory can embed or read an app.yaml of its own, such as a second store
+// with its own policy. kitmutate switches off the checks every such file
+// declares as well as the root manifest's. A declaration is an app.yaml in a
+// directory whose Go files name app.yaml (a //go:embed line or a
+// manifest.Load call), outside testdata, vendor, node_modules, hidden
+// directories and nested modules. Each run on a nested declaration is
+// reported with the file it came from, and every run also tests the nested
+// declaration's own packages, so that tests which reach its checks only from
+// there are run whatever -pkg names. KIT_OWNERSHIP_DISABLE names a table, so
+// a table declared in two files is switched off in both.
+//
 // The reusable workflow app-mutation.yml runs it weekly and on each release,
 // rather than on every push, because it runs the tests once per table.
 package main
@@ -99,6 +111,9 @@ var Ops = []string{"read", "list", "edit", "create", "role", "parent", "team", "
 type options struct {
 	dir, manifest, pkg, run string
 	ops                     bool
+	// pkgs are the packages each run tests: pkg, and the packages of each
+	// nested declaration. mutate fills it in.
+	pkgs []string
 }
 
 // mutation is one run: every check on a table, or one operation on it, or
@@ -106,6 +121,9 @@ type options struct {
 type mutation struct {
 	table, op string
 	signature bool
+	// file is the nested declaration the table comes from, relative to the
+	// app's directory; "" for the root manifest.
+	file string
 }
 
 // signatureMutation switches off the assertion's signature check.
@@ -123,10 +141,22 @@ func (m mutation) env() []string {
 }
 
 func (m mutation) String() string {
-	if m.op == "" {
-		return m.table
+	s := m.table
+	if m.op != "" {
+		s += " " + m.op
 	}
-	return m.table + " " + m.op
+	if m.file != "" {
+		s += " in " + m.file
+	}
+	return s
+}
+
+// source names the declaration the mutation's table comes from.
+func (m mutation) source() string {
+	if m.file != "" {
+		return m.file
+	}
+	return "app.yaml"
 }
 
 // it is the pronoun for what, and its verb's ending.
@@ -266,7 +296,11 @@ func goTest(o options, env []string, report string) (string, error) {
 	if o.run != "" {
 		args = append(args, "-run", o.run)
 	}
-	args = append(args, o.pkg)
+	if len(o.pkgs) > 0 {
+		args = append(args, o.pkgs...)
+	} else {
+		args = append(args, o.pkg)
+	}
 	cmd := exec.Command("go", args...)
 	cmd.Dir = o.dir
 	cmd.Env = append(append(os.Environ(), env...), "KIT_OWNERSHIP_REPORT="+report)
@@ -389,12 +423,12 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 // run of every check on the parent counts.
 func parentRuns(m mutation, under string, listed map[string]bool) []string {
 	table, action, _ := strings.Cut(under, ":")
-	out := []string{table}
-	for _, name := range []string{table + " " + action, table + " " + opTeamName} {
-		if name == table+" "+opTeamName && m.op != "" && m.op != opTeamName {
+	out := []string{mutation{table: table, file: m.file}.String()}
+	for _, op := range []string{action, opTeamName} {
+		if op == opTeamName && m.op != "" && m.op != opTeamName {
 			continue
 		}
-		if listed[name] {
+		if name := (mutation{table: table, op: op, file: m.file}).String(); listed[name] {
 			out = append(out, name)
 		}
 	}
@@ -418,7 +452,7 @@ func checkParent(r *result, m *manifest.Manifest) {
 				declared = "its parent as " + want
 			}
 			r.outcome = missed
-			r.message = fmt.Sprintf("the report says %s was confined by a %s record, but app.yaml declares %s", r.what(), table, declared)
+			r.message = fmt.Sprintf("the report says %s was confined by a %s record, but %s declares %s", r.what(), table, r.source(), declared)
 			return
 		}
 	}
@@ -497,13 +531,44 @@ func outsideMatrix(m mutation, out string) string {
 }
 
 func mutate(o options, w io.Writer) ([]result, error) {
-	m, err := manifest.Load(filepath.Join(o.dir, o.manifest))
+	rootManifest := filepath.Join(o.dir, o.manifest)
+	m, err := manifest.Load(rootManifest)
 	if err != nil {
 		return nil, err
 	}
-	list := append(mutations(m, o.ops), signatureMutation)
+	// manifests maps each mutation's file to its declaration.
+	manifests := map[string]*manifest.Manifest{"": m}
+	list := mutations(m, o.ops)
+	nested, err := nestedDeclarations(filepath.Dir(rootManifest), rootManifest)
+	if err != nil {
+		return nil, err
+	}
+	o.pkgs = []string{o.pkg}
+	var names []string
+	for _, path := range nested {
+		nm, err := manifest.Load(path)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(o.dir, path)
+		if err != nil {
+			return nil, err
+		}
+		rel = filepath.ToSlash(rel)
+		manifests[rel] = nm
+		names = append(names, rel)
+		o.pkgs = append(o.pkgs, "./"+filepath.ToSlash(filepath.Dir(rel))+"/...")
+		for _, mu := range mutations(nm, o.ops) {
+			mu.file = rel
+			list = append(list, mu)
+		}
+	}
+	list = append(list, signatureMutation)
+	if len(names) > 0 {
+		fmt.Fprintf(w, "kitmutate: the app also loads %s, whose checks are switched off as well\n", strings.Join(names, ", "))
+	}
 	if len(list) == 1 {
-		fmt.Fprintln(w, "kitmutate: app.yaml declares no records with a check to switch off, so only the signature check is switched off")
+		fmt.Fprintln(w, "kitmutate: no declaration has records with a check to switch off, so only the signature check is switched off")
 	}
 	tmp, err := os.MkdirTemp("", "kitmutate-")
 	if err != nil {
@@ -530,7 +595,11 @@ func mutate(o options, w io.Writer) ([]result, error) {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			switch r.outcome {
 			case missed:
-				fmt.Fprintf(w, "::error file=design-docs/access-matrix.md,title=kitmutate %s::%s\n", r.mutation, annotation(r.message))
+				file := "design-docs/access-matrix.md"
+				if r.file != "" {
+					file = r.file
+				}
+				fmt.Fprintf(w, "::error file=%s,title=kitmutate %s::%s\n", file, r.mutation, annotation(r.message))
 			case guarded, guardedByParent:
 				fmt.Fprintf(w, "::notice title=kitmutate %s::%s\n", r.mutation, annotation(r.message))
 			}
@@ -566,7 +635,7 @@ func mutate(o options, w io.Writer) ([]result, error) {
 		}
 		r := classify(mu, testErr, out, lines)
 		if r.outcome == guardedByParent {
-			checkParent(&r, m)
+			checkParent(&r, manifests[mu.file])
 		}
 		results = append(results, r)
 		if r.outcome == guardedByParent {
@@ -586,6 +655,65 @@ func mutate(o options, w io.Writer) ([]result, error) {
 		report(results[i], "", nil)
 	}
 	return results, nil
+}
+
+// nestedDeclarations lists the app.yaml files under root, other than the
+// root manifest, that the app loads: each in a directory whose Go files name
+// app.yaml, as a //go:embed line or a manifest.Load call does. It skips the
+// directories kitlint skips (.git, vendor, node_modules, testdata), the
+// hidden and underscored directories the go command ignores, and nested
+// modules, whose tests the app's go test never runs.
+func nestedDeclarations(root, rootManifest string) ([]string, error) {
+	var out []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path == root {
+				return nil
+			}
+			switch name := d.Name(); {
+			case name == ".git", name == "vendor", name == "node_modules", name == "testdata",
+				strings.HasPrefix(name, "."), strings.HasPrefix(name, "_"):
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() != "app.yaml" || filepath.Clean(path) == filepath.Clean(rootManifest) {
+			return nil
+		}
+		loaded, err := loadsDeclaration(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		if loaded {
+			out = append(out, path)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// loadsDeclaration reports whether a Go file in dir names app.yaml.
+func loadsDeclaration(dir string) (bool, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		return false, err
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return false, err
+		}
+		if bytes.Contains(b, []byte("app.yaml")) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // annotation keeps a message on one line, as a workflow command needs.

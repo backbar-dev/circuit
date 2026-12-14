@@ -1,0 +1,10 @@
+name: nested
+title: Nested
+subdomain: nested
+data_class: personal
+records:
+  - table: notices
+    label: Notices
+    read: public
+    change: public
+    reason: Everyone reads and posts the notices
