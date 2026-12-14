@@ -89,6 +89,7 @@ type rig struct {
 	db        *sql.DB
 	q         *jobs.Queue
 	s         *Scheduler
+	clockMu   sync.Mutex // guards now: the test moves the clock while the queue reads it
 	now       time.Time
 	mu        sync.Mutex
 	ran       []Run
@@ -112,7 +113,7 @@ func newRig(t *testing.T, mutate func(*Spec)) *rig {
 		t.Fatal(err)
 	}
 	r := &rig{t: t, db: db, q: q, s: s, now: utc("2026-12-01T00:00:00Z")}
-	s.now = func() time.Time { return r.now }
+	s.now = r.clock
 	d, _ := NewDaily("02:30", "Australia/Melbourne")
 	sp := Spec{Name: "digest", Rule: d, Handler: func(ctx context.Context, run Run) error {
 		r.mu.Lock()
@@ -173,7 +174,7 @@ func TestFirstStartOwesNothing(t *testing.T) {
 func TestCoalesceRunsTheNewestMissedOccurrenceOnce(t *testing.T) {
 	r := newRig(t, func(sp *Spec) { sp.MaxCatchUp = 72 * time.Hour })
 	r.plan()
-	r.now = r.now.Add(64 * time.Hour) // the box was down for 2.5 days
+	r.setNow(r.now.Add(64 * time.Hour)) // the box was down for 2.5 days
 	r.plan()
 	if n := r.count(`status = 'queued'`); n != 1 {
 		t.Fatalf("%d queued, want 1", n)
@@ -189,7 +190,7 @@ func TestCoalesceRunsTheNewestMissedOccurrenceOnce(t *testing.T) {
 		t.Fatalf("%d succeeded", n)
 	}
 	// A planning pass later finds nothing owed.
-	r.now = r.now.Add(time.Minute)
+	r.setNow(r.now.Add(time.Minute))
 	r.plan()
 	if n := r.count(`status = 'queued'`); n != 0 {
 		t.Fatal("a second occurrence was queued")
@@ -199,7 +200,7 @@ func TestCoalesceRunsTheNewestMissedOccurrenceOnce(t *testing.T) {
 func TestStaleOccurrencesAreSkippedNotRun(t *testing.T) {
 	r := newRig(t, func(sp *Spec) { sp.MaxCatchUp = 12 * time.Hour })
 	r.plan()
-	r.now = r.now.Add(30 * time.Hour)
+	r.setNow(r.now.Add(30 * time.Hour))
 	r.plan()
 	// The newest occurrence (02:30 Melbourne on 2 Dec) is 18 hours old.
 	if n := r.count(`status = 'skipped' AND reason = 'stale'`); n != 1 {
@@ -213,7 +214,7 @@ func TestStaleOccurrencesAreSkippedNotRun(t *testing.T) {
 func TestAllRunsEveryMissedOccurrenceOldestFirst(t *testing.T) {
 	r := newRig(t, func(sp *Spec) { sp.Missed, sp.Overlap, sp.MaxCatchUp = All, OverlapQueue, 96*time.Hour })
 	r.plan()
-	r.now = r.now.Add(64 * time.Hour)
+	r.setNow(r.now.Add(64 * time.Hour))
 	r.plan()
 	r.work(500 * time.Millisecond)
 	if len(r.ran) != 3 {
@@ -229,13 +230,13 @@ func TestAllRunsEveryMissedOccurrenceOldestFirst(t *testing.T) {
 func TestSkipRunsOnlyOnTimeOccurrences(t *testing.T) {
 	r := newRig(t, func(sp *Spec) { sp.Missed = Skip })
 	r.plan()
-	r.now = r.now.Add(64 * time.Hour)
+	r.setNow(r.now.Add(64 * time.Hour))
 	r.plan()
 	if n := r.sum(`status = 'skipped' AND reason = 'missed'`); n != 3 {
 		t.Fatalf("%d missed, want 3", n)
 	}
 	// An occurrence planned within a minute of its due instant runs.
-	r.now = utc("2026-12-04T15:30:30Z") // 02:30:30 AEDT on 5 Dec
+	r.setNow(utc("2026-12-04T15:30:30Z")) // 02:30:30 AEDT on 5 Dec
 	r.plan()
 	if n := r.count(`status = 'queued'`); n != 1 {
 		t.Fatalf("%d queued, want 1", n)
@@ -245,9 +246,9 @@ func TestSkipRunsOnlyOnTimeOccurrences(t *testing.T) {
 func TestOverlapSkipRecordsTheNewOccurrence(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan() // one occurrence queued, never run
-	r.now = r.now.Add(24 * time.Hour)
+	r.setNow(r.now.Add(24 * time.Hour))
 	r.plan()
 	if n := r.count(`status = 'queued'`); n != 1 {
 		t.Fatalf("%d queued, want 1", n)
@@ -264,7 +265,7 @@ func TestOverlapSkipRecordsTheNewOccurrence(t *testing.T) {
 func TestRestoreFromOlderBackupRunsOnceWithTheSameKey(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	r.work(300 * time.Millisecond)
 	if len(r.ran) != 1 {
@@ -296,7 +297,7 @@ func TestRetryThenFail(t *testing.T) {
 		sp.Handler = func(ctx context.Context, run Run) error { n++; return errors.New("the outside service refused") }
 	})
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	r.work(600 * time.Millisecond)
 	if n != 2 {
@@ -319,7 +320,7 @@ func TestStopInTheMiddleOfARunIsResumedByTheNextProcess(t *testing.T) {
 		}
 	})
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -354,12 +355,12 @@ func TestStopInTheMiddleOfARunIsResumedByTheNextProcess(t *testing.T) {
 func TestSmallClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	r.work(200 * time.Millisecond)
-	r.now = r.now.Add(-30 * time.Minute)
+	r.setNow(r.now.Add(-30 * time.Minute))
 	r.plan()
-	r.now = r.now.Add(30 * time.Minute)
+	r.setNow(r.now.Add(30 * time.Minute))
 	r.plan()
 	r.work(200 * time.Millisecond)
 	if len(r.ran) != 1 {
@@ -373,12 +374,12 @@ func TestSmallClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
 func TestLargeClockStepBackwardsRunsNothingTwice(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	r.work(200 * time.Millisecond)
-	r.now = r.now.Add(-30 * time.Hour)
+	r.setNow(r.now.Add(-30 * time.Hour))
 	r.plan()
-	r.now = r.now.Add(30 * time.Hour)
+	r.setNow(r.now.Add(30 * time.Hour))
 	r.plan()
 	r.work(200 * time.Millisecond)
 	if len(r.ran) != 1 {
@@ -395,13 +396,13 @@ func TestPermanentFailureDoesNotStopTheSchedule(t *testing.T) {
 		}
 	})
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	r.work(300 * time.Millisecond)
 	if r.count(`status = 'retrying'`) != 1 {
 		t.Fatal("the handler's record of a permanent failure should still read retrying")
 	}
-	r.now = r.now.Add(24 * time.Hour)
+	r.setNow(r.now.Add(24 * time.Hour))
 	r.plan()
 	if n := r.count(`status = 'failed' AND error LIKE '%never succeed%'`); n != 1 {
 		t.Fatalf("%d failed, want the first occurrence reconciled to failed", n)
@@ -419,7 +420,7 @@ func TestPermanentFailureDoesNotStopTheSchedule(t *testing.T) {
 func TestKilledDuringTheFinalAttemptDoesNotStopTheSchedule(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	for _, q := range []string{
 		`UPDATE sched_run SET status = 'running', attempts = 3`,
@@ -429,7 +430,7 @@ func TestKilledDuringTheFinalAttemptDoesNotStopTheSchedule(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r.now = r.now.Add(24 * time.Hour)
+	r.setNow(r.now.Add(24 * time.Hour))
 	r.plan()
 	if n := r.count(`status = 'failed' AND error LIKE '%final attempt%'`); n != 1 {
 		t.Fatalf("%d failed, want 1", n)
@@ -444,12 +445,12 @@ func TestKilledDuringTheFinalAttemptDoesNotStopTheSchedule(t *testing.T) {
 func TestAnOccurrenceWhoseJobIsGoneOrDoneIsReconciled(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	if _, err := r.db.Exec(`UPDATE kit_jobs SET state = 'done'`); err != nil {
 		t.Fatal(err)
 	}
-	r.now = r.now.Add(24 * time.Hour)
+	r.setNow(r.now.Add(24 * time.Hour))
 	r.plan()
 	if r.count(`status = 'succeeded'`) != 1 || r.count(`status = 'queued'`) != 1 {
 		t.Fatal("a done job was not reconciled")
@@ -457,7 +458,7 @@ func TestAnOccurrenceWhoseJobIsGoneOrDoneIsReconciled(t *testing.T) {
 	if _, err := r.db.Exec(`DELETE FROM kit_jobs`); err != nil {
 		t.Fatal(err)
 	}
-	r.now = r.now.Add(24 * time.Hour)
+	r.setNow(r.now.Add(24 * time.Hour))
 	r.plan()
 	if r.count(`status = 'failed' AND error = 'the job ended without a result'`) != 1 || r.count(`status = 'queued'`) != 1 {
 		t.Fatal("a missing job was not reconciled")
@@ -469,7 +470,7 @@ func TestAnOccurrenceWhoseJobIsGoneOrDoneIsReconciled(t *testing.T) {
 func TestAStaleWorkerCannotOverwriteTheNewerRow(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	var due string
 	if err := r.db.QueryRow(`SELECT due FROM sched_run`).Scan(&due); err != nil {
@@ -496,7 +497,7 @@ func TestAStaleWorkerCannotOverwriteTheNewerRow(t *testing.T) {
 func TestCoalesceAfterALongOutageOnAShortInterval(t *testing.T) {
 	r := newRig(t, func(sp *Spec) { sp.Rule = Every{Interval: time.Minute} })
 	r.plan()
-	r.now = r.now.Add(20*time.Hour + 20*time.Second)
+	r.setNow(r.now.Add(20*time.Hour + 20*time.Second))
 	r.plan()
 	var due string
 	if err := r.db.QueryRow(`SELECT due FROM sched_run WHERE status = 'queued'`).Scan(&due); err != nil {
@@ -522,7 +523,7 @@ func TestCoalesceAfterALongOutageOnAShortInterval(t *testing.T) {
 func TestStaleRangeIsOneRow(t *testing.T) {
 	r := newRig(t, func(sp *Spec) { sp.Rule = Every{Interval: time.Minute} })
 	r.plan()
-	r.now = r.now.Add(3 * 24 * time.Hour)
+	r.setNow(r.now.Add(3 * 24 * time.Hour))
 	r.plan()
 	if r.count(`1=1`) > 3 {
 		t.Fatalf("%d rows after three days down", r.count(`1=1`))
@@ -551,14 +552,14 @@ func TestIntervalsUnderAMinuteAreRefused(t *testing.T) {
 func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	r.work(300 * time.Millisecond) // the 1 December occurrence runs
 	start := r.now
-	r.now = start.Add(10 * 365 * 24 * time.Hour)
+	r.setNow(start.Add(10 * 365 * 24 * time.Hour))
 	r.plan()
-	r.work(300 * time.Millisecond)    // and so does the one under the wrong clock
-	r.now = start.Add(24 * time.Hour) // corrected
+	r.work(300 * time.Millisecond)      // and so does the one under the wrong clock
+	r.setNow(start.Add(24 * time.Hour)) // corrected
 	r.plan()
 	r.work(300 * time.Millisecond)
 	var wm string
@@ -576,7 +577,7 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	if n := r.count(`due > ? AND status = 'succeeded'`, wallclock.Stamp(r.now)); n != 1 {
 		t.Fatalf("%d finished rows ahead of the clock, want the one that ran", n)
 	}
-	r.now = start.Add(10*365*24*time.Hour + time.Hour)
+	r.setNow(start.Add(10*365*24*time.Hour + time.Hour))
 	r.plan()
 	r.work(300 * time.Millisecond)
 	if len(r.ran) != 3 {
@@ -591,15 +592,15 @@ func TestAnOccurrencePlannedUnderAFutureClockThatNeverRanIsPlannedAgain(t *testi
 	// No worker runs until the end, so every occurrence stays queued.
 	r := newRig(t, func(sp *Spec) { sp.Overlap = OverlapQueue })
 	r.plan()
-	r.now = r.now.Add(25 * time.Hour)
+	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	start := r.now
-	r.now = start.Add(10 * 365 * 24 * time.Hour)
+	r.setNow(start.Add(10 * 365 * 24 * time.Hour))
 	r.plan()
 	if n := r.count(`due > ? AND status = 'queued'`, wallclock.Stamp(start)); n != 1 {
 		t.Fatalf("%d occurrences queued under the wrong clock, want 1", n)
 	}
-	r.now = start.Add(24 * time.Hour) // corrected
+	r.setNow(start.Add(24 * time.Hour)) // corrected
 	r.plan()
 	if n := r.count(`due > ?`, wallclock.Stamp(r.now)); n != 0 {
 		t.Fatalf("%d rows still ahead of the clock", n)
@@ -608,7 +609,7 @@ func TestAnOccurrencePlannedUnderAFutureClockThatNeverRanIsPlannedAgain(t *testi
 	if err := r.db.QueryRow(`SELECT count(*) FROM kit_jobs WHERE idem_key LIKE '%@2036-%'`).Scan(&jobs); err != nil || jobs != 0 {
 		t.Fatalf("%d queued jobs of the future occurrence remain (%v)", jobs, err)
 	}
-	r.now = start.Add(10*365*24*time.Hour + time.Hour)
+	r.setNow(start.Add(10*365*24*time.Hour + time.Hour))
 	r.plan()
 	r.work(500 * time.Millisecond)
 	found := false
@@ -651,7 +652,7 @@ func TestDailyWithNoZoneIsAnErrorNotAPanic(t *testing.T) {
 func TestStaleOnlyPassAdvancesTheWatermark(t *testing.T) {
 	r := newRig(t, func(sp *Spec) { sp.Missed = Skip })
 	r.plan()
-	r.now = r.now.Add(64 * time.Hour) // 4 Dec 00:00 UTC: three due, none on time
+	r.setNow(r.now.Add(64 * time.Hour)) // 4 Dec 00:00 UTC: three due, none on time
 	r.plan()
 	var wm string
 	if err := r.db.QueryRow(`SELECT watermark FROM sched_state`).Scan(&wm); err != nil {
@@ -660,7 +661,7 @@ func TestStaleOnlyPassAdvancesTheWatermark(t *testing.T) {
 	if wm != "2026-12-03T15:30:00Z" {
 		t.Fatalf("watermark = %s, want the last missed occurrence", wm)
 	}
-	r.now = r.now.Add(40 * time.Hour) // 5 Dec 16:00 UTC: one more is missed
+	r.setNow(r.now.Add(40 * time.Hour)) // 5 Dec 16:00 UTC: one more is missed
 	r.plan()
 	if n := r.sum(`reason = 'missed'`); n != 4 {
 		t.Fatalf("%d missed in all, want 4", n)
@@ -668,4 +669,18 @@ func TestStaleOnlyPassAdvancesTheWatermark(t *testing.T) {
 	if n := r.count(`reason = 'missed'`); n != 2 {
 		t.Fatalf("%d rows, want the first summary and one for the new occurrence", n)
 	}
+}
+
+// setNow moves the rig's clock. The test goroutine is the only writer, so it
+// may read r.now directly; the scheduler reads it through clock.
+func (r *rig) setNow(t time.Time) {
+	r.clockMu.Lock()
+	defer r.clockMu.Unlock()
+	r.now = t
+}
+
+func (r *rig) clock() time.Time {
+	r.clockMu.Lock()
+	defer r.clockMu.Unlock()
+	return r.now
 }
