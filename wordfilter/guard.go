@@ -71,6 +71,15 @@ func (f *Filter) refuses(r *http.Request, maxBody int64) (string, bool) {
 	default:
 		return "", false
 	}
+	if n, bad := f.firstHit(vals); bad {
+		return n, true
+	}
+	// A handler may read the URL query through FormValue, so the query of a
+	// checked write is checked too. Its text is never echoed or logged.
+	return f.firstHit(r.URL.Query())
+}
+
+func (f *Filter) firstHit(vals map[string][]string) (string, bool) {
 	names := make([]string, 0, len(vals))
 	for n := range vals {
 		names = append(names, n)

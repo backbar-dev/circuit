@@ -18,6 +18,11 @@ func TestWordFilterRefusesAFormWhenOn(t *testing.T) {
 	}{
 		{"on, offensive", "on", "what the fuck", http.StatusUnprocessableEntity},
 		{"on, evasion", "on", "f.u.c.k", http.StatusUnprocessableEntity},
+		{"on, digit substitution", "on", "5h1t", http.StatusUnprocessableEntity},
+		{"on, number", "on", "455", http.StatusOK},
+		{"on, dose", "on", "dose 455 mg", http.StatusOK},
+		{"on, decimal", "on", "5.5", http.StatusOK},
+		{"on, spaced initials", "on", "Dr A S S Smith", http.StatusOK},
 		{"on, ordinary", "on", "Scunthorpe class", http.StatusOK},
 		{"off, offensive", "off", "what the fuck", http.StatusOK},
 		{"unset, offensive", "", "what the fuck", http.StatusOK},
@@ -79,5 +84,24 @@ func TestWordFilterCustomRefusalAndOtherRequests(t *testing.T) {
 	rt.ServeHTTP(rec, httptest.NewRequest("GET", "/note?q=shit", nil))
 	if rec.Code != 200 {
 		t.Errorf("GET status %d, want 200", rec.Code)
+	}
+}
+
+func TestWordFilterChecksTheQueryOfAPost(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin, WordFilter: wordfilter.New(true)})
+	saved := false
+	rt.HandleFunc("POST /x", access.Public("test"), func(w http.ResponseWriter, r *http.Request) {
+		saved = true
+	})
+	req := httptest.NewRequest("POST", "/x?body=fuck", strings.NewReader("title=Hello"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", origin)
+	rec := httptest.NewRecorder()
+	rt.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity || saved {
+		t.Errorf("status %d, saved %v, want 422 and not saved", rec.Code, saved)
+	}
+	if strings.Contains(rec.Body.String(), "fuck") {
+		t.Error("the refusal repeats the query text")
 	}
 }

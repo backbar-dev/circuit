@@ -19,7 +19,7 @@ func TestCheckHits(t *testing.T) {
 func TestCheckEvasions(t *testing.T) {
 	for _, s := range []string{
 		"fuuuuck", "shiiit", "sh1t", "$hit", "$h1t", "a$$", "@ss", "a55", "b1tch",
-		"f.u.c.k", "f u c k", "f-u-c-k", "s.h.i.t", "the f_u_c_k up", "f.u.u.c.k",
+		"f.u.c.k", "f. u. c. k", "f-u-c-k", "s.h.i.t", "5h1t", "the f_u_c_k up", "f.u.u.c.k",
 		"fu\u200bck", "fu\u0301ck",
 	} {
 		if !Check(s) {
@@ -34,7 +34,7 @@ func TestCheckLeavesOrdinaryWordsAlone(t *testing.T) {
 		"The therapist assessed the class in Essex.", "Scunthorpe cockpit grape",
 		"as", "classic passage", "bassoon", "Penistone", "pass the salt",
 		"Room 101", "$5 and 10%", "a b c", "I am a student", "", "   ", "shift", "fuchsia",
-		"Mississippi", "assistant", "Hancock", "peacock", "button", "Dickens",
+		"455", "dose 455 mg", "5.5", "5,5", "a 455", "Dr A S S Smith", "I a m a s s", "Mississippi", "assistant", "Hancock", "peacock", "button", "Dickens",
 	} {
 		if Check(s) {
 			t.Errorf("Check(%q) = true, want false", s)

@@ -16,7 +16,7 @@ labels of its tables that declare a baseline take the place of "Resources".
 
 ## The word filter (wordfilter.Message)
 
-Not yet approved by the owner. It is shown when an app has switched on
+Approved by the owner on 15 December 2026. It is shown when an app has switched on
 `WORD_FILTER=on` and a form holds a word from the list.
 
 - "This entry has not been saved, because it contains a word the demonstration does not accept. Please reword it and try again."

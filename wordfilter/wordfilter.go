@@ -5,7 +5,18 @@
 // The list is short and makes no attempt at completeness. Words are matched
 // whole, so a longer word that happens to contain a listed one (Scunthorpe,
 // class, cockpit) is never flagged. A few simple evasions are caught: repeated
-// letters (fuuuck), digits and symbols used for letters (sh1t, $hit), and letters spread out with separators (f.u.c.k).
+// letters (fuuuck), digits and symbols used for letters (sh1t, $hit), and
+// letters spread out with separators (f.u.c.k).
+//
+// Digits count as letters only inside a token that also holds a real letter,
+// so numbers (455, 5.5) are never refused. Single letters set apart by plain
+// spaces are not joined, so initials such as "Dr A S S Smith" pass.
+//
+// Known limits: precomposed accents (fúck), fullwidth forms and look-alike
+// letters from other scripts are not folded, because golang.org/x/text is not
+// a dependency of this module and none is added for this. A multipart file's
+// name and contents, and a form that fails to parse, are not checked. A
+// handler that reads r.Body itself finds it already consumed.
 package wordfilter
 
 import (
@@ -123,46 +134,64 @@ func (f *Filter) Check(text string) bool {
 		f = defaultFilter
 	}
 	var (
-		cur     []rune   // letters of the run being read
-		runs    []string // letter runs, in order
-		gapOK   []bool   // gapOK[i]: the gap before runs[i] is short enough to join
-		gap     int      // runes since the last letter
+		cur     []rune   // characters of the token being read
+		hasLet  bool     // the token holds a real letter, not only digits or symbols
+		runs    []string // tokens that hold letters, in order, substitutions applied
+		gapOK   []bool   // gapOK[i]: the gap before runs[i] is short enough, and not only spaces
+		gap     int      // runes since the last token
+		sep     bool     // the gap holds something other than plain spaces
 		started bool
 	)
 	flush := func() {
-		if len(cur) > 0 {
-			runs = append(runs, string(cur))
-			gapOK = append(gapOK, started && gap <= 2)
-			cur = cur[:0]
-			started = true
-			gap = 0
+		if len(cur) == 0 {
+			return
 		}
+		if !hasLet {
+			// A number, or symbols alone, spells nothing: it is a separator.
+			gap += len(cur)
+			sep = true
+		} else {
+			for i, r := range cur {
+				switch r {
+				case '0':
+					cur[i] = 'o'
+				case '1':
+					cur[i] = 'i'
+				case '3':
+					cur[i] = 'e'
+				case '4', '@':
+					cur[i] = 'a'
+				case '5', '$':
+					cur[i] = 's'
+				}
+			}
+			runs = append(runs, string(cur))
+			gapOK = append(gapOK, started && gap <= 2 && sep)
+			started = true
+			gap, sep = 0, false
+		}
+		cur = cur[:0]
+		hasLet = false
 	}
 	for _, r := range text {
 		if unicode.In(r, unicode.Mn, unicode.Cf) {
 			continue // combining marks and zero-width characters are ignored
 		}
 		r = unicode.ToLower(r)
-		switch r {
-		case '0':
-			r = 'o'
-		case '1':
-			r = 'i'
-		case '3':
-			r = 'e'
-		case '4', '@':
-			r = 'a'
-		case '5', '$':
-			r = 's'
-		}
 		if unicode.IsLetter(r) {
+			cur = append(cur, r)
+			hasLet = true
+			continue
+		}
+		if (r >= '0' && r <= '9') || r == '@' || r == '$' {
 			cur = append(cur, r)
 			continue
 		}
-		if len(cur) > 0 {
-			flush()
-		}
+		flush()
 		gap++
+		if r != ' ' {
+			sep = true
+		}
 	}
 	flush()
 	// A run of letters is checked on its own, and so is every window of
