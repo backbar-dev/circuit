@@ -39,6 +39,7 @@ import (
 	"github.com/backbar-dev/circuit/internal/verified"
 	"github.com/backbar-dev/circuit/secure"
 	"github.com/backbar-dev/circuit/teamstore"
+	"github.com/backbar-dev/circuit/wordfilter"
 )
 
 // Options configure a Router.
@@ -106,6 +107,16 @@ type Options struct {
 	// the verifier's reports when Assertion is nil. Default slog.Default().
 	Log *slog.Logger
 
+	// WordFilter refuses a form write whose text holds a word from the
+	// kit's small list, with 422 (package wordfilter). Nil builds one from
+	// the environment with wordfilter.FromEnv: WORD_FILTER (on or off;
+	// default off). It never applies to a webhook.
+	WordFilter *wordfilter.Filter
+	// WordFilterRefused writes the 422 answer when the word filter refuses a
+	// form, so that an app can show wordfilter.Message beside the field named
+	// in the Refusal. Nil writes a small page that shows the message.
+	WordFilterRefused func(w http.ResponseWriter, r *http.Request, ref wordfilter.Refusal)
+
 	// Busy writes the busy page, as Deny writes the refusal page, with the
 	// sentence from BusyMessage. The router has already set Retry-After
 	// and Cache-Control: no-store, and the status is always 503 whatever
@@ -164,6 +175,13 @@ func New(opts Options) *Router {
 		opts.Assertion = v
 	} else if opts.Assertion.Mode() != gateway.AssertionOff && opts.App != "" && opts.Assertion.App() != opts.App {
 		panic("router: Options.Assertion checks the audience " + opts.Assertion.App() + ", but Options.App is " + opts.App)
+	}
+	if opts.WordFilter == nil {
+		wf, err := wordfilter.FromEnv()
+		if err != nil {
+			panic("router: " + err.Error())
+		}
+		opts.WordFilter = wf
 	}
 	if m := opts.Assertion.Mode(); m != gateway.AssertionOff {
 		log := opts.Log
@@ -266,12 +284,19 @@ func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
 		inner = secure.LimitBody(rt.opts.MaxWebhookBody, stripIdentity(h))
 	case level.Anonymous():
 		inner = secure.LimitBody(rt.opts.MaxBody,
-			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(stripIdentity(h)))
+			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.words(stripIdentity(h))))
 	default:
 		inner = secure.NoStore(secure.LimitBody(rt.opts.MaxBody,
-			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.gate(level, h))))
+			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.gate(level, rt.words(h)))))
 	}
 	return secure.HeadersFramedBy(rt.opts.Frame.Ancestor(), dropTeamHeader(inner))
+}
+
+// words applies the word filter, when it is on, after the request has passed
+// the same-origin check and the level's own checks, so that only a person
+// admitted to the route learns what the filter refuses.
+func (rt *Router) words(h http.Handler) http.Handler {
+	return rt.opts.WordFilter.Guard(rt.opts.MaxBody, rt.opts.WordFilterRefused)(h)
 }
 
 // dropTeamHeader deletes Remote-Tenant and Remote-Team on every route. The gateway never
