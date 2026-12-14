@@ -264,6 +264,13 @@ before such an app is added. The app's compose file mounts nothing itself, and
 settings and one committed snippet serves every server, whatever mode each
 sets; the mount does nothing while a server leaves the app `off`.
 
+When `app.yaml` declares `teams`, the generated snippet also carries
+`# scaffold-team -- …`. The server's role renderer writes `@team` for the app
+from that line, and the gateway then signs the person's team in the identity
+note it sends the app. The server must also set `GATEWAY_SENDS_TEAM=true` for
+the app. The generator refuses a team app with no gated route, a card role or
+a card page, as the server's renderer does.
+
 ### Moving a server to enforce
 
 The default stays `off` in this release, and the template will move to

@@ -329,3 +329,20 @@ func TestASiteNeedsItsRouteTable(t *testing.T) {
 		t.Fatal("an app with a site was declared without its routes")
 	}
 }
+
+// The snippet of an app that declares teams carries the team marker, which
+// follows app.yaml's teams.
+func TestSiteFollowsTeams(t *testing.T) {
+	for _, c := range []struct {
+		teams string
+		want  bool
+	}{{"", false}, {"teams:\n  label: Team\n  storage: files\nrecords:\n  - {table: drafts, label: Drafts, owner: author_email, read: private, change: private}\n", true}} {
+		m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\n" + c.teams))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Site(m).Teams; got != c.want {
+			t.Errorf("with %q, Site's Teams is %v, want %v", c.teams, got, c.want)
+		}
+	}
+}

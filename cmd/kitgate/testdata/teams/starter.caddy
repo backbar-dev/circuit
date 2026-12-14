@@ -2,6 +2,7 @@
 # change the routes in the app, then run make generate.
 # Keep comments free of braces: the server's route renderer counts them.
 # scaffold-signed-identity -- checks the gateway's signed identity on gated requests
+# scaffold-team -- the gateway signs the person's team in the identity note
 # scaffold-app-label: "Starter app"
 # scaffold-roles: admin "Administrator"
 starter.{$DOMAIN} {

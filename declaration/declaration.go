@@ -101,7 +101,7 @@ func Site(m *manifest.Manifest) router.Site {
 		pages = append(pages, router.CardPage{Path: p.Path, Label: p.Label})
 	}
 	return router.Site{Name: m.Name, Host: m.SiteHost(), Port: m.Port, MemberGroups: m.Members,
-		Label: m.Title, Roles: roles, CardPages: pages}
+		Label: m.Title, Roles: roles, CardPages: pages, Teams: m.Teams != nil}
 }
 
 // Build returns the declaration of the app that m and rt describe. It

@@ -33,7 +33,18 @@ type Site struct {
 	// a GET route whose level admits a card (access.UserOrNetwork or
 	// access.CardRole).
 	CardPages []CardPage
+	// Teams marks an app whose people belong to teams (app.yaml declares
+	// teams). The snippet then carries the scaffold-team marker, from which
+	// the server's role renderer tells the gateway to sign the person's
+	// team in the identity note it sends the app. A team app needs a gated
+	// route, and can have neither card roles nor card pages, because a
+	// break-glass card holds a role outside any team.
+	Teams bool
 }
+
+// teamMarker is the line that opts the app in to teams. The server's
+// render-app-roles.sh requires the form "# scaffold-team -- <why>".
+const teamMarker = "# scaffold-team -- the gateway signs the person's team in the identity note"
 
 // CardPage is one page a break-glass card may land on, with the label the
 // gateway's admin pages show when a card is made.
@@ -187,6 +198,16 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	if err := rt.checkCardPages(site.CardPages, matches); err != nil {
 		return "", err
 	}
+	if site.Teams {
+		switch {
+		case !gated:
+			return "", fmt.Errorf("router: app.yaml declares teams, but no route needs a role, so the gateway would never sign a team; guard the app's pages with access.Role")
+		case len(cardRoles) > 0:
+			return "", fmt.Errorf("router: app.yaml declares teams and the card role %q; a break-glass card holds a role outside any team, so a team app cannot have card roles", cardRoles[0])
+		case len(site.CardPages) > 0:
+			return "", fmt.Errorf("router: app.yaml declares teams and the card page %s; a break-glass card holds a role outside any team, so a team app cannot have card pages", site.CardPages[0].Path)
+		}
+	}
 	if !gated {
 		w(0, "# scaffold-lint: public -- "+strings.Join(reasons, "; "))
 	} else {
@@ -201,6 +222,9 @@ func (rt *Router) Caddy(site Site) (string, error) {
 				return "", fmt.Errorf("router: Options.App is %q but the site is named %q; both must be app.yaml's name, which the gateway signs as the audience", rt.opts.App, site.Name)
 			}
 			w(0, "# scaffold-signed-identity -- checks the gateway's signed identity on gated requests")
+		}
+		if site.Teams {
+			w(0, teamMarker)
 		}
 		if site.Label != "" {
 			if strings.ContainsAny(site.Label, "\"{}\r\n") {
