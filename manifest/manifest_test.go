@@ -150,8 +150,6 @@ func TestNoSiteRefusesWhatNeedsOne(t *testing.T) {
 		"roles":      "roles:\n  - name: admin\n    label: Administrator\n",
 		"members":    "members: [staff]\n",
 		"records":    "records:\n  - table: notes\n    label: Notes\n    read: private\n    change: private\n",
-		"events":     "events: [booking.made]\n",
-		"resources":  "resources:\n  dinghy: a dinghy\n",
 		"teams":      "teams:\n  label: Team\n",
 		"card_pages": "card_pages:\n  - path: /board\n    label: Board\n",
 	} {

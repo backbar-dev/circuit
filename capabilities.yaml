@@ -24,8 +24,6 @@ not_capabilities:
     reason: Review regression tests, which are evidence for other capabilities.
   - path: internal/c5reviewer
     reason: Review regression tests, which are evidence for other capabilities.
-  - path: internal/c6reviewer
-    reason: Review regression tests, which are evidence for other capabilities.
   - path: internal/c7reviewer
     reason: Review regression tests, which are evidence for other capabilities.
   - path: sqlitex
@@ -373,19 +371,30 @@ capabilities:
     tests: []
 
   - id: circuit.server-helpers
-    name: Server run helpers and noticeboard events
+    name: Server run helpers
     kind: capability
-    summary: Helpers start an app's server with graceful shutdown and keys from the environment, and publish events to a noticeboard.
-    aka: [serve, shutdown, events, noticeboard, framing]
+    summary: Helpers start an app's server with graceful shutdown and keys from the environment, and frame it inside the Front desk.
+    aka: [serve, shutdown, framing]
     code:
       - serve
-      - events
       - frame
       - wallclock
     tests:
       - serve/serve_test.go
       - serve/shutdown_test.go
       - wallclock/wallclock_test.go
+
+  - id: circuit.noticeboard-events
+    name: Noticeboard events and resources
+    kind: feature
+    summary: An app reported that something happened in a team to a noticeboard, from a fixed vocabulary of events and declared resources.
+    aka: [events, noticeboard, resources, emit event] # retired-term-ok: old names kept so a search finds the capability
+    tests:
+      - manifest/removed_test.go
+    retired:
+      reason: Noticeboard events depended on teams, which were removed; an app tells another app something with an ordinary HTTP POST to an address from a setting.
+      decision: design-docs/decisions/remove-teams.md
+    parent: circuit.server-helpers
 
   - id: circuit.offline-test-data
     name: Synthetic data for offline testing

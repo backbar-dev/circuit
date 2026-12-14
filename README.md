@@ -26,7 +26,7 @@ at its next update.
 | [Health, readiness and shutdown](#health-readiness-and-shutdown) and [Lifecycle](#lifecycle) | The probes, the five stages and draining |
 | [Recurring work](#recurring-work) | Schedules that survive downtime, and what a missed run becomes |
 | [Work that must run in one place](#work-that-must-run-in-one-place), [Background work](#background-work) and [Email through the job queue](#email-through-the-job-queue) | Leases, the job queue and mail |
-| [Noticeboard events](#noticeboard-events) and [Shown inside the Front desk](#shown-inside-the-front-desk) | Reporting events and framing an app |
+| [Telling another app something](#telling-another-app-something) and [Shown inside the Front desk](#shown-inside-the-front-desk) | Events, which have been removed, and framing an app |
 | [Records within a page](#records-within-a-page) | Declaring tables, teams, records added for someone else and the access matrix |
 | [Refusing listed words in forms](#refusing-listed-words-in-forms) | The optional word filter and the `WORD_FILTER` setting |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
@@ -178,7 +178,7 @@ data_class: personal
 
 An app that leaves `site` out, or writes `site: true`, is unchanged: it needs a
 `subdomain`, and its `port` defaults to 8080. With `site: false` the manifest
-refuses `subdomain`, `port`, `webhooks`, `roles`, `card_pages`, `members`, `records`, `teams`, `events` and `resources`,
+refuses `subdomain`, `port`, `webhooks`, `roles`, `card_pages`, `members`, `records` and `teams`,
 because nobody can reach the app to use them, and `SiteHost` returns `""`.
 `declaration.Build` accepts a nil router, or one that holds only `/healthz`,
 and refuses any other route. It writes the same fields as for any app, with
@@ -558,39 +558,14 @@ a message with no team. It writes the sending team as
 team. A 250 to the message's data counts as delivered, whatever
 happens to the closing QUIT.
 
-## Noticeboard events
+## Telling another app something
 
-An app that declares teams may report that something happened in a
-team, for a public noticeboard, with package `events`. It declares its
-events in `app.yaml` from a fixed vocabulary (`booking.made`,
-`booking.cancelled`, `request.submitted`, `request.resolved`,
-`access.refused`, `loan.made`), and optionally the resources a line may name, as fixed
-words:
-
-```yaml
-events: [booking.made, booking.cancelled]
-resources: {dinghy: a dinghy, clubroom: the clubroom}
-```
-
-`events.New(queue, manifest, opts)`, with options from `events.FromEnv()`
-(`EVENTS_URL`, an `http` URL to a Docker service or private address on the
-internal network with a path, and `EVENTS_TOKEN`, at least 32 printable
-characters; both unset means off), gives an `Emitter`.
-`e.Emit(ctx, events.BookingMade)`, or `e.EmitFor(ctx, events.BookingMade,
-"dinghy")` to name a resource by its key, queues the event for the team
-of the person in `ctx`, at the minute. An event carries only its name, the
-resource key if it is declared (any other key names no resource), its
-team and the minute. The names are values of a type no app can construct
-from text. One event of each name is sent for a team in a minute.
-
-The event is sent once, from one sender goroutine, so a slow or absent
-endpoint never holds the app's job workers, and is dropped if the endpoint
-does not take it; after a failure, events are dropped at once for 30
-seconds. Redirects are never followed and the response is never read.
-`EmitTx` and `EmitForTx` queue the event in the write's own transaction.
-Expiring a team (`ownership.Expire`) also drops its events already handed
-to the sender, and cancels one being sent. `e.Flush(ctx)` waits for the
-sender to finish what it holds, and `e.Close()` stops it, at shutdown.
+Noticeboard events have been removed from Backbar, together with the
+`events` and `resources` keys in `app.yaml` and package `events`. An
+`app.yaml` that still declares either key is refused at start with a message
+that says so. An app that needs to tell another app something sends an
+ordinary HTTP POST to an address it reads from a setting, and the receiving
+app keeps its own vocabulary.
 
 ## Shown inside the Front desk
 
