@@ -37,13 +37,20 @@ var sqlRe = regexp.MustCompile(`(?i)\b(?:select|insert|update|delete|replace|fro
 // names a table without reading or changing its records.
 var schemaOnlyRe = regexp.MustCompile(`(?i)^\s*(?:create\s+(?:unique\s+)?(?:table|index)|alter\s+table|drop\s+(?:table|index))\b`)
 
+// sqlComments matches a -- comment to the end of its line, which is
+// removed before a statement is tested for being schema only.
+var sqlComments = regexp.MustCompile(`--[^\n]*`)
+
+// selectRe matches SELECT, which makes a CREATE ... AS SELECT read records.
+var selectRe = regexp.MustCompile(`(?i)\bselect\b`)
+
 // statementNames reports the byte offset at which a statement names the
 // table as one it queries, or -1. The rule leans towards naming: a
 // statement that only defines the schema is the one thing passed over, and
 // any other statement that reads as SQL and has the table's name as a word
 // counts, so a query the narrower patterns miss keeps the run MISSED.
 func statementNames(stmt string, inQuery, leading, word *regexp.Regexp) int {
-	if schemaOnlyRe.MatchString(stmt) {
+	if schemaOnlyRe.MatchString(sqlComments.ReplaceAllString(stmt, "")) && !selectRe.MatchString(stmt) {
 		return -1
 	}
 	if loc := inQuery.FindStringIndex(stmt); loc != nil {
@@ -106,35 +113,46 @@ func namesTable(root, table string) ([]string, error) {
 		// An error in the file is left to the compiler; the scanner goes
 		// on past it.
 		s.Init(file, src, nil, 0)
+		// Literals joined with + are one piece of text, so a statement
+		// wrapped across them is read whole. Each literal is also read on
+		// its own, as before.
+		var chain strings.Builder
+		var chainPos token.Pos
+		var last token.Token
+		flush := func() {
+			if chain.Len() > 0 && textNames(chain.String(), inQuery, leading, word) >= 0 {
+				out = append(out, fmt.Sprintf("%s:%d", rel, fset.Position(chainPos).Line))
+			}
+			chain.Reset()
+		}
 		for {
 			pos, tok, lit := s.Scan()
 			if tok == token.EOF {
+				flush()
 				return nil
 			}
+			if tok == token.ADD && last == token.STRING {
+				last = tok
+				continue
+			}
 			if tok != token.STRING {
+				flush()
+				last = tok
 				continue
 			}
 			text, err := strconv.Unquote(lit)
 			if err != nil {
 				text = lit
 			}
-			if textNames(text, inQuery, leading, word) >= 0 {
-				out = append(out, fmt.Sprintf("%s:%d", rel, fset.Position(pos).Line))
+			if last != token.ADD || chain.Len() == 0 {
+				flush()
+				chainPos = pos
 			}
+			chain.WriteString(text)
+			last = tok
 		}
 	})
 	return out, err
-}
-
-// sourceRoot is the directory the app's code is read from: the package
-// kitmutate tests, under the app's directory. For the usual ./... it is the
-// app's directory itself, wherever the manifest sits.
-func sourceRoot(dir, pkg string) string {
-	p := strings.TrimSuffix(strings.TrimSuffix(pkg, "..."), "/")
-	if p == "" || p == "." {
-		return dir
-	}
-	return filepath.Join(dir, filepath.FromSlash(p))
 }
 
 // walkSource calls f for each Go file other than a test, and each .sql

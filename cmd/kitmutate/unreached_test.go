@@ -14,7 +14,7 @@ import (
 func TestMutationTableNoCodeReaches(t *testing.T) {
 	e2e(t)
 	var out bytes.Buffer
-	res, err := mutate(options{dir: "../..", manifest: "cmd/kitmutate/testdata/unreached/app.yaml", pkg: "./cmd/kitmutate/testdata/unreached/", ops: true}, &out)
+	res, err := mutate(options{dir: "testdata/unreached", manifest: "app.yaml", pkg: "./...", ops: true}, &out)
 	t.Log("\n" + out.String())
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +49,7 @@ func TestNamesTable(t *testing.T) {
 	write("app_test.go", "package app\n\nconst q = \"SELECT * FROM notes\"\n")
 	write("testdata/x.go", "package x\n\nconst q = \"SELECT * FROM notes\"\n")
 	write("migrations/0001.sql", "CREATE TABLE notes (id INTEGER PRIMARY KEY);\nCREATE INDEX notes_id ON notes(id);\n")
+	write("migrations/0002.sql", "-- +goose Up\nCREATE TABLE notes_v2 (id INTEGER, note INTEGER REFERENCES notes ON DELETE CASCADE);\n")
 	write("nested/go.mod", "module nested\n")
 	write("nested/n.go", "package n\n\nconst q = \"SELECT * FROM notes\"\n")
 	if where, err := namesTable(dir, "notes"); err != nil || len(where) != 0 {
@@ -70,6 +71,11 @@ func TestNamesTable(t *testing.T) {
 		"k.go":  "package app\n\nconst q = \"UPDATE OR IGNORE notes SET x = 1\"\n",
 		"l.go":  "package app\n\nconst q = \"SELECT * FROM 'notes'\"\n",
 		"m.sql": "CREATE VIEW v AS\n  SELECT body FROM other, notes;\n",
+		// The re-review's cases: a statement wrapped across literals, and
+		// a table made from a query.
+		"n.go":  "package app\n\nconst q = \"SELECT n.body FROM \" +\n\t\"requests r, notes n WHERE n.rid = r.id\"\n",
+		"o.go":  "package app\n\nconst q = \"SELECT n.body FROM requests r\" +\n\t\", notes n WHERE 1\"\n",
+		"p.sql": "CREATE TABLE report AS SELECT body FROM notes;\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			sub := filepath.Join(dir, "case-"+strings.TrimSuffix(name, filepath.Ext(name)))
@@ -109,21 +115,5 @@ func TestUnreachedDecision(t *testing.T) {
 	r = base
 	if ok, _ := unreached(&r, ops, map[string]result{"notes read": {outcome: unused}, "notes edit": {outcome: unused}}, dir); !ok || r.outcome != unused {
 		t.Errorf("a table no code reaches gave %v", r.outcome)
-	}
-}
-
-// TestSourceRoot: the search covers the package kitmutate tests, which for
-// ./... is the app's whole directory, not the manifest's folder.
-func TestSourceRoot(t *testing.T) {
-	for _, c := range []struct{ dir, pkg, want string }{
-		{".", "./...", "."},
-		{"/app", "./...", "/app"},
-		{"/app", "", "/app"},
-		{"../..", "./cmd/kitmutate/testdata/unreached/", filepath.FromSlash("../../cmd/kitmutate/testdata/unreached")},
-		{"/app", "./internal/...", filepath.FromSlash("/app/internal")},
-	} {
-		if got := sourceRoot(c.dir, c.pkg); got != c.want {
-			t.Errorf("sourceRoot(%q, %q) = %q, want %q", c.dir, c.pkg, got, c.want)
-		}
 	}
 }

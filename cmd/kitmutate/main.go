@@ -78,20 +78,20 @@
 //     and every one of them was unused; and
 //   - the app's source never names the table as a table it queries.
 //
-// The source is the app's Go files other than tests, and its .sql files,
-// migrations included, in the directories searched for declarations
-// (below). A Go string literal names the table when it is the table's name
-// alone, when it begins with the name as a word (the tail of a statement
-// split across literals), or when the name follows FROM, JOIN, INTO or
-// UPDATE, after an optional schema and in optional quotes or brackets. A
-// line of a .sql file names it when the name follows one of those words;
-// CREATE TABLE and the other definitions do not reach a record, and are
-// not counted. The test errs towards MISSED: a message that happens to
-// read "from notes" keeps the run MISSED, and the places that name the
-// table are listed with it. A name the app builds at run time from parts
-// that never spell it is not seen, which is why the runtime evidence must
-// agree as well: a page that reached the table in any test would have put
-// a line in the report.
+// The source is every Go file other than a test, and every .sql file,
+// migrations included, under the app's directory (the directory kitmutate
+// is given, whatever -pkg narrows the tests to). The search leans towards
+// MISSED. Text is read a statement at a time, with Go literals joined by +
+// read as one. A statement names the table when the name follows FROM,
+// JOIN, INTO or UPDATE, when a literal begins with the name, or when the
+// statement reads as SQL and has the name as a whole word anywhere. Only a
+// statement that defines the schema (CREATE TABLE or INDEX without SELECT,
+// ALTER TABLE, DROP) is passed over. The places that name the table are
+// listed with the run. Not seen: a name built at run time from parts that
+// never spell it, a name inside a struct tag, and a query in an embedded
+// file other than .sql; that is why the runtime evidence must agree as
+// well, since a page that reached the table in any test would have put a
+// line in the report.
 //
 //	go run github.com/backbar-dev/circuit/cmd/kitmutate@<version> [-ops] [-pkg ./...] [-run REGEXP] [dir]
 //
@@ -657,7 +657,7 @@ func mutate(o options, w io.Writer) ([]result, error) {
 			var later []int
 			for _, i := range pending {
 				name := results[i].mutation.String()
-				ok, err := unreached(&results[i], opRuns[name], done, sourceRoot(o.dir, o.pkg))
+				ok, err := unreached(&results[i], opRuns[name], done, o.dir)
 				if err != nil && settleErr == nil {
 					settleErr = err
 				}
