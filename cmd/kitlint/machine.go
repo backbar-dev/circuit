@@ -111,7 +111,7 @@ func checkMachine(root, src string) (findings, warnings []finding) {
 	if b, err := os.ReadFile(filepath.Join(root, "go.mod")); err == nil {
 		if v := kitVersionIn(string(b)); v != "" && semverLess(v, req.MinCircuit) {
 			findings = append(findings, finding{"go.mod", "machine", fmt.Sprintf(
-				"vps-app-kit (Circuit) %s is older than %s, the oldest whose declarations the server platform (Machine) accepts: a server would refuse this app's image at deploy. Update vps-app-kit to %s or later, then run make generate", v, req.MinCircuit, req.MinCircuit)})
+				"Circuit %s is older than %s, the oldest whose declarations the server platform (Machine) accepts: a server would refuse this app's image at deploy. Update Circuit to %s or later, then run make generate", v, req.MinCircuit, req.MinCircuit)})
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(root, declarationRel))
@@ -148,7 +148,7 @@ func checkMachine(root, src string) (findings, warnings []finding) {
 	switch {
 	case len(missing) > 0:
 		findings = append(findings, finding{declarationRel, "machine", fmt.Sprintf(
-			"the declaration lacks %s, which the server platform (Machine) requires, so a server would refuse this app's image at deploy; rebuild with vps-app-kit (Circuit) %s or later and run make generate",
+			"the declaration lacks %s, which the server platform (Machine) requires, so a server would refuse this app's image at deploy; rebuild with Circuit %s or later and run make generate",
 			strings.Join(missing, ", "), req.MinCircuit)})
 	case len(unknown) > 0:
 		findings = append(findings, finding{declarationRel, "machine", fmt.Sprintf(
