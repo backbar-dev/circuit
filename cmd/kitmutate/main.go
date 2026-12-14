@@ -37,8 +37,9 @@
 //	team  the team condition, on a table of an app that declares
 //	        teams, so that every person reaches every team's records;
 //	        for an app whose teams keep their records in files, the
-//	        file the lookup opens, which becomes the first team's whatever
-//	        team asks
+//	        file the lookup opens, which becomes another team's: the
+//	        first in sorted order that is not the caller's own, so the
+//	        result does not depend on what the fixture's teams are called
 //
 // A child table that leaves a mode to its parent has no check of its own
 // for that mode, so only its parent link is switched off for it. A table of

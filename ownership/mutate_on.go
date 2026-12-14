@@ -161,19 +161,28 @@ func guardMutation() {
 
 // mutateFile is the team arm for an app whose teams keep their records in
 // files. There is no team condition to switch off, so the run hands the
-// lookup the file of the first team that has one, whoever asks, as an app
-// that opened the wrong team's file would. It notes whether that was
-// another team's file than the caller's.
+// lookup another team's file, as an app that opened the wrong team's file
+// would: the first file in sorted order that is not the caller's own. The
+// choice never falls on the caller's own file, so that the result does not
+// depend on what the fixture's teams are called; with no other team's file
+// to hand over, the lookup reads the caller's own and the arm is noted as
+// widening nothing.
 func (p *Policy) mutateFile(ctx context.Context, t table) context.Context {
 	if p.store == nil || t.appScope || !switchedOff(t.name, opTeam) {
 		return ctx
 	}
 	teams, err := p.store.Teams()
-	if err != nil || len(teams) == 0 {
+	if err != nil {
 		return ctx
 	}
 	own, _ := verified.Team(ctx)
 	who, _ := gateway.From(ctx)
-	noteMutation(t.name, opTeam, who, own != teams[0])
-	return verified.Mark(ctx, teams[0])
+	for _, team := range teams {
+		if team != own {
+			noteMutation(t.name, opTeam, who, true)
+			return verified.Mark(ctx, team)
+		}
+	}
+	noteMutation(t.name, opTeam, who, false)
+	return ctx
 }
