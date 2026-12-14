@@ -28,6 +28,7 @@ at its next update.
 | [Work that must run in one place](#work-that-must-run-in-one-place), [Background work](#background-work) and [Email through the job queue](#email-through-the-job-queue) | Leases, the job queue and mail |
 | [Noticeboard events](#noticeboard-events) and [Shown inside the Front desk](#shown-inside-the-front-desk) | Reporting events and framing an app |
 | [Records within a page](#records-within-a-page) | Declaring tables, teams, records added for someone else and the access matrix |
+| [Refusing listed words in forms](#refusing-listed-words-in-forms) | The optional word filter and the `WORD_FILTER` setting |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
 | [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Whether the previous release survives a rollback](#whether-the-previous-release-survives-a-rollback) | The migration tests and the rollback promise |
 | [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
@@ -70,6 +71,7 @@ app should be built some other way.
 | `teamstore` | Keeps each team's records in a SQLite file of its own, `<data>/teams/<team>/team.db`, and hands a request or a job the handle of its own team's file only. No function takes a team identifier: `Tx` and `Read` read the team from the context that the router or the job queue verified, and give the function a transaction or a `Reader`, never the `*sql.DB`. A file names its team and is refused in another team's folder, refuses `ATTACH`, `VACUUM INTO` and `load_extension`, migrates on its own when opened (`MigrateAll` migrates every file at start-up, and one team's failed migration marks only that team broken for a minute), refuses a Tx or Read while another is running for the same request or job, nested or from another goroutine (one connection, so it would wait for ever: make one Tx or Read at a time for each request, and run parallel queries inside one Read), refuses a link in place of a team folder or file, is closed after five idle minutes, and is held to 16 open handles, of which running jobs may hold half. `Ensure`, called by the router, is the only way a file is created. `NewID` makes the global record identifier. `CheckScope` compares the tables that `app.yaml` declares with those that exist, and refuses an undeclared table in the app's database, a team column in a `scope: app` table, and a table in the wrong place. Designed in `design-docs/proposals/file-per-team.md`; `ownership.NewWithStore` is the way an app starts with it: it checks the settings, runs `CheckScope` and `MigrateAll` before the app serves, and tells the router, which then creates a verified team's file on its first request, binds every write to the team without `BindTeam`, and adds the hidden `kit_team` field, `hx-headers` and a `kit-team` meta tag to each HTML page it sends. `kitlint` refuses table-creating SQL outside migrations, `ATTACH`, a second database opened, and a GET handler that writes, and `testkit.TwoFiles` puts a record in two real team files and fails when a route shows one team the other's record. `Ensure` creates at most `MaxTeams` files (default 1,000, or `KIT_TEAM_MAX`), counting those already present, and refuses a new team beyond that with `ErrTooManyTeams` and a log line. `kitlint` works from names and string literals, so it does not see SQL built at run time, a database opened through a helper in another package or by another name, or a write reached through an interface or a function value; it is a backstop for a mistake, and the server contains a hostile author. `Usage` counts the rows of each team table in the team's file (and records the team's row count and file size in `kit_team_stats`, which only the kit writes). `Expire` writes the team's row in `kit_team_tombstone`, deletes its jobs, waits for the requests and jobs holding the file, removes the team's folder and runs the `OnExpire` hooks; a tombstoned team gets a 403 and no file, until the coordinator calls `/_kit/team/clear` with the same token (`teams.PathClear`). A start-up sweep removes the folder of any tombstoned team that a restore has brought back. `EnqueueEachTeam` queues one job for each team that has a file, whether or not it holds a record, and the job's handler reaches only that team's file. `kitmutate` has a `team` arm for these apps, which hands the lookup the first team's file whoever asks, and `kitcompat -team-migrations <folder>` checks the team migrations as it checks the app's. |
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit attach a verified team, and without it a test that asks for one stops with a message that says so. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
+| `wordfilter` | An optional check that refuses a submitted form when any text field holds a word from a short built-in list. An app switches it on with `WORD_FILTER=on`; with the setting absent it does nothing. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitcompat` | Runs the previous release's tests with this release's migrations, the proof behind `vps-scaffold.deploy.migration: compatible`. |
 | `cmd/kitgate` | Compares the level each route declares with the access matrix's Route column, then tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
@@ -1644,6 +1646,33 @@ A file whose tests all check ownership may instead carry the build
 constraint `//go:build !ownership_mutate` on its first line. Tests that do not
 touch ownership, such as a search or a date calculation, need neither and
 keep running.
+
+## Refusing listed words in forms
+
+An app can ask the router to refuse a form that holds a word from a short
+built-in list of offensive words. It is for a demonstration that visitors
+share, and an app outside one leaves it off. The setting is read by the
+router, from the app's environment.
+
+| Setting | Values | Default |
+|---|---|---|
+| `WORD_FILTER` | `on` or `off`; any other value stops the app at start-up | `off` |
+
+With the setting on, the router checks every text field of a POST, PUT or
+PATCH sent as a urlencoded or multipart form, on every route except a
+webhook, after the route's own checks have admitted the request. A match is
+answered with 422 and the handler does not run. Words are matched whole and
+without regard to case, so "Scunthorpe", "class" and "therapist" pass. The
+check also catches letters repeated, digits and symbols standing for letters
+(`sh1t`, `$hit`) and letters set apart by separators (`f.u.c.k`). The list is
+short and makes no attempt at completeness. The router never logs what was
+submitted.
+
+The default answer is a small page that shows `wordfilter.Message`. To show
+the message beside the field instead, set `router.Options.WordFilterRefused`
+to a function that receives the field's name and the message, and render the
+form again with status 422. An app can also call `wordfilter.Check(text)`
+itself. The wording of the message is listed in `STRINGS.md`.
 
 ## Device cookies
 

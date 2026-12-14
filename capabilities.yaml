@@ -66,6 +66,19 @@ capabilities:
     docs: [design-docs/who-can-reach-each-page.md]
     assurance: [App kit]
 
+  - id: circuit.word-filter
+    name: Word filter for shared demonstration text
+    kind: capability
+    summary: With WORD_FILTER=on, the router refuses a form whose text contains a listed word, with a 422 and the owner-approved message, before any handler runs.
+    aka: [profanity filter, demo filter, banned words]
+    code:
+      - wordfilter
+    tests:
+      - wordfilter/wordfilter_test.go
+      - router/wordfilter_test.go
+    docs: [STRINGS.md]
+    assurance: [App kit]
+
   - id: circuit.teams
     name: Teams
     kind: capability
