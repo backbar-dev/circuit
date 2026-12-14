@@ -790,15 +790,3 @@ func (m *Manifest) ConnectionsPage() string {
 	}
 	return b.String()
 }
-
-// ownedByPerson reports whether any of the table's modes ties a record to the
-// person who added it: private, managed:<role> or on_behalf:<role>.
-func ownedByPerson(r Record) bool {
-	for _, mode := range []string{r.Read, r.Change, r.CreateMode()} {
-		switch kind, _, _ := ParseMode(mode); kind {
-		case ModePrivate, ModeManaged, ModeOnBehalf:
-			return true
-		}
-	}
-	return false
-}

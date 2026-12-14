@@ -125,43 +125,6 @@ func (r probeRun) env(name string) (string, bool) {
 	return "", false
 }
 
-// mountTarget returns where in the container the arguments mount a host
-// path ending in suffix, by -v, --volume or --mount.
-func (r probeRun) mountTarget(suffix string) string {
-	for i, a := range r.runArgs {
-		v := ""
-		switch {
-		case (a == "-v" || a == "--volume" || a == "--mount") && i+1 < len(r.runArgs):
-			v = r.runArgs[i+1]
-		case strings.HasPrefix(a, "--volume="), strings.HasPrefix(a, "--mount="):
-			_, v, _ = strings.Cut(a, "=")
-		default:
-			continue
-		}
-		if strings.Contains(v, "type=") {
-			var src, dst string
-			for _, kv := range strings.Split(v, ",") {
-				k, val, _ := strings.Cut(kv, "=")
-				switch k {
-				case "source", "src":
-					src = val
-				case "target", "destination", "dst":
-					dst = val
-				}
-			}
-			if strings.HasSuffix(src, suffix) {
-				return dst
-			}
-			continue
-		}
-		parts := strings.Split(v, ":")
-		if len(parts) >= 2 && strings.HasSuffix(parts[0], suffix) {
-			return parts[1]
-		}
-	}
-	return ""
-}
-
 // The app is started with none of the gateway settings, no key set
 // mounted, and no need for testdata/.
 func TestProbeStartsTheAppWithoutGatewaySettings(t *testing.T) {
