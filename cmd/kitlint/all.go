@@ -24,7 +24,7 @@ import (
 type options struct {
 	base     string // git ref for the migration check; "" skips it
 	upstream bool   // re-download vendored files
-	minKit   string // the oldest vps-app-kit version the app may use; "" skips it
+	minKit   string // the oldest Circuit version the app may use; "" skips it
 	machine  string // URL or file of Machine's declaration requirements; "" or "off" skips it
 }
 
@@ -920,7 +920,7 @@ func checkGoMod(root string, m *manifest.Manifest, minKit string) []finding {
 		}
 		if block == "replace" || strings.HasPrefix(t, "replace ") {
 			if mm := replaceLine.FindStringSubmatch(t); mm != nil && isKitModule(mm[1]) {
-				out = append(out, finding{pos, "gomod", "vps-app-kit must not be replaced: the image would be built from other code than the checks run"})
+				out = append(out, finding{pos, "gomod", "Circuit must not be replaced: the image would be built from other code than the checks run"})
 			}
 			continue
 		}
@@ -934,7 +934,7 @@ func checkGoMod(root string, m *manifest.Manifest, minKit string) []finding {
 		mod, ver, rest := mm[1], mm[2], mm[3]
 		if isKitModule(mod) {
 			if minKit != "" && semverLess(ver, minKit) {
-				out = append(out, finding{pos, "gomod", "vps-app-kit " + ver + " is older than " + minKit + ", the oldest this CI accepts; update it"})
+				out = append(out, finding{pos, "gomod", "Circuit " + ver + " is older than " + minKit + ", the oldest this CI accepts; update it"})
 			}
 			continue
 		}
