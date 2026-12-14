@@ -657,7 +657,7 @@ func mutate(o options, w io.Writer) ([]result, error) {
 			var later []int
 			for _, i := range pending {
 				name := results[i].mutation.String()
-				ok, err := unreached(&results[i], opRuns[name], done, filepath.Dir(rootManifest))
+				ok, err := unreached(&results[i], opRuns[name], done, o.dir)
 				if err != nil && settleErr == nil {
 					settleErr = err
 				}

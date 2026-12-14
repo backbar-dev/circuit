@@ -23,10 +23,60 @@ func leadingNameRe(table string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)^\s*["` + "`" + `\[]?` + regexp.QuoteMeta(table) + `(?:[^a-z0-9_]|$)`)
 }
 
+// wordRe matches the table's name as a whole word, in any case and however
+// it is quoted: inside a FROM list after a comma, in brackets, after a
+// schema, or on a later line than the keyword.
+func wordRe(table string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])` + regexp.QuoteMeta(table) + `(?:[^a-z0-9_]|$)`)
+}
+
+// sqlRe matches text that reads as SQL that touches records.
+var sqlRe = regexp.MustCompile(`(?i)\b(?:select|insert|update|delete|replace|from|join|with)\b`)
+
+// schemaOnlyRe matches a statement that only defines the schema, which
+// names a table without reading or changing its records.
+var schemaOnlyRe = regexp.MustCompile(`(?i)^\s*(?:create\s+(?:unique\s+)?(?:table|index)|alter\s+table|drop\s+(?:table|index))\b`)
+
+// statementNames reports the byte offset at which a statement names the
+// table as one it queries, or -1. The rule leans towards naming: a
+// statement that only defines the schema is the one thing passed over, and
+// any other statement that reads as SQL and has the table's name as a word
+// counts, so a query the narrower patterns miss keeps the run MISSED.
+func statementNames(stmt string, inQuery, leading, word *regexp.Regexp) int {
+	if schemaOnlyRe.MatchString(stmt) {
+		return -1
+	}
+	if loc := inQuery.FindStringIndex(stmt); loc != nil {
+		return loc[0]
+	}
+	if loc := leading.FindStringIndex(stmt); loc != nil {
+		return loc[0]
+	}
+	if sqlRe.MatchString(stmt) {
+		if loc := word.FindStringIndex(stmt); loc != nil {
+			return loc[0]
+		}
+	}
+	return -1
+}
+
+// textNames reports the byte offset at which text, split into statements
+// at semicolons, first names the table, or -1.
+func textNames(text string, inQuery, leading, word *regexp.Regexp) int {
+	at := 0
+	for _, stmt := range strings.Split(text, ";") {
+		if i := statementNames(stmt, inQuery, leading, word); i >= 0 {
+			return at + i
+		}
+		at += len(stmt) + 1
+	}
+	return -1
+}
+
 // namesTable lists the places in the app's source under root that name the
 // table as a table the app queries, as "file:line".
 func namesTable(root, table string) ([]string, error) {
-	inQuery, leading := tableNameRe(table), leadingNameRe(table)
+	inQuery, leading, word := tableNameRe(table), leadingNameRe(table), wordRe(table)
 	var out []string
 	err := walkSource(root, func(path string) error {
 		rel, err := filepath.Rel(root, path)
@@ -39,10 +89,14 @@ func namesTable(root, table string) ([]string, error) {
 			return err
 		}
 		if strings.HasSuffix(path, ".sql") {
-			for i, line := range strings.Split(string(src), "\n") {
-				if inQuery.MatchString(line) {
-					out = append(out, fmt.Sprintf("%s:%d", rel, i+1))
+			// The whole file, a statement at a time, so a query whose
+			// keyword and table sit on different lines is still seen.
+			at := 0
+			for _, stmt := range strings.Split(string(src), ";") {
+				if i := statementNames(stmt, inQuery, leading, word); i >= 0 {
+					out = append(out, fmt.Sprintf("%s:%d", rel, 1+strings.Count(string(src[:at+i]), "\n")))
 				}
+				at += len(stmt) + 1
 			}
 			return nil
 		}
@@ -64,7 +118,7 @@ func namesTable(root, table string) ([]string, error) {
 			if err != nil {
 				text = lit
 			}
-			if inQuery.MatchString(text) || leading.MatchString(text) {
+			if textNames(text, inQuery, leading, word) >= 0 {
 				out = append(out, fmt.Sprintf("%s:%d", rel, fset.Position(pos).Line))
 			}
 		}

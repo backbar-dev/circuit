@@ -61,6 +61,15 @@ func TestNamesTable(t *testing.T) {
 		"d.go":  "package app\n\nconst q = \"SELECT x FROM \" + \"notes WHERE 1\"\n",
 		"e.go":  "package app\n\nconst q = \"update NOTES set x = 1\"\n",
 		"f.sql": "CREATE TRIGGER t AFTER INSERT ON other BEGIN INSERT INTO copy SELECT * FROM notes; END;\n",
+		// The review's cases (14 December): each reads notes, and each was
+		// missed by the keyword patterns alone.
+		"g.go":  "package app\n\nconst q = \"SELECT n.body FROM requests r, notes n WHERE n.rid = r.id\"\n",
+		"h.sql": "SELECT body\nFROM\n  notes\nWHERE id = 1;\n",
+		"i.go":  "package app\n\nconst q = `SELECT * FROM \"main\".\"notes\"`\n",
+		"j.go":  "package app\n\nconst q = \"SELECT * FROM (notes) WHERE 1\"\n",
+		"k.go":  "package app\n\nconst q = \"UPDATE OR IGNORE notes SET x = 1\"\n",
+		"l.go":  "package app\n\nconst q = \"SELECT * FROM 'notes'\"\n",
+		"m.sql": "CREATE VIEW v AS\n  SELECT body FROM other, notes;\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			sub := filepath.Join(dir, "case-"+strings.TrimSuffix(name, filepath.Ext(name)))
