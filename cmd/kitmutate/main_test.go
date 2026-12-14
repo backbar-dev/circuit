@@ -175,9 +175,6 @@ func TestClassify(t *testing.T) {
 		says   string
 	}{
 		"caught":             {whole, fail, matrixFail, []reached{{"read", "peer@example.org", true, "", ""}}, caught, "1 matrix failures"},
-		"two files leak":     {mutation{table: "requests", op: "team"}, fail, "files_test.go:12: access matrix: two files: GET /requests as tenant-b shows tenant-a's record", nil, caught, "shows tenant-a's record"},
-		"two files fixture":  {op, fail, "files_test.go:12: two files: no route showed tenant-a its own record", nil, missed, "not on the access matrix"},
-		"team store fixture": {op, fail, "files_test.go:12: matrix fixture: POST /requests as owner answered 409", nil, missed, "not on the access matrix"},
 		"failed elsewhere":   {whole, fail, "panic: boom\n", nil, missed, "not on the access matrix"},
 		"never reached":      {whole, nil, "ok\n", nil, missed, "register an Action"},
 		"operation unused":   {op, nil, "ok\n", nil, unused, "no page that does it"},
@@ -205,39 +202,16 @@ func TestReadReport(t *testing.T) {
 	}
 }
 
-func TestMutationsWithTeams(t *testing.T) {
+// A table that is public for reading, changing and adding has no check to
+// switch off, so it has no run.
+func TestMutationsSkipAPublicTable(t *testing.T) {
 	m, err := manifest.Parse([]byte(`name: demo
 title: Demo
 subdomain: demo
 data_class: personal
-teams: {label: Team}
-records:
-  - {table: drafts, label: Drafts, owner: author_email, team: team, read: private, change: private}
-  - {table: notes, label: Notes, team: team, read: public, change: public, reason: Shared within the team}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, mu := range mutations(m, true) {
-		got = append(got, strings.TrimSuffix(mu.table+":"+mu.op, ":"))
-	}
-	want := "drafts drafts:read drafts:list drafts:edit drafts:create drafts:team notes notes:team"
-	if strings.Join(got, " ") != want {
-		t.Errorf("%v\nwant %s", got, want)
-	}
-}
-
-func TestMutationsWithTeamFiles(t *testing.T) {
-	m, err := manifest.Parse([]byte(`name: demo
-title: Demo
-subdomain: demo
-data_class: personal
-teams: {label: Team, storage: files}
 records:
   - {table: drafts, label: Drafts, owner: author_email, read: private, change: private}
-  - {table: notes, label: Notes, read: public, change: public, reason: Shared within the team}
-  - {table: categories, label: Categories, scope: app, reason: One list for every team, read: public, change: public}
+  - {table: notes, label: Notes, read: public, change: public, reason: Shared by everyone}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -246,8 +220,7 @@ records:
 	for _, mu := range mutations(m, true) {
 		got = append(got, strings.TrimSuffix(mu.table+":"+mu.op, ":"))
 	}
-	// The team arm is the file the lookup opens; the app-scope table has none.
-	want := "drafts drafts:read drafts:list drafts:edit drafts:create drafts:team notes notes:team"
+	want := "drafts drafts:read drafts:list drafts:edit drafts:create"
 	if strings.Join(got, " ") != want {
 		t.Errorf("%v\nwant %s", got, want)
 	}

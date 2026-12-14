@@ -50,7 +50,6 @@ type result struct {
 func main() {
 	base := flag.String("base", "", "the git ref of the previous release, such as origin/main (required)")
 	migrations := flag.String("migrations", "internal/store/migrations", "the migrations folder, relative to the app's root")
-	teamMigrations := flag.String("team-migrations", "", "the folder of the migrations run on each team's file, for an app whose teams keep their records in files, relative to the app's root")
 	flag.Parse()
 	dir := "."
 	if flag.NArg() > 0 {
@@ -60,11 +59,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kitcompat: -base is required, such as -base origin/main")
 		os.Exit(2)
 	}
-	folders := []string{*migrations}
-	if *teamMigrations != "" {
-		folders = append(folders, *teamMigrations)
-	}
-	r, err := checkAll(dir, *base, folders...)
+	r, err := check(dir, *base, *migrations)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kitcompat:", err)
 		os.Exit(2)
@@ -116,11 +111,9 @@ func check(dir, base, migrations string) (result, error) {
 	return checkAll(dir, base, migrations)
 }
 
-// checkAll is check for an app with more than one folder of migrations: the
-// app's database, and, when its teams keep their records in files
-// (teams.storage: files), the migrations run on each team's file. The
-// previous release runs against each team's file as migrated by this
-// release's team migrations, as it runs against the app's database.
+// checkAll is check for one or more folders of migrations. The previous
+// release's tests run against the databases as this release's migrations
+// leave them.
 func checkAll(dir, base string, folders ...string) (result, error) {
 	var r result
 	d, err := declared(dir)

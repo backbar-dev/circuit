@@ -1,19 +1,11 @@
 package main
 
-// Reviewer's tests for kitgate on an app that declares teams (Gas #59),
-// written from the design before the build. They run the kitgate binary
-// with a stand-in for docker on PATH, so they need no Docker:
-//
-//   - a team-scoped app with -assertion other than enforce is refused, clearly
-//     and before any stack is started;
-//   - a team-scoped app is started with GATEWAY_SENDS_TEAM=true, and an app
-//     without teams is started exactly as before.
-//
-// kitgate learns of teams from the app's manifest (-manifest, app.yaml by
-// default), as it already does for the roles. The app's routes and snippet
-// are the starter's (testdata/teams).
-// Pending C0 must refuse at the real CLI. Exercise the underlying team
-// logic separately in a test process with local renderer responses.
+// Tests for kitgate that run the kitgate binary with a stand-in for docker
+// on PATH, so they need no Docker. kitgate learns of the roles from the
+// app's manifest (-manifest, app.yaml by default). The app's routes and
+// snippet are the starter's (testdata/starter). Pending C0 must refuse at
+// the real CLI, so the tests exercise kitgate in a test process with local
+// renderer responses.
 
 import (
 	"context"
@@ -51,24 +43,6 @@ esac
 exit 0
 `
 
-const teamsAppYAML = `name: starterapp
-title: Starter app
-subdomain: starter
-data_class: personal
-roles:
-  - name: admin
-    label: Administrator
-teams:
-  label: Team
-records:
-  - table: notes
-    label: Notes
-    team: team
-    read: public
-    change: public
-    reason: Shared within a team
-`
-
 const plainAppYAML = `name: starterapp
 title: Starter app
 subdomain: starter
@@ -95,7 +69,7 @@ func buildKitgate(t *testing.T) string {
 	if err != nil {
 		t.Fatal("needs Go on PATH")
 	}
-	bin := filepath.Join(os.TempDir(), "kitgate-teams-test-"+randHex(4))
+	bin := filepath.Join(os.TempDir(), "kitgate-test-"+randHex(4))
 	out, err := exec.Command(goBin, "build", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("build kitgate: %v\n%s", err, out)
@@ -106,9 +80,9 @@ func buildKitgate(t *testing.T) string {
 
 // The child never contacts a renderer or starts a stack. Only the role
 // manifest is needed to inspect the app environment at fake compose up.
-type teamTransport struct{}
+type fakeTransport struct{}
 
-func (teamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if filepath.Base(req.URL.Path) == os.Getenv("KITGATE_TEST_MISSING") {
 		return nil, fmt.Errorf("missing renderer input")
 	}
@@ -126,12 +100,12 @@ func (teamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func teamChild() error {
+func gateChild() error {
 	fake := os.Getenv("FAKE_DIR")
 	if path, err := exec.LookPath("docker"); fake == "" || err != nil || path != filepath.Join(fake, "bin", "docker") {
 		return fmt.Errorf("missing fake docker")
 	}
-	http.DefaultTransport = teamTransport{}
+	http.DefaultTransport = fakeTransport{}
 	mode, err := gateway.ParseAssertionMode(*assertion)
 	if err != nil {
 		return err
@@ -145,10 +119,10 @@ func teamChild() error {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "team-child" {
+	if len(os.Args) > 1 && os.Args[1] == "gate-child" {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 		flag.Parse()
-		if err := teamChild(); err != nil {
+		if err := gateChild(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -199,7 +173,7 @@ func invokeGate(t *testing.T, bin string, child bool, appYAML string, args ...st
 			t.Fatal(err)
 		}
 	}
-	for name, src := range map[string]string{"-routes": "testdata/teams/routes.txt", "-caddy": "testdata/teams/starter.caddy"} {
+	for name, src := range map[string]string{"-routes": "testdata/starter/routes.txt", "-caddy": "testdata/starter/starter.caddy"} {
 		b, err := os.ReadFile(src)
 		if err != nil {
 			t.Fatal(err)
@@ -218,7 +192,7 @@ func invokeGate(t *testing.T, bin string, child bool, appYAML string, args ...st
 	defer cancel()
 	argv := append([]string{"-image", "app:ci", "-matrix", "none"}, args...)
 	if child {
-		argv = append([]string{"team-child"}, argv...)
+		argv = append([]string{"gate-child"}, argv...)
 	}
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Dir = app
@@ -238,38 +212,12 @@ func invokeGate(t *testing.T, bin string, child bool, appYAML string, args ...st
 	return r
 }
 
-var teamsWord = regexp.MustCompile(`(?i)team`)
-
-// A team-scoped app needs the assertion enforced: in warn or off a request
-// with no valid assertion would reach the app with no team. kitgate says
-// so, and starts nothing.
-func TestKitgateRefusesTeamsWithoutEnforce(t *testing.T) {
-	for _, mode := range []string{"warn", "off"} {
-		t.Run(mode, func(t *testing.T) {
-			r := runKitgate(t, teamsAppYAML, "-assertion", mode)
-			if r.code == 0 {
-				t.Fatalf("kitgate passed a team-scoped app with -assertion %s:\n%s", mode, r.out)
-			}
-			if !strings.Contains(r.out, "enforce") || !teamsWord.MatchString(r.out) {
-				t.Errorf("the refusal does not say that a team-scoped app needs -assertion enforce:\n%s", r.out)
-			}
-			if strings.Contains(r.dockerLog, " up ") || r.compose != "" {
-				t.Errorf("kitgate started a stack before refusing:\n%s", r.dockerLog)
-			}
-		})
-	}
-}
-
-// An app without teams may still run in warn: nothing about teams is
-// said or refused.
-func TestKitgateWarnWithoutTeamsUnchanged(t *testing.T) {
+// An app may run in warn, and kitgate passes the mode to the app.
+func TestKitgateWarnPassesTheMode(t *testing.T) {
 	r := runKitgate(t, plainAppYAML, "-assertion", "warn")
 	needStack(t, r)
-	if !strings.Contains(appService(r.compose), "GATEWAY_ASSERTION=warn") || strings.Contains(r.compose, "GATEWAY_SENDS_TEAM") {
-		t.Errorf("unexpected plain warn service: %s", r.compose)
-	}
-	if teamsWord.MatchString(r.out) {
-		t.Errorf("kitgate talked about teams for an app without it:\n%s", r.out)
+	if !strings.Contains(appService(r.compose), "GATEWAY_ASSERTION=warn") {
+		t.Errorf("unexpected warn service: %s", r.compose)
 	}
 }
 
@@ -293,27 +241,17 @@ func appService(compose string) string {
 	return rest
 }
 
-// A team-scoped app is started with GATEWAY_SENDS_TEAM=true and enforce.
-func TestKitgateStartsTeamScopedAppWithTheSetting(t *testing.T) {
-	r := runKitgate(t, teamsAppYAML)
-	needStack(t, r)
-	app := appService(r.compose)
-	if app == "" {
-		t.Fatalf("no starterapp service in the compose file:\n%s", r.compose)
-	}
-	for _, want := range []string{"GATEWAY_SENDS_TEAM=true", "GATEWAY_ASSERTION=enforce"} {
-		if !strings.Contains(app, want) {
-			t.Errorf("the app service lacks %s:\n%s", want, app)
-		}
-	}
-}
-
-// An app without teams is started without the setting, as before.
-func TestKitgateStartsPlainAppWithoutTheSetting(t *testing.T) {
+// The app is started in enforce by default, and with no removed team
+// setting.
+func TestKitgateStartsTheAppInEnforce(t *testing.T) {
 	r := runKitgate(t, plainAppYAML)
 	needStack(t, r)
+	app := appService(r.compose)
+	if !strings.Contains(app, "GATEWAY_ASSERTION=enforce") {
+		t.Errorf("the app service lacks GATEWAY_ASSERTION=enforce:\n%s", app)
+	}
 	if strings.Contains(r.compose, "GATEWAY_SENDS_TEAM") {
-		t.Errorf("an app without teams was given GATEWAY_SENDS_TEAM:\n%s", appService(r.compose))
+		t.Errorf("the app was given the removed GATEWAY_SENDS_TEAM:\n%s", app)
 	}
 }
 

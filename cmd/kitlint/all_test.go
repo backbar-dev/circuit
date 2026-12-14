@@ -143,7 +143,7 @@ func TestDockerfile(t *testing.T) {
 // a linker flag, or ran a test binary as the app. The Dockerfile, the
 // Makefile and the workflows refuse both, however the command is spelled or
 // split over lines, and the Dockerfile refuses the tag that lets testkit mark
-// a team.
+// a verified person.
 func TestTestBuildsAreRefused(t *testing.T) {
 	pin := "FROM golang:1.27@sha256:" + strings.Repeat("a", 64) + " AS build\n"
 	sha := strings.Repeat("c", 40)
@@ -306,7 +306,7 @@ func TestCheckOwnKeyMount(t *testing.T) {
 	}
 }
 
-// The independent review of the verified-team change found each of these
+// The independent review of the verified-identity change found each of these
 // ways to build the kittest marker into a program that ships. Every one must
 // be refused, and the go test command an app is told to run must pass.
 func TestKittestRefusedWhereAProgramIsBuilt(t *testing.T) {
@@ -395,7 +395,7 @@ func TestKittestRefusedWhereAProgramIsBuilt(t *testing.T) {
 }
 
 // kitlint skips vendor, so an app may not keep one: an edited vendored copy
-// of the kit could mark a team and nothing would look at it.
+// of the kit could mark a person and nothing would look at it.
 func TestAppMayNotKeepAVendorDirectory(t *testing.T) {
 	root := t.TempDir()
 	if fs := checkGoVendor(root, demo()); len(fs) != 0 {
