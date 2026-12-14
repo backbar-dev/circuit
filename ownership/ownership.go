@@ -706,7 +706,12 @@ func (p *Policy) widened(ctx context.Context, t table, used, held cond, where st
 	uc, rc := used.on(q(t.name)), held.on(q(t.name))
 	args := append(append(append([]any(nil), whereArgs...), used.args...), held.args...)
 	var n int
-	err := p.scan(ctx, t, "SELECT EXISTS (SELECT 1 FROM "+q(t.name)+" WHERE "+where+
+	// The probe reads the caller's own file, never the one the team arm
+	// hands the lookup: it asks what the switched-off condition widened in
+	// the file the app reads, and a probe that passed through the arm would
+	// note the arm as reached by every request whose condition is off,
+	// although no lookup the app made opened another team's file.
+	err := p.read(ctx, t, "SELECT EXISTS (SELECT 1 FROM "+q(t.name)+" WHERE "+where+
 		" AND COALESCE(("+uc+"), 0) AND NOT COALESCE(("+rc+"), 0))", args, &n)
 	// An error counts as widened, so that kitmutate never calls a check
 	// redundant because it could not tell.
@@ -1677,10 +1682,15 @@ func (e Everyone) CreateUnderForTeam(parentKey any, owner, team string) Grant {
 // from the handler, outside the app's own Tx or Read, so that the request
 // holds one handle at a time (teamstore.ErrNested).
 func (p *Policy) scan(ctx context.Context, t table, query string, args []any, dest ...any) error {
+	return p.read(p.mutateFile(ctx, t), t, query, args, dest...)
+}
+
+// read is scan without the mutation build's team arm: it always reads the
+// file of the team the context carries.
+func (p *Policy) read(ctx context.Context, t table, query string, args []any, dest ...any) error {
 	if p.store == nil || t.appScope {
 		return p.db.QueryRowContext(ctx, query, args...).Scan(dest...)
 	}
-	ctx = p.mutateFile(ctx, t)
 	return p.store.Read(ctx, func(r teamstore.Reader) error {
 		return r.QueryRowContext(ctx, query, args...).Scan(dest...)
 	})
