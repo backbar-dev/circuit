@@ -1,0 +1,63 @@
+package jsonschema
+
+import "testing"
+
+func TestRefusesAnUnsupportedKeyword(t *testing.T) {
+	for _, s := range []string{
+		`{"type": "string", "format": "email"}`,
+		`{"properties": {"a": {"oneOf": []}}}`,
+		`{"$ref": "other.json#/x"}`,
+		`{"$ref": "#/$defs/missing"}`,
+		`{"pattern": "(?=a)"}`,
+	} {
+		if _, err := New([]byte(s)); err == nil {
+			t.Errorf("accepted %s", s)
+		}
+	}
+}
+
+func TestKeywords(t *testing.T) {
+	s, err := New([]byte(`{
+		"type": "object", "additionalProperties": false, "required": ["n"],
+		"properties": {
+			"n": {"type": "integer", "minimum": 1, "maximum": 3},
+			"s": {"type": "string", "minLength": 2, "pattern": "^a", "not": {"const": "ab"}},
+			"l": {"type": "array", "uniqueItems": true, "minItems": 1, "maxItems": 2,
+			      "prefixItems": [{"const": "x"}], "items": {"enum": ["y", "z"]}, "contains": {"const": "x"}},
+			"e": {"type": "object", "propertyNames": {"pattern": "^[A-Z]+$"}, "additionalProperties": {"type": "string"}},
+			"c": {"if": {"const": 1}, "then": {"type": "integer"}, "else": {"type": "string"}},
+			"r": {"$ref": "#/$defs/one"},
+			"a": {"anyOf": [{"type": "boolean"}, {"allOf": [{"type": "string"}, {"minLength": 3}]}]}
+		},
+		"$defs": {"one": {"const": 1}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := map[string]any{"n": int64(2), "s": "abc", "l": []any{"x", "y"}, "e": map[string]any{"AB": "v"},
+		"c": "text", "r": float64(1), "a": true}
+	if p := s.Validate(good); len(p) != 0 {
+		t.Fatalf("good: %v", p)
+	}
+	for name, v := range map[string]map[string]any{
+		"missing n":      {},
+		"unknown key":    {"n": 1, "x": 1},
+		"not integer":    {"n": 1.5},
+		"below minimum":  {"n": 0},
+		"short":          {"n": 1, "s": "a"},
+		"pattern":        {"n": 1, "s": "bb"},
+		"not":            {"n": 1, "s": "ab"},
+		"repeated":       {"n": 1, "l": []any{"x", "x"}},
+		"prefix":         {"n": 1, "l": []any{"y"}},
+		"too many":       {"n": 1, "l": []any{"x", "y", "z"}},
+		"property name":  {"n": 1, "e": map[string]any{"ab": "v"}},
+		"else":           {"n": 1, "c": 2},
+		"ref":            {"n": 1, "r": 2},
+		"any of":         {"n": 1, "a": "ab"},
+		"bool is no int": {"n": true},
+	} {
+		if p := s.Validate(v); len(p) == 0 {
+			t.Errorf("%s: accepted %v", name, v)
+		}
+	}
+}

@@ -1,0 +1,12 @@
+# breaks: A2.6, an outbound host may add only :587 or :465.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: [{ host: "api.example.org:443" }]

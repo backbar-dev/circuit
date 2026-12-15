@@ -85,7 +85,24 @@ type Manifest struct {
 	// Deprecated is retained for callers that inspect older manifest metadata.
 	// Parse refuses removed keys and leaves this list empty.
 	Deprecated []string `yaml:"-"`
+
+	// fromBackbar is set by FromBackbar: backbar.yaml carries no data
+	// description for an outbound host, no mail server, and no sender or
+	// purpose for a webhook, so those are not required.
+	fromBackbar bool
 }
+
+// FromBackbar validates a manifest that package backbar built from an app's
+// backbar.yaml, so that every part of the kit that reads a Manifest reads
+// the same declaration. Messages name backbar.yaml. An app reads it with
+// backbar.(*File).Manifest rather than calling this itself.
+func FromBackbar(m Manifest) (*Manifest, error) {
+	m.fromBackbar = true
+	return &m, m.validate()
+}
+
+// FromBackbarFile reports whether the manifest was built from backbar.yaml.
+func (m *Manifest) FromBackbarFile() bool { return m.fromBackbar }
 
 // Record declares one table of records that belong to people.
 //
@@ -426,7 +443,11 @@ func (m *Manifest) Resolve() error { return nil }
 
 func (m *Manifest) validate() error {
 	var errs []error
-	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf("app.yaml: "+format, a...)) }
+	file := "app.yaml: "
+	if m.fromBackbar {
+		file = "backbar.yaml: "
+	}
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(file+format, a...)) }
 	if !nameRe.MatchString(m.Name) {
 		bad("name %q must be lower-case letters, digits and hyphens", m.Name)
 	}
@@ -503,6 +524,13 @@ func (m *Manifest) validate() error {
 			bad("%s must not name a secret setting or contain an identifier: it is published in the design docs", where)
 		}
 	}
+	// stated checks optional published text: it may be absent, and when
+	// present it must not name a secret.
+	stated := func(where, s string) {
+		if strings.TrimSpace(s) != "" {
+			text(where, s)
+		}
+	}
 	seen := map[string]bool{}
 	for i, o := range m.Outbound {
 		h := strings.ToLower(o.Host)
@@ -513,10 +541,16 @@ func (m *Manifest) validate() error {
 			bad("outbound host %s is listed twice", h)
 		}
 		seen[h] = true
+		if m.fromBackbar {
+			stated(fmt.Sprintf("outbound[%d].purpose", i), o.Purpose)
+			continue
+		}
 		text(fmt.Sprintf("outbound[%d].purpose", i), o.Purpose)
 		text(fmt.Sprintf("outbound[%d].data", i), o.Data)
 	}
-	if m.Email != nil {
+	if m.Email != nil && m.fromBackbar {
+		text("email.purpose", m.Email.Purpose)
+	} else if m.Email != nil {
 		if !hostRe.MatchString(strings.ToLower(m.Email.SMTPHost)) {
 			bad("email.smtp_host %q must be a bare host name", m.Email.SMTPHost)
 		}
@@ -526,6 +560,9 @@ func (m *Manifest) validate() error {
 	for i, w := range m.Webhooks {
 		if !strings.HasPrefix(w.Path, "/") {
 			bad("webhooks[%d].path must start with /", i)
+		}
+		if m.fromBackbar {
+			continue
 		}
 		text(fmt.Sprintf("webhooks[%d].from", i), w.From)
 		text(fmt.Sprintf("webhooks[%d].purpose", i), w.Purpose)
