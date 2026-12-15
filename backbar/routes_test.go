@@ -247,41 +247,52 @@ routes:
 }
 
 // The routes the code registers are held to A3's rules as a file is, so
-// `circuit routes` reports the method rule (revision 12) even before a file
+// `circuit routes` reports the class rule (revision 13) even before a file
 // is written.
 func TestFromRouterAppliesTheRules(t *testing.T) {
-	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
-	rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
-	rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
-	_, err := FromRouter(rt.Routes(), nil)
-	if err == nil || !strings.Contains(err.Error(), "DELETE /notes/**, which covers /notes/* is for admin") {
-		t.Fatalf("got %v", err)
+	refused := func(name, want string, reg func(*router.Router)) {
+		t.Helper()
+		rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+		reg(rt)
+		_, err := FromRouter(rt.Routes(), nil)
+		if err == nil || !strings.Contains(err.Error(), "the class rule") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want the class rule naming %q", name, err, want)
+		}
 	}
-	// Through a format suffix: a POST to /report.json can name /report's DELETE.
-	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
-	rt.HandleFunc("POST /report.json", access.Role("user"), ok)
-	rt.HandleFunc("DELETE /report", access.Role("admin"), ok)
-	if _, err := FromRouter(rt.Routes(), nil); err == nil || !strings.Contains(err.Error(), "DELETE /report, which covers /report.json is for admin") {
-		t.Fatalf("got %v", err)
+	allowed := func(name string, reg func(*router.Router)) {
+		t.Helper()
+		rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+		reg(rt)
+		if _, err := FromRouter(rt.Routes(), nil); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
-	rt.HandleFunc("GET /report", access.Role("admin"), ok)
-	rt.HandleFunc("GET /report.json", access.Public("the open figures"), ok)
-	if _, err := FromRouter(rt.Routes(), nil); err == nil || !strings.Contains(err.Error(), "format suffix") {
-		t.Fatalf("got %v", err)
-	}
-	// Two role patterns meet only as written (revision 11, addendum 1), so
-	// a role /report beside a role /report.json is allowed.
-	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
-	rt.HandleFunc("GET /report", access.Role("admin"), ok)
-	rt.HandleFunc("GET /report.json", access.Role("user"), ok)
-	if _, err := FromRouter(rt.Routes(), nil); err != nil {
-		t.Fatalf("a role /report beside a role /report.json: %v", err)
-	}
-	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
-	rt.HandleFunc("GET /", access.Public("the site"), ok)
-	rt.HandleFunc("GET /admin/", access.Role("admin"), ok)
-	if _, err := FromRouter(rt.Routes(), nil); err != nil {
-		t.Fatalf("a public /** beside a role /admin/**: %v", err)
-	}
+	// A POST on a narrower pattern names a broader pattern's DELETE (F1).
+	refused("F1", "/notes/** (who admin): POST /notes/x is in its class and is answered by /notes/* (who user)", func(rt *router.Router) {
+		rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
+		rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
+	})
+	// A POST through the stem names the suffixed route's DELETE (H2c).
+	refused("H2c", "/report.json (who admin): POST /report is in its class and is answered by /report (who user)", func(rt *router.Router) {
+		rt.HandleFunc("POST /report", access.Role("user"), ok)
+		rt.HandleFunc("DELETE /report.json", access.Role("admin"), ok)
+	})
+	// An open route in a role route's class.
+	refused("public suffix", "answered by /report.json (who public)", func(rt *router.Router) {
+		rt.HandleFunc("GET /report", access.Role("admin"), ok)
+		rt.HandleFunc("GET /report.json", access.Public("the open figures"), ok)
+	})
+	// Role routes /report and /report.json with different rules (H2b).
+	refused("H2b", "/report.json", func(rt *router.Router) {
+		rt.HandleFunc("GET /report", access.Role("user"), ok)
+		rt.HandleFunc("GET /report.json", access.Role("admin"), ok)
+	})
+	allowed("the report pair with the same rule", func(rt *router.Router) {
+		rt.HandleFunc("GET /report", access.Role("user"), ok)
+		rt.HandleFunc("GET /report.json", access.Role("user"), ok)
+	})
+	allowed("a public /** beside a role /admin/**", func(rt *router.Router) {
+		rt.HandleFunc("GET /", access.Public("the site"), ok)
+		rt.HandleFunc("GET /admin/", access.Role("admin"), ok)
+	})
 }
