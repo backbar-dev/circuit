@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,6 +150,22 @@ func TestRefusals(t *testing.T) {
 		"circuit bad mode": "routes:\n  - { path: /, methods: [GET], who: user }\n" +
 			"circuit: { records: [{ table: notes, label: Notes, read: everyone }] }\n",
 		"login own": "routes:\n  - { path: /, methods: [GET], who: user }\nlogin: own\n",
+		// Revision 10's route rules (A3, "Overlap").
+		"suffix cover, exact": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /report, methods: [GET], who: admin }\n  - { path: /report.json, methods: [GET], who: public }\n",
+		"suffix cover, after **": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /a/b/**, methods: [GET], who: admin }\n  - { path: /a/b.json, methods: [GET], who: public }\n",
+		"suffix cover, glob": "roles: [{ name: editor, label: E }]\nroutes:\n" +
+			"  - { path: /maps/*/edits, methods: [GET], who: editor }\n  - { path: /maps/*/*.geojson, methods: [GET], who: public }\n",
+		"suffix cover, webhook": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /hooks/x, methods: [GET], who: admin }\n  - { path: /hooks/x.gh, methods: [POST], who: webhook }\n",
+		"method twice": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /x, methods: [GET, POST], who: user }\n  - { path: /x, methods: [POST], who: admin }\n",
+		"delete readers differ from post": "routes:\n" +
+			"  - { path: /notes/*, methods: [POST], who: user, readers: [person, network] }\n  - { path: /notes/*, methods: [DELETE], who: user }\n",
+		"put who differs from post": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /sync/*, methods: [POST], who: admin }\n  - { path: /sync/*, methods: [PUT], who: user }\n",
+		"too many routes": "routes:\n" + manyRoutes(MaxRoutes+1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parse(t, rest)
@@ -201,6 +218,11 @@ func TestPatternOverlap(t *testing.T) {
 		{"/a/b", "/a/c", true, true, true},
 		{"/a/**", "/b/**", true, true, true},
 		{"/a/*/x", "/a/b/**", true, true, false},
+		// A role ** covers its base with a format suffix (revision 10).
+		{"/a/b/**", "/a/*.json", true, true, false},
+		{"/a/b/**", "/a/b.json", true, true, true},
+		{"/a/b/**", "/a/*", true, true, false},
+		{"/a/b/**", "/a/*", false, true, false},
 	} {
 		a, err := parsePattern(c.a, c.roleA)
 		if err != nil {
@@ -215,4 +237,75 @@ func TestPatternOverlap(t *testing.T) {
 			t.Errorf("%s (role %v) and %s (role %v): allowed %v, want %v", c.a, c.roleA, c.b, c.roleB, ok, c.ok)
 		}
 	}
+}
+
+func manyRoutes(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "  - { path: /r%d, methods: [GET], who: user }\n", i)
+	}
+	return b.String()
+}
+
+// The suffix cover refuses only an open pattern; two role patterns, or an
+// open pattern beside a role pattern ending in a wildcard, are allowed.
+func TestSuffixCoverAllows(t *testing.T) {
+	for name, rest := range map[string]string{
+		"two roles": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /report, methods: [GET], who: admin }\n  - { path: /report.json, methods: [GET], who: user }\n",
+		"role ends in *":                  "routes:\n  - { path: /files/*, methods: [GET], who: user }\n  - { path: /files/*.ics, methods: [GET], who: public }\n",
+		"public and role share a pattern": "routes:\n  - { path: /feed, methods: [GET], who: public }\n  - { path: /feed, methods: [POST], who: user }\n",
+		"another base":                    "routes:\n  - { path: /a/b/**, methods: [GET], who: user }\n  - { path: /a/bc.json, methods: [GET], who: public }\n",
+		"put matches post": "routes:\n  - { path: /n/*, methods: [POST, PUT], who: user, readers: [network, person] }\n" +
+			"  - { path: /n/*, methods: [DELETE], who: user, readers: [person, network] }\n",
+		"at the cap": "routes:\n" + manyRoutes(MaxRoutes),
+	} {
+		if _, err := parse(t, rest); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// YAML that a YAML 1.1 reader, such as Machine's, reads otherwise than
+// yaml.v3 is refused, so the two never disagree on a value.
+func TestYAMLReadersAgree(t *testing.T) {
+	route := "routes:\n  - { path: /, methods: [GET], who: user }\n"
+	for _, port := range []string{"08080", "0o17620", "0x1F90", "017620", "8_080", "+8080", "8080.0", "2:14:00"} {
+		if _, err := Parse([]byte(strings.Replace(base, "8080", port, 1) + route)); err == nil {
+			t.Errorf("port %s was accepted", port)
+		}
+	}
+	for _, title := range []string{"yes", "Off", "NO"} {
+		if _, err := Parse([]byte(strings.Replace(base, "title: Notices", "title: "+title, 1) + route)); err == nil {
+			t.Errorf("title %s was accepted unquoted", title)
+		}
+		if _, err := Parse([]byte(strings.Replace(base, "title: Notices", "title: \""+title+"\"", 1) + route)); err != nil {
+			t.Errorf("title %q, quoted: %v", title, err)
+		}
+	}
+	// A malformed document after the first is refused, not ignored.
+	if _, err := Parse([]byte(base + route + "---\n: : [\n")); err == nil {
+		t.Error("a malformed second document was accepted")
+	}
+}
+
+// FuzzParse feeds the shared examples, changed, to Parse. A file Parse
+// accepts must also yield its document and its manifest without a panic.
+func FuzzParse(f *testing.F) {
+	ps, _ := filepath.Glob("testdata/examples/*/*.yaml")
+	for _, p := range ps {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		file, err := Parse(b)
+		if err != nil {
+			return
+		}
+		_ = file.Document()
+		_, _ = file.Manifest()
+	})
 }

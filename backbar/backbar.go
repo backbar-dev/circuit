@@ -52,8 +52,8 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "085897e5cd364b2fb18606b76af9d8b8975bd425"
-	SchemaSHA256 = "e1bddc7643e73069df0882e0db753288771f58e770b9556f6279153c88c9c1d0"
+	SchemaCommit = "779dd28c7c9ce3ca04bdd939e336d3de98d3994d"
+	SchemaSHA256 = "06896746dc1e270b8d006c969250ee26d503f08c5dc3afd96b2cc2ea943a7a4a"
 )
 
 // MaxFileBytes caps the file. A declaration is a few kilobytes.
@@ -348,8 +348,11 @@ func decodeYAML(b []byte) (any, error) {
 		return nil, err
 	}
 	var extra yaml.Node
-	if err := dec.Decode(&extra); err == nil {
+	switch err := dec.Decode(&extra); {
+	case err == nil:
 		return nil, errors.New("the file holds more than one YAML document")
+	case !errors.Is(err, io.EOF):
+		return nil, fmt.Errorf("after the first YAML document: %w", err)
 	}
 	if root.Kind != yaml.DocumentNode || len(root.Content) != 1 {
 		return nil, errors.New("the file is empty")
@@ -398,10 +401,33 @@ func nodeValue(n *yaml.Node) (any, error) {
 	case yaml.ScalarNode:
 		switch n.Tag {
 		case "!!str":
+			// A YAML 1.1 reader, such as Machine's, reads these plain
+			// words and sexagesimal numbers as a boolean or a number,
+			// where yaml.v3 reads text. Quoted, they are text to both.
+			if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) == 0 && yaml11Plain.MatchString(n.Value) {
+				return nil, fmt.Errorf("%s: %q reads as a boolean or a number to some YAML readers; quote it if it is text", where(), n.Value)
+			}
 			return n.Value, nil
 		case "!!null":
 			return nil, nil
-		case "!!bool", "!!int", "!!float":
+		case "!!int":
+			// yaml.v3 reads YAML 1.1 forms such as 08080 and 0o17620 as
+			// numbers, where a YAML 1.2 reader such as Machine's reads
+			// text or another number. Only plain decimal is accepted.
+			if !plainInt.MatchString(n.Value) {
+				return nil, fmt.Errorf("%s: write the number %q in plain decimal, or quote it as text", where(), n.Value)
+			}
+			var v int64
+			if err := n.Decode(&v); err != nil {
+				return nil, fmt.Errorf("%s: %w", where(), err)
+			}
+			return v, nil
+		case "!!float":
+			// No key takes a fraction. yaml.v3 also reads 08080 as the
+			// float 8080, where Machine's reader reads text, so a float is
+			// refused rather than read either way.
+			return nil, fmt.Errorf("%s: %q is not a whole number in plain decimal; quote it if it is text", where(), n.Value)
+		case "!!bool":
 			var v any
 			if err := n.Decode(&v); err != nil {
 				return nil, fmt.Errorf("%s: %w", where(), err)
@@ -442,6 +468,10 @@ func refuseThirdParty(top map[string]any) []string {
 	}
 	return probs
 }
+
+var plainInt = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+var yaml11Plain = regexp.MustCompile(`^(?:yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?)$`)
 
 var settingRef = regexp.MustCompile(`\$\{([^}]*)\}`)
 
@@ -497,34 +527,62 @@ func (f *File) check() []string {
 	return probs
 }
 
-// checkPatterns applies A3's order and overlap rules, which compare routes
-// with each other.
+// allMethods is A2.3's list, which [any] stands for.
+var allMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+
+// MaxRoutes is the most routes a file may declare. The overlap rules
+// compare every pair of patterns, and 512 is far beyond any app's need.
+const MaxRoutes = 512
+
+// checkPatterns applies A3's overlap rules, which compare routes with each
+// other (revision 10, "Overlap"):
+//   - two patterns that one path could match are allowed only when one
+//     contains the other;
+//   - a public or webhook pattern is refused when a role pattern matches
+//     any of its paths only through a format suffix, whatever the
+//     containment;
+//   - no method is allowed by two routes on one pattern, where [any]
+//     includes every method (GET includes HEAD, which is not declared);
+//   - on one pattern, a PUT, PATCH or DELETE route has the same who and
+//     readers as the POST route. The grant's webhook check is in the
+//     decisions file, so Machine compares it.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }
+	if len(routes) > MaxRoutes {
+		bad("routes: %d routes is more than the %d a file may declare", len(routes), MaxRoutes)
+		return probs
+	}
 
 	type group struct {
-		roleForm bool
-		methods  map[string]string // method -> who
+		role, open bool              // some route is for a role; some is public or webhook
+		methods    map[string]*Route // method -> its route
 	}
 	groups := map[string]*group{}
 	var order []string
-	for _, r := range routes {
+	for i := range routes {
+		r := &routes[i]
 		g, ok := groups[r.Path]
 		if !ok {
-			g = &group{methods: map[string]string{}}
+			g = &group{methods: map[string]*Route{}}
 			groups[r.Path] = g
 			order = append(order, r.Path)
 		}
-		if r.Who != WhoPublic && r.Who != WhoWebhook {
-			g.roleForm = true
+		if r.Who == WhoPublic || r.Who == WhoWebhook {
+			g.open = true
+		} else {
+			g.role = true
 		}
-		for _, m := range r.Methods {
+		methods := r.Methods
+		if len(methods) == 1 && methods[0] == "any" {
+			methods = allMethods
+		}
+		for _, m := range methods {
 			if prev, dup := g.methods[m]; dup {
-				bad("%s: two routes allow %s (who %s and who %s); routes on one pattern may differ by method only", r.Path, m, prev, r.Who)
+				bad("%s: two routes allow %s (who %s and who %s), and no method may be allowed twice on one pattern", r.Path, m, prev.Who, r.Who)
 				continue
 			}
-			g.methods[m] = r.Who
+			g.methods[m] = r
 		}
 	}
 	for _, p := range order {
@@ -534,29 +592,67 @@ func checkPatterns(routes []Route) []string {
 			continue
 		}
 		for _, m := range []string{"PUT", "PATCH", "DELETE"} {
-			if who, ok := g.methods[m]; ok && who != post {
-				bad("%s: %s is for %s, but POST is for %s; a PUT, PATCH or DELETE must have the same who as the pattern's POST, because a POST body can name another method", p, m, who, post)
+			r, ok := g.methods[m]
+			if !ok || r == post {
+				continue
+			}
+			if r.Who != post.Who {
+				bad("%s: %s is for %s, but POST is for %s; a PUT, PATCH or DELETE must have the same who as the pattern's POST, because a POST body can name another method", p, m, r.Who, post.Who)
+			}
+			if !sameSet(r.Readers, post.Readers) {
+				bad("%s: %s admits %s, but POST admits %s; a PUT, PATCH or DELETE must admit the same readers as the pattern's POST, because a POST body can name another method", p, m, strings.Join(r.Readers, ", "), strings.Join(post.Readers, ", "))
 			}
 		}
 	}
-	parsed := make([]pattern, 0, len(order))
+	type parsed struct {
+		pattern
+		role, open bool
+	}
+	ps := make([]parsed, 0, len(order))
 	for _, p := range order {
-		pp, err := parsePattern(p, groups[p].roleForm)
+		g := groups[p]
+		pp, err := parsePattern(p, g.role)
 		if err != nil {
 			bad("%v", err)
 			continue
 		}
-		parsed = append(parsed, pp)
+		ps = append(ps, parsed{pp, g.role, g.open})
 	}
-	for i := range parsed {
-		for j := i + 1; j < len(parsed); j++ {
-			a, b := parsed[i], parsed[j]
-			if meets(a, b) && !within(a, b) && !within(b, a) {
+	for i := range ps {
+		for j := i + 1; j < len(ps); j++ {
+			a, b := ps[i], ps[j]
+			if meets(a.pattern, b.pattern) && !within(a.pattern, b.pattern) && !within(b.pattern, a.pattern) {
 				bad("%s and %s: one path could match both, and neither pattern contains the other", a.text, b.text)
 			}
 		}
 	}
+	for _, o := range ps {
+		if !o.open {
+			continue
+		}
+		for _, r := range ps {
+			if r.role && coveredBySuffix(o.pattern, r.pattern) {
+				bad("%s and %s: the role pattern %s also covers a format suffix, such as .json, and so reaches a path of the open pattern %s; an open pattern may not lie in a role pattern's suffix cover", o.text, r.text, r.text, o.text)
+			}
+		}
+	}
 	return probs
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, x := range a {
+		seen[x] = true
+	}
+	for _, x := range b {
+		if !seen[x] {
+			return false
+		}
+	}
+	return true
 }
 
 // Document returns a copy of the file's contents as JSON values, with every
