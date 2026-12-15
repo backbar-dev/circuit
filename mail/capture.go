@@ -40,7 +40,8 @@ const (
 //     1 to 65535; after dialling, a remote that is not private or loopback
 //     is closed with nothing written;
 //   - a Domain that is not lower-case ASCII ending in .invalid, .test,
-//     .example or .localhost, which can never be delivered on the internet;
+//     .example or .localhost, or exactly example.com, example.net or
+//     example.org, which can never be delivered on the internet;
 //   - any From, To or ReplyTo whose address is not exactly
 //     local@Domain, with an ASCII local part of letters, digits, dots,
 //     plus, underscore and hyphen; a display name holding "@", "<" or ">";
@@ -66,8 +67,11 @@ var (
 	labelRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	localRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 	reserved  = []string{".invalid", ".test", ".example", ".localhost"}
-	private4  = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("127.0.0.0/8")}
-	private6  = []netip.Prefix{netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("::1/128")}
+	// exampleDomains are the three names that RFC 2606 reserves for
+	// documentation, accepted exactly and never as a parent of a subdomain.
+	exampleDomains = map[string]bool{"example.com": true, "example.net": true, "example.org": true}
+	private4       = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("127.0.0.0/8")}
+	private6       = []netip.Prefix{netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("::1/128")}
 )
 
 // ErrCaptureRefused is wrapped by every refusal of the capture transport.
@@ -120,14 +124,14 @@ func (c Capture) checkSettings() error {
 }
 
 func checkDomain(d string) error {
-	ok := false
+	ok := exampleDomains[d]
 	for _, r := range reserved {
 		if strings.HasSuffix(d, r) && len(d) > len(r) {
 			ok = true
 		}
 	}
 	if !ok {
-		return refuse("the domain %q does not end in .invalid, .test, .example or .localhost", d)
+		return refuse("the domain %q is not example.com, example.net or example.org, and does not end in .invalid, .test, .example or .localhost", d)
 	}
 	for _, l := range strings.Split(d, ".") {
 		if !labelRe.MatchString(l) {

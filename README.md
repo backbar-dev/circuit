@@ -546,7 +546,8 @@ The capture transport (`mail.Capture`) is for a demonstration whose inbox
 is a capture listener on an internal Docker network. It sends plain SMTP
 with no STARTTLS and no credential, and refuses before connecting: an
 address that is not a single service name or a private IP; a domain not
-under `.invalid`, `.test`, `.example` or `.localhost`; any address not
+under `.invalid`, `.test`, `.example` or `.localhost`, other than exactly
+`example.com`, `example.net` or `example.org`; any address not
 exactly at that domain in plain ASCII; more than one recipient; at
 `demo.example.invalid`, a recipient that is not a persona's address
 (`first.last.suffix`); and a message over 64 KiB. A 250 to the message's data counts as delivered, whatever
@@ -563,8 +564,8 @@ app keeps its own vocabulary.
 
 ## Shown inside the Front desk
 
-`frame.FromEnv(opts.PublicOrigin, opts.App)` reads two optional settings,
-and the app passes the result as `router.Options.Frame`. With neither set,
+`frame.FromEnv(opts.PublicOrigin, opts.App)` reads three optional settings,
+and the app passes the result as `router.Options.Frame`. With none set,
 nothing changes.
 
 - `FRAME_ANCESTOR` is the one origin that may frame the app, such as
@@ -583,6 +584,13 @@ nothing changes.
   query string.
 - `BUILT_URL` is the "How this was built" page; `cfg.BuiltURL()` gives it
   to the layout, which owns the link's words.
+
+- `DEMO_SWITCH_URL` is the demonstration's switch page: absolute https (http
+  only for `localhost`), with no credentials and no fragment.
+  `cfg.SwitchLink(id)` gives the layout's header one link to it, "Switch to
+  administrator" with `?as=admin` for a signed-in person who lacks the
+  `admin` role and "Switch to member" with `?as=member` for one who holds it.
+  Unset, the link is empty.
 
 A value that breaks a rule stops the app at start-up.
 
