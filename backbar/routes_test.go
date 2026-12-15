@@ -62,8 +62,8 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 	for name, c := range map[string]struct{ from, to, want string }{
 		"a route the file lacks": {"  - { path: /hooks/mail, methods: [POST], who: webhook }\n", "",
 			"POST /hooks/mail: the app registers it for webhook, and backbar.yaml does not declare it"},
-		"a route the app lacks": {"methods: [GET, POST], who: user }", "methods: [GET, POST, DELETE], who: user }",
-			"DELETE /requests/**: backbar.yaml declares it for user, and the app registers no such route"},
+		"a route the app lacks": {"methods: [GET, POST], who: user }", "methods: [GET, POST, OPTIONS], who: user }",
+			"OPTIONS /requests/**: backbar.yaml declares it for user, and the app registers no such route"},
 		"another who": {"/requests/*/approve, methods: [POST], who: admin", "/requests/*/approve, methods: [POST], who: user",
 			"POST /requests/*/approve: backbar.yaml says who user"},
 		"network readers": {"who: user, readers: [person, network] }", "who: user }",
@@ -243,5 +243,29 @@ routes:
 	}
 	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "GET /calendar/*: the app registers it") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// The routes the code registers are held to A3's rules as a file is, so
+// `circuit routes` reports F1 even before a file is written.
+func TestFromRouterAppliesTheRules(t *testing.T) {
+	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
+	rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
+	_, err := FromRouter(rt.Routes(), nil)
+	if err == nil || !strings.Contains(err.Error(), "DELETE /notes/** is for admin, but POST /notes/* (within /notes/**) is for user") {
+		t.Fatalf("got %v", err)
+	}
+	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /report", access.Role("admin"), ok)
+	rt.HandleFunc("GET /report.json", access.Public("the open figures"), ok)
+	if _, err := FromRouter(rt.Routes(), nil); err == nil || !strings.Contains(err.Error(), "format suffix") {
+		t.Fatalf("got %v", err)
+	}
+	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /", access.Public("the site"), ok)
+	rt.HandleFunc("GET /admin/", access.Role("admin"), ok)
+	if _, err := FromRouter(rt.Routes(), nil); err != nil {
+		t.Fatalf("a public /** beside a role /admin/**: %v", err)
 	}
 }

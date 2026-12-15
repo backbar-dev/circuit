@@ -116,6 +116,11 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 		out = append(out, r)
 	}
 	sortRoutes(out)
+	// The routes the code registers are held to the same rules as a file:
+	// revision 11's overlap, suffix and method rules (F1, F4).
+	if probs := checkPatterns(out); len(probs) > 0 {
+		return nil, fmt.Errorf("the routes the app registers break A3's rules:\n  %s", strings.Join(probs, "\n  "))
+	}
 	return out, nil
 }
 
