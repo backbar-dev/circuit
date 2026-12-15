@@ -86,8 +86,10 @@ var schemas = func() (s struct {
 }()
 
 // requireServiceHealth is true when the vendored schema lets a service
-// declare health, as revision 11's does (A5). Until the copy from Machine
-// carries revision 11, no service can declare one, so none is required.
+// declare health (A5). The copy pinned at SchemaCommit carries revision 11,
+// so it is true, and a service whose image is not postgres must declare
+// one. The check reads the schema so that the rule and the copy cannot
+// disagree.
 var requireServiceHealth = func() bool {
 	var doc struct {
 		Defs struct {
