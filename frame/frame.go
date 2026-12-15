@@ -267,10 +267,10 @@ func (c Config) SwitchLink(id gateway.Identity) template.HTML {
 }
 
 // ScriptPath is where the router serves the framing script when framing is
-// on, for user. It is an ordinary route of the app, not a reserved path, so
-// an app that turns framing on declares it in backbar.yaml as
-// { path: /kit-frame.js, methods: [GET], who: user }, which needs no grant
-// (revision 12, A2.5).
+// on, as a public GET. It is an ordinary route of the app, not a reserved
+// path, so an app that turns framing on declares it in backbar.yaml as
+// { path: /kit-frame.js, methods: [GET], who: public }, and, like every
+// public route, it needs the owner's grant (revision 13, A2.5 and A7).
 const ScriptPath = "/kit-frame.js"
 
 // Tag is the element for the layout's <head> that loads the framing script
@@ -293,8 +293,8 @@ func (c Config) ScriptVersion() string {
 }
 
 // ServeScript serves the framing script. A request that names the current
-// version may be kept by the browser for a year, and never by a shared
-// cache, because the route is for user; any other is revalidated.
+// version may be kept for a year; any other is revalidated. The script
+// holds the frame's origin and nothing about the person.
 func (c Config) ServeScript(w http.ResponseWriter, r *http.Request) {
 	if c.script == "" {
 		http.NotFound(w, r)
@@ -303,7 +303,7 @@ func (c Config) ServeScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("v") == c.ScriptVersion() {
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}

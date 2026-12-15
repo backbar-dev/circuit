@@ -577,11 +577,12 @@ nothing changes.
   that loads it. The script tells the parent frame the page's path, query
   and title by `postMessage` to that origin only, and listens for nothing.
   The script is a file rather than inline, because the proxy in front of an
-  app on Backbar keeps no nonce from the app's own policy. The route is for
-  `user`, because only a signed-in person sees a framed page, and it is an
-  ordinary route of the app rather than a reserved path. An app that turns
-  framing on declares it in `backbar.yaml` as
-  `{ path: /kit-frame.js, methods: [GET], who: user }`, which needs no grant.
+  app on Backbar keeps no nonce from the app's own policy. The route is a
+  public `GET`, an ordinary route of the app rather than a reserved path.
+  An app that turns framing on declares it in `backbar.yaml` as
+  `{ path: /kit-frame.js, methods: [GET], who: public }`. Like every public
+  route, it needs the owner's grant, which `backbar grant` proposes with
+  the copy's framing grant.
   A service worker, if an app keeps one, sits in a folder such as
   `/static/`, never at the root, because the proxy refuses a worker script
   in the root folder. A top-level visit (a GET the browser
@@ -1539,10 +1540,12 @@ changes fall to an app.
 - `frame.Config.Tag` takes no argument. A layout that calls
   `cfg.Tag(r.Context())` changes to `cfg.Tag()`. The element it gives now
   loads the script from `/kit-frame.js` rather than carrying it inline.
-- While framing is on, the router serves `GET /kit-frame.js` for `user`. An
-  app that turns framing on adds this route to `backbar.yaml`, which needs
-  no grant:
-  `{ path: /kit-frame.js, methods: [GET], who: user }`.
+- While framing is on, the router serves `GET /kit-frame.js` as a public
+  route. An app that turns framing on adds this route to `backbar.yaml`:
+  `{ path: /kit-frame.js, methods: [GET], who: public }`. Like every public
+  route, it needs the owner's grant, which `backbar grant` proposes as
+  `public: [{ path: /kit-frame.js, methods: [GET], why: "the script that a framed page loads" }]`
+  with the copy's framing grant.
 - kitlint refuses every inline `<script>`, with or without a nonce, unless
   `backbar.yaml` sets `browser.inline_scripts`. A script that runs in the
   browser moves to a file under `static/`. A `<script>` with a type the

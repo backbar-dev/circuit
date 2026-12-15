@@ -17,7 +17,7 @@ import (
 )
 
 // signedIn is what the gateway sends for a signed-in person. The framing
-// script is for user (revision 12, A2.5).
+// script is public (revision 13, A2.5), so it is served with or without one.
 var signedIn = http.Header{"Remote-User": {"ann"}, "Remote-Email": {"ann@backbar.run"},
 	"Remote-Roles": {"user"}, "Remote-Reader": {"person"}}
 
@@ -94,7 +94,7 @@ func TestScriptCaching(t *testing.T) {
 	if m == nil {
 		t.Fatal("no script element")
 	}
-	if got := a.get(t, m[1], signedIn).header.Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
+	if got := a.get(t, m[1], signedIn).header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
 		t.Errorf("the current version: Cache-Control %q", got)
 	}
 	if got := a.get(t, scriptPath+"?v=0", signedIn).header.Get("Cache-Control"); got != "no-cache" {
@@ -221,26 +221,22 @@ func TestScriptAbsentWithFramingOff(t *testing.T) {
 	}
 }
 
-// The kit adds a route for the script, for user, only while framing is on.
-// Nobody signed in is refused it.
+// The kit adds a public route for the script only while framing is on.
 func TestScriptRouteOnlyWhileFramingIsOn(t *testing.T) {
 	for _, c := range []cfg{{}, {FrameAncestor: val(desk)}} {
 		on := c.FrameAncestor.v != ""
 		a := mustStart(t, c)
 		want := map[bool]int{false: 404, true: 200}[on]
-		if r := a.get(t, scriptPath, merge(framed, signedIn)); r.status != want {
-			t.Errorf("%s: GET %s signed in answered %d, want %d", c.FrameAncestor.v, scriptPath, r.status, want)
-		}
-		if on {
-			if r := a.get(t, scriptPath, framed); r.status != 401 {
-				t.Errorf("GET %s with nobody signed in answered %d, want 401", scriptPath, r.status)
+		for _, h := range []http.Header{framed, merge(framed, signedIn)} {
+			if r := a.get(t, scriptPath, h); r.status != want {
+				t.Errorf("%s: GET %s answered %d, want %d", c.FrameAncestor.v, scriptPath, r.status, want)
 			}
 		}
 		n := 0
 		for _, r := range a.router.Routes() {
 			if strings.Contains(r.Path, "frame") {
 				n++
-				if r.Path != scriptPath || r.Method != http.MethodGet || r.Level.Anonymous() || r.Level.RoleName() != "user" {
+				if r.Path != scriptPath || r.Method != http.MethodGet || !r.Level.Anonymous() || r.Level.IsWebhook() {
 					t.Errorf("the frame route is %s %s %s", r.Method, r.Path, r.Level)
 				}
 			}

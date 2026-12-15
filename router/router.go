@@ -183,9 +183,9 @@ func New(opts Options) *Router {
 		lg.Warn("framing: FRAME_ANCESTOR is set, but the app passes no frame.Config in router.Options.Frame, so it refuses to be framed; build one with frame.FromEnv")
 	}
 	if opts.Frame.On() {
-		// Only a signed-in person sees a framed page, so the script is for
-		// user, an ordinary route the app declares (revision 12, A2.5).
-		rt.HandleFunc("GET "+frame.ScriptPath, access.Role(gateway.RoleUser), opts.Frame.ServeScript)
+		// A public GET, an ordinary route the app declares, with the
+		// owner's grant (revision 13, A2.5 and A7).
+		rt.HandleFunc("GET "+frame.ScriptPath, access.Public("the script that a framed page loads"), opts.Frame.ServeScript)
 	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
