@@ -16,6 +16,11 @@ import (
 	"unicode/utf16"
 )
 
+// signedIn is what the gateway sends for a signed-in person. The framing
+// script is for user (revision 12, A2.5).
+var signedIn = http.Header{"Remote-User": {"ann"}, "Remote-Email": {"ann@backbar.run"},
+	"Remote-Roles": {"user"}, "Remote-Reader": {"person"}}
+
 var tagRe = regexp.MustCompile(`<script src="(/kit-frame\.js\?v=([0-9a-f]+))"></script>`)
 
 // script returns the script a framed page loads, fetched from the address
@@ -27,7 +32,7 @@ func script(t *testing.T, a *app) string {
 	if m == nil {
 		t.Fatalf("no script element for %s in the framed page: %q", scriptPath, r.body)
 	}
-	f := a.get(t, m[1], nil)
+	f := a.get(t, m[1], signedIn)
 	if f.status != 200 || !strings.HasPrefix(f.header.Get("Content-Type"), "text/javascript") {
 		t.Fatalf("GET %s: %d %s", m[1], f.status, f.header.Get("Content-Type"))
 	}
@@ -89,10 +94,10 @@ func TestScriptCaching(t *testing.T) {
 	if m == nil {
 		t.Fatal("no script element")
 	}
-	if got := a.get(t, m[1], nil).header.Get("Cache-Control"); !strings.Contains(got, "immutable") {
+	if got := a.get(t, m[1], signedIn).header.Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
 		t.Errorf("the current version: Cache-Control %q", got)
 	}
-	if got := a.get(t, scriptPath+"?v=0", nil).header.Get("Cache-Control"); got != "no-cache" {
+	if got := a.get(t, scriptPath+"?v=0", signedIn).header.Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("another version: Cache-Control %q", got)
 	}
 }
@@ -216,20 +221,26 @@ func TestScriptAbsentWithFramingOff(t *testing.T) {
 	}
 }
 
-// The kit adds a public route for the script only while framing is on.
+// The kit adds a route for the script, for user, only while framing is on.
+// Nobody signed in is refused it.
 func TestScriptRouteOnlyWhileFramingIsOn(t *testing.T) {
 	for _, c := range []cfg{{}, {FrameAncestor: val(desk)}} {
 		on := c.FrameAncestor.v != ""
 		a := mustStart(t, c)
 		want := map[bool]int{false: 404, true: 200}[on]
-		if r := a.get(t, scriptPath, framed); r.status != want {
-			t.Errorf("%s: GET %s answered %d, want %d", c.FrameAncestor.v, scriptPath, r.status, want)
+		if r := a.get(t, scriptPath, merge(framed, signedIn)); r.status != want {
+			t.Errorf("%s: GET %s signed in answered %d, want %d", c.FrameAncestor.v, scriptPath, r.status, want)
+		}
+		if on {
+			if r := a.get(t, scriptPath, framed); r.status != 401 {
+				t.Errorf("GET %s with nobody signed in answered %d, want 401", scriptPath, r.status)
+			}
 		}
 		n := 0
 		for _, r := range a.router.Routes() {
 			if strings.Contains(r.Path, "frame") {
 				n++
-				if r.Path != scriptPath || r.Method != http.MethodGet || !r.Level.Anonymous() || r.Level.IsWebhook() {
+				if r.Path != scriptPath || r.Method != http.MethodGet || r.Level.Anonymous() || r.Level.RoleName() != "user" {
 					t.Errorf("the frame route is %s %s %s", r.Method, r.Path, r.Level)
 				}
 			}

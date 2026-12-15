@@ -577,8 +577,14 @@ nothing changes.
   that loads it. The script tells the parent frame the page's path, query
   and title by `postMessage` to that origin only, and listens for nothing.
   The script is a file rather than inline, because the proxy in front of an
-  app on Backbar keeps no nonce from the app's own policy. An app that turns
-  framing on declares `GET /kit-frame.js` as `public` in `backbar.yaml`. A top-level visit (a GET the browser
+  app on Backbar keeps no nonce from the app's own policy. The route is for
+  `user`, because only a signed-in person sees a framed page, and it is an
+  ordinary route of the app rather than a reserved path. An app that turns
+  framing on declares it in `backbar.yaml` as
+  `{ path: /kit-frame.js, methods: [GET], who: user }`, which needs no grant.
+  A service worker, if an app keeps one, sits in a folder such as
+  `/static/`, never at the root, because the proxy refuses a worker script
+  in the root folder. A top-level visit (a GET the browser
   marks as a document navigation) is sent with 303 to
   `<origin>/<app>/<path>?<query>`, so a shared link opens beside the visit's
   column; framed loads, other methods, requests without Sec-Fetch headers,
