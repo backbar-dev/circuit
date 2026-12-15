@@ -4,6 +4,7 @@
 <div hx-on:click="x()"></div>
 <div x-html="body"></div>
 <script>alert(1)</script>
+<script nonce="{{.Nonce}}">alert(2)</script>
 <a href="javascript:void(0)">x</a>
 <script src="https://cdn.example.org/x.js"></script>
 {{.Body | safeHTML}}

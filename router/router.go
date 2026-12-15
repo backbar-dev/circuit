@@ -182,6 +182,9 @@ func New(opts Options) *Router {
 		}
 		lg.Warn("framing: FRAME_ANCESTOR is set, but the app passes no frame.Config in router.Options.Frame, so it refuses to be framed; build one with frame.FromEnv")
 	}
+	if opts.Frame.On() {
+		rt.HandleFunc("GET "+frame.ScriptPath, access.Public("the framing script"), opts.Frame.ServeScript)
+	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if err := removed.Check(); err != nil {

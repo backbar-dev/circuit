@@ -18,12 +18,14 @@
 //
 // Templates must work under the kit's CSP and htmx settings: no inline event
 // handlers, no style attributes, no <style> blocks, no hx-on or x-html, and
-// no <script> without the nonce.
+// no inline <script>, with or without a nonce, unless backbar.yaml sets
+// browser.inline_scripts.
 //
 // "kitlint all" adds the checks on the rest of the repository; see all.go.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -35,6 +37,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/backbar-dev/circuit/backbar"
 )
 
 type finding struct {
@@ -115,7 +119,11 @@ func lint(root string) ([]finding, error) {
 	// The kit's own packages open and inspect the database; the sql rule is
 	// for the apps made with it.
 	kitItself := isKitModule(moduleOf(root))
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	inlineScripts, err := allowsInlineScripts(root)
+	if err != nil {
+		return nil, err
+	}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -149,7 +157,7 @@ func lint(root string) ([]finding, error) {
 			if err != nil {
 				return err
 			}
-			out = append(out, lintTemplate(rel, string(b))...)
+			out = append(out, lintTemplate(rel, string(b), inlineScripts)...)
 		}
 		return nil
 	})
@@ -301,7 +309,7 @@ var (
 	reHTMLHelper = regexp.MustCompile(`\|\s*safeHTML|template\.HTML\b`)
 )
 
-func lintTemplate(rel, s string) []finding {
+func lintTemplate(rel, s string, inlineScripts bool) []finding {
 	var out []finding
 	lineOf := func(i int) int { return strings.Count(s[:i], "\n") + 1 }
 	check := func(re *regexp.Regexp, rule, msg string) {
@@ -317,11 +325,28 @@ func lintTemplate(rel, s string) []finding {
 	check(reJSURL, "csp", "javascript: URL")
 	check(reExternal, "csp", "a file from another site; vendor it under static/")
 	check(reHTMLHelper, "escaping", "unescaped HTML; let html/template escape the value")
-	for _, m := range reScript.FindAllStringIndex(s, -1) {
-		tag := s[m[0]:m[1]]
-		if !strings.Contains(tag, "src=") && !strings.Contains(tag, "nonce=") {
-			out = append(out, finding{fmt.Sprintf("%s:%d", rel, lineOf(m[0])), "csp", "inline <script> without the nonce"})
+	if !inlineScripts {
+		for _, m := range reScript.FindAllStringIndex(s, -1) {
+			if !reScriptSrc.MatchString(s[m[0]:m[1]]) {
+				out = append(out, finding{fmt.Sprintf("%s:%d", rel, lineOf(m[0])), "csp", "inline <script>; serve the script as a file under static/, because the proxy keeps no nonce from the app's policy"})
+			}
 		}
 	}
 	return out
+}
+
+// reScriptSrc finds a src attribute in a <script> tag.
+var reScriptSrc = regexp.MustCompile(`(?i)\ssrc\s*=`)
+
+// allowsInlineScripts reports whether the app's backbar.yaml, if it has one,
+// sets browser.inline_scripts, which lets the proxy allow inline scripts.
+func allowsInlineScripts(root string) (bool, error) {
+	f, err := backbar.LoadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return f.Browser.InlineScripts, nil
 }

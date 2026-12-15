@@ -1,12 +1,12 @@
 // Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
 //
-// /kit-frame.js and frame.Tag: the served bytes, tested as text, and (when
+// /kit-frame.js and frame.Tag: the served file, tested as text, and (when
 // node is on the PATH) the script's behaviour in a fake window.
 package framing
 
 import (
-	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,24 +16,25 @@ import (
 	"unicode/utf16"
 )
 
-var inlineRe = regexp.MustCompile(`(?s)<script nonce="([^"]+)">(.*?)</script>`)
+var tagRe = regexp.MustCompile(`<script src="(/kit-frame\.js\?v=([0-9a-f]+))"></script>`)
 
-// script returns the inline script a framed page carries, and checks it
-// against Config.Script() and the response's CSP nonce.
+// script returns the script a framed page loads, fetched from the address
+// its tag names, and checks it against Config.Script().
 func script(t *testing.T, a *app) string {
 	t.Helper()
 	r := a.get(t, "/boats", framed)
-	m := inlineRe.FindStringSubmatch(r.body)
+	m := tagRe.FindStringSubmatch(r.body)
 	if m == nil {
-		t.Fatalf("no inline script with a nonce in the framed page: %q", r.body)
+		t.Fatalf("no script element for %s in the framed page: %q", scriptPath, r.body)
 	}
-	if m[1] != nonceOf(t, r.header.Get("Content-Security-Policy")) {
-		t.Fatalf("the script's nonce %q is not the response's CSP nonce", m[1])
+	f := a.get(t, m[1], nil)
+	if f.status != 200 || !strings.HasPrefix(f.header.Get("Content-Type"), "text/javascript") {
+		t.Fatalf("GET %s: %d %s", m[1], f.status, f.header.Get("Content-Type"))
 	}
-	if m[2] != current.Script() {
-		t.Fatalf("the page's script differs from Config.Script()")
+	if f.body != current.Script() {
+		t.Fatalf("the served script differs from Config.Script()")
 	}
-	return m[2]
+	return f.body
 }
 
 // stripComments removes whole-line // comments and /* */ blocks, so that a
@@ -51,37 +52,48 @@ func stripComments(s string) string {
 	return strings.Join(out, "\n")
 }
 
-// The script is built once: the same source on every page and for every
-// request, whatever the request holds; only the nonce differs.
-func TestScriptSameForEveryoneAndNonceFresh(t *testing.T) {
+// The script is built once: the same file and the same element on every
+// page and for every request, whatever the request holds.
+func TestScriptSameForEveryone(t *testing.T) {
 	a := mustStart(t, cfg{FrameAncestor: val(desk), CatchAll: true})
 	first := a.get(t, "/boats", framed)
-	other := a.get(t, "/files/x", merge(framed, map[string][]string{
+	other := a.get(t, "/files/x", http.Header(map[string][]string{
+		"Sec-Fetch-Dest": {"iframe"}, "Sec-Fetch-Mode": {"navigate"}, "Sec-Fetch-Site": {"same-site"},
 		"Cookie": {"s=1"}, "Remote-User": {"ann"}, "Remote-Email": {"ann@backbar.run"},
 		"Origin": {"https://evil.example"}, "Referer": {"https://evil.example/x"}, "X-Forwarded-Host": {"evil.example"},
 	}))
-	a1, a2 := inlineRe.FindStringSubmatch(first.body), inlineRe.FindStringSubmatch(other.body)
-	if a1 == nil || a2 == nil {
-		t.Fatal("a framed page lacks the inline script")
+	t1, t2 := tagRe.FindStringSubmatch(first.body), tagRe.FindStringSubmatch(other.body)
+	if t1 == nil || t2 == nil || t1[0] != t2[0] {
+		t.Fatalf("the script element differs between requests: %v %v", t1, t2)
 	}
-	if a1[2] != a2[2] {
-		t.Fatal("the script differs between requests")
-	}
-	if a1[1] == a2[1] {
-		t.Fatal("two responses share a nonce")
-	}
-	if strings.Contains(a2[2], "evil.example") || strings.Contains(a2[2], "ann") {
+	s := script(t, a)
+	if strings.Contains(s, "evil.example") || strings.Contains(s, "ann") {
 		t.Fatal("the script reflects the request")
 	}
 	if strings.Count(first.body, "<script") != 1 {
 		t.Fatal("the page carries more than one script element")
 	}
-	if len(a1[2]) > 4096 {
-		t.Errorf("the script is %d bytes", len(a1[2]))
+	if len(s) > 4096 {
+		t.Errorf("the script is %d bytes", len(s))
 	}
-	// No nonce in the context, no script.
-	if got := current.Tag(context.Background()); got != "" {
-		t.Fatalf("Tag without a nonce returned %q", got)
+	if strings.Contains(first.body, "nonce") {
+		t.Fatal("the page carries an inline script with a nonce")
+	}
+}
+
+// A request that names the current version may be kept; any other is
+// revalidated.
+func TestScriptCaching(t *testing.T) {
+	a := mustStart(t, cfg{FrameAncestor: val(desk)})
+	m := tagRe.FindStringSubmatch(a.get(t, "/boats", framed).body)
+	if m == nil {
+		t.Fatal("no script element")
+	}
+	if got := a.get(t, m[1], nil).header.Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("the current version: Cache-Control %q", got)
+	}
+	if got := a.get(t, scriptPath+"?v=0", nil).header.Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("another version: Cache-Control %q", got)
 	}
 }
 
@@ -204,17 +216,26 @@ func TestScriptAbsentWithFramingOff(t *testing.T) {
 	}
 }
 
-// The kit adds no route for the script in either mode.
-func TestNoScriptRouteInEitherMode(t *testing.T) {
+// The kit adds a public route for the script only while framing is on.
+func TestScriptRouteOnlyWhileFramingIsOn(t *testing.T) {
 	for _, c := range []cfg{{}, {FrameAncestor: val(desk)}} {
+		on := c.FrameAncestor.v != ""
 		a := mustStart(t, c)
-		if r := a.get(t, scriptPath, framed); r.status != 404 {
-			t.Errorf("%s: GET %s answered %d", c.FrameAncestor.v, scriptPath, r.status)
+		want := map[bool]int{false: 404, true: 200}[on]
+		if r := a.get(t, scriptPath, framed); r.status != want {
+			t.Errorf("%s: GET %s answered %d, want %d", c.FrameAncestor.v, scriptPath, r.status, want)
 		}
+		n := 0
 		for _, r := range a.router.Routes() {
 			if strings.Contains(r.Path, "frame") {
-				t.Errorf("a frame route is registered: %s", r.Pattern)
+				n++
+				if r.Path != scriptPath || r.Method != http.MethodGet || !r.Level.Anonymous() || r.Level.IsWebhook() {
+					t.Errorf("the frame route is %s %s %s", r.Method, r.Path, r.Level)
+				}
 			}
+		}
+		if n != map[bool]int{false: 0, true: 1}[on] {
+			t.Errorf("%s: %d frame routes", c.FrameAncestor.v, n)
 		}
 	}
 }
@@ -223,8 +244,8 @@ func TestTagWithFramingOn(t *testing.T) {
 	a := mustStart(t, cfg{FrameAncestor: val(desk), CatchAll: true})
 	for _, p := range []string{"/", "/boats", "/files/a/b"} {
 		r := a.get(t, p, framed)
-		m := inlineRe.FindStringSubmatch(r.body)
-		if m == nil || !strings.HasPrefix(r.body, "<head><script nonce=") || !strings.HasSuffix(r.body, "</script></head>\npath="+p+"\n") {
+		m := tagRe.FindStringSubmatch(r.body)
+		if m == nil || r.body != "<head>"+m[0]+"</head>\npath="+p+"\n" {
 			t.Errorf("GET %s framed: %q", p, r.body)
 		}
 	}

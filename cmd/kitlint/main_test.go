@@ -15,7 +15,7 @@ func TestBadFixturesAllFlagged(t *testing.T) {
 	for _, f := range fs {
 		count[f.rule]++
 	}
-	want := map[string]int{"egress": 12, "exec": 3, "csp": 6, "htmx": 1, "alpine": 1, "escaping": 2, "cookie": 7, "sql": 12}
+	want := map[string]int{"egress": 12, "exec": 3, "csp": 7, "htmx": 1, "alpine": 1, "escaping": 2, "cookie": 7, "sql": 12}
 	for rule, n := range want {
 		if count[rule] != n {
 			t.Errorf("rule %s: %d findings, want %d (all: %v)", rule, count[rule], n, fs)
@@ -79,4 +79,38 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// An inline script is refused with or without a nonce, unless the app's
+// backbar.yaml sets browser.inline_scripts (revision 11, addendum 1).
+func TestInlineScriptsFollowBackbarYAML(t *testing.T) {
+	page := "<script nonce=\"{{.Nonce}}\">x()</script>\n<script src=\"/static/a.js\"></script>\n"
+	for _, allow := range []bool{false, true} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "page.html"), []byte(page), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		y := "backbar: 1\nname: notes\ntitle: Notes\n" +
+			"site: { subdomain: notes, port: 8080, health: { command: [CMD, /app, -healthcheck] } }\n" +
+			"data: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n"
+		if allow {
+			y += "browser: { inline_scripts: true }\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "backbar.yaml"), []byte(y), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fs, err := lint(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, f := range fs {
+			if f.rule == "csp" {
+				n++
+			}
+		}
+		if want := map[bool]int{false: 1, true: 0}[allow]; n != want {
+			t.Errorf("inline_scripts %v: %d csp findings, want %d: %v", allow, n, want, fs)
+		}
+	}
 }

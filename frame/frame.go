@@ -6,9 +6,12 @@
 // FRAME_ANCESTOR names the one origin that may frame the app. With it set:
 //
 //   - the CSP's frame-ancestors names that origin instead of 'none';
-//   - Tag gives the layout an inline script (with the response's nonce) that
-//     tells the parent frame the app's path, query and title, by postMessage
-//     to that exact origin only, and listens for nothing;
+//   - the router serves a script at ScriptPath, and Tag gives the layout's
+//     <head> the element that loads it. The script tells the parent frame
+//     the app's path, query and title, by postMessage to that exact origin
+//     only, and listens for nothing. The script is a file, not inline,
+//     because the proxy in front of an app on Backbar keeps no nonce from
+//     the app's own policy (revision 11, addendum 1);
 //   - the router sends a top-level visit into the desk, at
 //     <origin>/<app>/<path>?<query>, so a shared link opens with the visit's
 //     column beside it.
@@ -27,12 +30,15 @@
 package frame
 
 import (
-	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -260,17 +266,45 @@ func (c Config) SwitchLink(id gateway.Identity) template.HTML {
 	return template.HTML(b.String())
 }
 
-// Tag is the inline script for the layout's <head>, carrying the response's
-// CSP nonce, or "" when framing is off.
-func (c Config) Tag(ctx context.Context) template.HTML {
+// ScriptPath is where the router serves the framing script when framing is
+// on. An app that turns framing on declares GET /kit-frame.js as public in
+// backbar.yaml.
+const ScriptPath = "/kit-frame.js"
+
+// Tag is the element for the layout's <head> that loads the framing script
+// from the app's own address, or "" when framing is off. The query names the
+// script's version, so that a browser may keep the file.
+func (c Config) Tag() template.HTML {
 	if c.script == "" {
 		return ""
 	}
-	n := secure.Nonce(ctx)
-	if n == "" {
+	return template.HTML(`<script src="` + ScriptPath + `?v=` + c.ScriptVersion() + `"></script>`)
+}
+
+// ScriptVersion is a short digest of the script, "" when framing is off.
+func (c Config) ScriptVersion() string {
+	if c.script == "" {
 		return ""
 	}
-	return template.HTML(`<script nonce="` + template.HTMLEscapeString(n) + `">` + c.script + `</script>`)
+	sum := sha256.Sum256([]byte(c.script))
+	return hex.EncodeToString(sum[:6])
+}
+
+// ServeScript serves the framing script. A request that names the current
+// version may be kept for a year; any other is revalidated.
+func (c Config) ServeScript(w http.ResponseWriter, r *http.Request) {
+	if c.script == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Query().Get("v") == c.ScriptVersion() {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	_, _ = io.WriteString(w, c.script)
 }
 
 // Script is the script's source, for tests.

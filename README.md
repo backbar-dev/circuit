@@ -72,7 +72,7 @@ app should be built some other way.
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit act as a verified person, and without it a test that asks for one stops with a message that says so. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `wordfilter` | An optional check that refuses a submitted form when any text field holds a word from a short built-in list. An app switches it on with `WORD_FILTER=on`; with the setting absent it does nothing. |
-| `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
+| `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, no inline `<script>` (with or without a nonce) unless `backbar.yaml` sets `browser.inline_scripts`, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitcompat` | Runs the previous release's tests with this release's migrations, the proof behind `vps-scaffold.deploy.migration: compatible`. |
 | `cmd/kitgate` | Compares the level each route declares with the access matrix's Route column, then tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
 | `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn, and with the assertion's signature check switched off. The tables are those of the root `app.yaml` and of every nested `app.yaml` that a package of the app embeds or reads, such as a second store's; a run on a nested declaration names its file, and every run also tests that declaration's packages. |
@@ -572,10 +572,13 @@ nothing changes.
 - `FRAME_ANCESTOR` is the one origin that may frame the app, such as
   `https://frontdesk.example.org`: lower case, no path, not the app's own
   origin, and on the app's own registrable domain. The CSP's
-  `frame-ancestors` then names it. `cfg.Tag(ctx)` gives the layout's
-  `<head>` an inline script, carrying the response's nonce, that tells the
-  parent frame the page's path, query and title by `postMessage` to that
-  origin only, and listens for nothing. A top-level visit (a GET the browser
+  `frame-ancestors` then names it. The router serves a script at
+  `/kit-frame.js`, and `cfg.Tag()` gives the layout's `<head>` the element
+  that loads it. The script tells the parent frame the page's path, query
+  and title by `postMessage` to that origin only, and listens for nothing.
+  The script is a file rather than inline, because the proxy in front of an
+  app on Backbar keeps no nonce from the app's own policy. An app that turns
+  framing on declares `GET /kit-frame.js` as `public` in `backbar.yaml`. A top-level visit (a GET the browser
   marks as a document navigation) is sent with 303 to
   `<origin>/<app>/<path>?<query>`, so a shared link opens beside the visit's
   column; framed loads, other methods, requests without Sec-Fetch headers,
