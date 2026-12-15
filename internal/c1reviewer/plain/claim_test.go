@@ -1,9 +1,9 @@
 // target: internal/c1reviewer/plain (package plain_test)
 //
-// An app with no teams declared ignores every team claim and header:
-// it never reads the claim, never refuses a request because of it, and
-// its conditions do not change even if an identity somehow carries a
-// team. Its background jobs see the same context they did on main.
+// An app ignores every claim and header that named a team before teams
+// were removed from Backbar: it never reads them and never refuses a
+// request because of them. Its background jobs see the same context they
+// did on main.
 package plain_test
 
 import (
@@ -41,7 +41,7 @@ func plainRouter(t *testing.T, k signedid.Key) *router.Router {
 	rt := router.New(router.Options{PublicOrigin: "https://teamdemo.example.org", App: plainApp, Assertion: v})
 	rt.HandleFunc("GET /mine", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
 		id, _ := gateway.From(r.Context())
-		_ = json.NewEncoder(w).Encode(map[string]any{"team": id.Team, "email": id.Email})
+		_ = json.NewEncoder(w).Encode(map[string]any{"email": id.Email, "roles": id.Roles, "tenant": r.Header.Values(gateway.HeaderTenant), "team": r.Header.Values(gateway.HeaderTeam)})
 	})
 	return rt
 }
@@ -80,6 +80,7 @@ func TestPlainAppIgnoresTeamClaimsAndHeaders(t *testing.T) {
 		r := plainSigned(k, c.claim)
 		for _, h := range c.header {
 			r.Header.Add(gateway.HeaderTenant, h)
+			r.Header.Add(gateway.HeaderTeam, h)
 		}
 		w := httptest.NewRecorder()
 		rt.ServeHTTP(w, r)
@@ -87,40 +88,10 @@ func TestPlainAppIgnoresTeamClaimsAndHeaders(t *testing.T) {
 			t.Errorf("%s: %d; a plain app must not refuse a request over a team", c.name, w.Code)
 			continue
 		}
-		if !strings.Contains(w.Body.String(), `"team":""`) {
-			t.Errorf("%s: the plain app read a team: %s", c.name, w.Body.String())
+		if got := strings.TrimSpace(w.Body.String()); got != `{"email":"ann@example.org","roles":["user"],"team":null,"tenant":null}` {
+			t.Errorf("%s: the app saw %s", c.name, got)
 		}
 	}
-}
-
-// Even an identity that carries a team (from a bug, a job or a test) gives
-// a plain app exactly main's conditions.
-func TestPlainConditionsIgnoreAnIdentitysTeam(t *testing.T) {
-	p := plainPolicy(t)
-	want := conditions(t, p, ctxFor)
-	got := conditions(t, p, func(id *gateway.Identity) context.Context {
-		if id == nil {
-			return context.Background()
-		}
-		with := *id
-		with.Team = "alpha"
-		return verified.MarkPerson(gateway.WithIdentity(context.Background(), with), with.Email, with.Card, with.Roles)
-	})
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		for i := range want {
-			if i >= len(got) || got[i] != want[i] {
-				t.Fatalf("a team on the identity changed a plain condition:\n with    %s\n without %s", at(got, i), want[i])
-			}
-		}
-		t.Fatal("a team on the identity changed the plain conditions")
-	}
-}
-
-func at(xs []string, i int) string {
-	if i < len(xs) {
-		return xs[i]
-	}
-	return "<none>"
 }
 
 // On main the runner attaches no identity to a job's context. A plain app's

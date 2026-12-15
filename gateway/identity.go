@@ -36,14 +36,10 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/mail"
-	"os"
 	"regexp"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -57,16 +53,13 @@ const (
 	HeaderUser  = "Remote-User"
 	HeaderEmail = "Remote-Email"
 	HeaderRoles = "Remote-Roles"
-	// HeaderTenant is the name that Interlock gave the team header before
-	// it renamed team. It is never read. The gateway signs the team as the
-	// assertion's team claim instead, and the router deletes any
-	// Remote-Tenant a request carries on every route, so a copy sent by a
-	// client, or left empty by a proxy, can never name a team.
+	// HeaderTenant and HeaderTeam name the team headers of the releases
+	// before teams were removed from Backbar. Interlock never sends either,
+	// nothing reads them, and the router deletes both on every route, so a
+	// copy sent by a client can never be mistaken for something the gateway
+	// said.
 	HeaderTenant = "Remote-Tenant"
-	// HeaderTeam is the same header under the name that Interlock's rename
-	// gave it, and is treated the same way. Interlock sends no team header
-	// at all, so the name is never read and is deleted on every route.
-	HeaderTeam = "Remote-Team"
+	HeaderTeam   = "Remote-Team"
 	// HeaderGroups is the header older gateways sent. The current gateway
 	// sends it empty; it is deleted on public routes and never read.
 	HeaderGroups = "Remote-Groups"
@@ -75,22 +68,6 @@ const (
 // RoleNameRe is the shape of a role name, as the gateway's manifest accepts
 // it.
 var RoleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-
-// TeamRe is the shape of a team identifier: an opaque lower-case name
-// the gateway assigns, never one a person types. It begins with a letter,
-// so that no identifier can be read as a number: a column with numeric
-// affinity would store "100", "0100" and "1e2" as the same value. ValidTeam
-// also refuses the words SQLite may read as a number.
-var TeamRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-
-// ValidTeam reports whether s is a team identifier.
-func ValidTeam(s string) bool {
-	switch s {
-	case "inf", "infinity", "nan":
-		return false
-	}
-	return TeamRe.MatchString(s)
-}
 
 // Identity is who the gateway says is making the request.
 type Identity struct {
@@ -112,10 +89,6 @@ type Identity struct {
 	// assertion: person, network or card. It is empty when the assertion
 	// was not checked or did not verify.
 	Reader string
-	// Team is the team the gateway says the person acts in, such as a
-	// team, or "" when it names none. It comes only from the gateway;
-	// package ownership confines a team-scoped table's records to it.
-	Team string
 	// Dev is true when the identity came from the local dev stand-in, which
 	// exists only in binaries built with the "dev" tag.
 	Dev bool
@@ -127,10 +100,6 @@ var (
 	ErrRepeatedHeader = errors.New("gateway: identity header sent more than once")
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
-	ErrBadTeam        = errors.New("gateway: the signed team claim is not a team identifier")
-	// ErrTeamClaimsDiffer is an ErrBadTeam: the assertion carries both a
-	// team and a tenant claim and they do not agree.
-	ErrTeamClaimsDiffer = fmt.Errorf("%w: the team and tenant claims differ", ErrBadTeam)
 )
 
 // cardPrefix marks a break-glass card's session in Remote-Email.
@@ -139,9 +108,6 @@ const cardPrefix = "breakglass:"
 // FromRequest parses the identity headers. It refuses a request that carries
 // more than one value for any of them, rather than picking one: Caddy sets
 // each exactly once, so a second value means something else added it.
-//
-// It never reads a team. The router takes the team from the verified
-// assertion (Assertion.Team), and only for an app that declares teams.
 func FromRequest(r *http.Request) (Identity, error) {
 	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles} {
 		if len(r.Header.Values(h)) > 1 {
@@ -262,62 +228,6 @@ func (id Identity) AtDomain(domains ...string) bool {
 	return false
 }
 
-// teams records that the app declares teams. It is set once and never
-// cleared.
-var teams atomic.Bool
-
-// EnvSendsTeam names the server setting that says the server's gateway signs
-// a team claim for this app. Machine sets it, to "true", for an app whose
-// snippet carries the team marker.
-const EnvSendsTeam = "GATEWAY_SENDS_TEAM"
-
-// SendsTeams reports whether the server says its gateway signs a team claim
-// for this app: GATEWAY_SENDS_TEAM holds exactly "true".
-func SendsTeams() bool {
-	return os.Getenv(EnvSendsTeam) == "true"
-}
-
-// RequireTeams records that the app declares teams, so that the router
-// takes the team from the verified assertion's team claim on every gated
-// route, and refuses every gated request unless the assertion is enforced.
-// ownership.New calls it when app.yaml declares teams, so an app has
-// nothing to set by hand, and an app without teams never reads the claim.
-func RequireTeams() { teams.Store(true) }
-
-// TeamsRequired reports whether RequireTeams has been called.
-func TeamsRequired() bool { return teams.Load() }
-
-// ErrNoTeamKey means TeamKey was asked for a key for an identity with
-// no team, or with a value that is not a team identifier. Every such
-// identity would share one key, so the caller answers without the cache.
-var ErrNoTeamKey = errors.New("gateway: the identity names no team to key the cache by")
-
-// TeamKey returns a key for a cache or any other store kept outside the
-// database, prefixed with the identity's team, so that one team's
-// entries can never be served to another. Each part is written with its
-// length in front of it, so no two lists of parts give the same key, and
-// the team, which holds only lower-case letters, digits, hyphens and
-// underscores, ends at the first "|".
-//
-// An identity with no team, or one whose team is not a team
-// identifier, answers ErrNoTeamKey rather than a key every such identity
-// would share.
-func (id Identity) TeamKey(parts ...string) (string, error) {
-	if !ValidTeam(id.Team) {
-		return "", ErrNoTeamKey
-	}
-	var b strings.Builder
-	b.WriteString("tenant=")
-	b.WriteString(id.Team)
-	b.WriteString("|")
-	for _, p := range parts {
-		b.WriteString(strconv.Itoa(len(p)))
-		b.WriteString(":")
-		b.WriteString(p)
-	}
-	return b.String(), nil
-}
-
 // IsCard reports whether a break-glass card's session made the request.
 func (id Identity) IsCard() bool { return id.Card != "" }
 
@@ -359,6 +269,12 @@ type ctxKey struct{}
 // read the identity back with From.
 func WithIdentity(ctx context.Context, id Identity) context.Context {
 	return context.WithValue(ctx, ctxKey{}, id)
+}
+
+// WithoutIdentity returns ctx with no identity, whatever ctx carried, so that
+// From reports none. The job queue runs every job through it.
+func WithoutIdentity(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxKey{}, nil)
 }
 
 // From returns the identity the router attached. ok is false on public and

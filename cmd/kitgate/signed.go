@@ -26,8 +26,6 @@ import (
 
 	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/signedid"
-	"github.com/backbar-dev/circuit/manifest"
-	"github.com/backbar-dev/circuit/ownership"
 	"golang.org/x/mod/semver"
 )
 
@@ -45,30 +43,6 @@ func (t *tester) keySet() string {
 	return "# kitgate's throwaway key\n" + t.key.Line() + "\n"
 }
 
-// readTeams reads whether app.yaml declares teams. Such an app starts
-// only with GATEWAY_SENDS_TEAM=true and with the assertion enforced, so
-// kitgate refuses any other -assertion before it starts anything. The
-// standard gateway signs no team claim, so through Caddy every person
-// kitgate signs in is in no team: the route levels are checked that
-// way, which the team does not change, and testBypass sends a team
-// claim made with the published key straight to the app.
-func (t *tester) readTeams() error {
-	b, err := os.ReadFile(*manifestPath)
-	if err != nil {
-		return nil
-	}
-	m, err := manifest.Parse(b)
-	if err != nil || m.Teams == nil {
-		return nil
-	}
-	if t.assertion != gateway.AssertionEnforce {
-		return fmt.Errorf("app.yaml declares teams (teams), so the app starts only with GATEWAY_ASSERTION=enforce, and -assertion %s cannot test it; run kitgate with -assertion enforce, the default", t.assertion)
-	}
-	t.teams = true
-	fmt.Println("kitgate: app.yaml declares teams, so the app runs with " + ownership.SettingTeam + "=true. The gateway signs no team claim, so every person kitgate signs in through Caddy is in no team; a team claim is tried straight to the app")
-	return nil
-}
-
 // signingEnv returns the gateway's and the app's extra environment lines and
 // volume lines, and the key set file's content, for the mode under test.
 func (t *tester) signingEnv() (authEnv, authVol, appEnv, appVol, keys string) {
@@ -78,9 +52,6 @@ func (t *tester) signingEnv() (authEnv, authVol, appEnv, appVol, keys string) {
 	authEnv = "      - AUTH_SIGNING_KEY=" + t.key.SeedHex() + "\n      - AUTH_SIGNING_KEYS_FILE=" + keysPath + "\n"
 	authVol = "      - ./signing-keys.pub:" + keysPath + ":ro\n"
 	appEnv = "      - " + gateway.EnvAssertion + "=" + t.assertion.String() + "\n      - " + gateway.EnvSigningKeysFile + "=" + keysPath + "\n"
-	if t.teams {
-		appEnv += "      - " + ownership.SettingTeam + "=true\n"
-	}
 	appVol = authVol
 	keys = t.keySet()
 	return
@@ -246,26 +217,6 @@ func (t *tester) testBypass() {
 		{"an assertion signed by a key the server does not publish", (signedid.Key{Private: stranger.Private, KID: t.key.KID}).Mint(signedid.NewClaims(t.app, sub, role, "person", now)), 401},
 		{"an expired assertion", t.key.Mint(signedid.NewClaims(t.app, sub, role, "person", now.Add(-5*time.Minute))), 401},
 		{"an assertion made with the published key", good, 0},
-	}
-	if t.teams {
-		// The gateway's team claim, made with the published key, is
-		// admitted; a claim the gateway never signs is refused.
-		inTeam := signedid.NewClaims(t.app, sub, role, "person", now)
-		inTeam.Team, inTeam.Tenant = "team-a", "team-a"
-		teamOnly := signedid.NewClaims(t.app, sub, role, "person", now)
-		teamOnly.Team = "team-a"
-		badTeam := signedid.NewClaims(t.app, sub, role, "person", now)
-		badTeam.Team = "Team-A"
-		differ := signedid.NewClaims(t.app, sub, role, "person", now)
-		differ.Team, differ.Tenant = "team-a", "team-b"
-		badBoth := signedid.NewClaims(t.app, sub, role, "person", now)
-		badBoth.Team, badBoth.Tenant = "0100", "0100"
-		cases = append(cases,
-			bypassCase{"an assertion with a team claim made with the published key", t.key.Mint(inTeam), 0},
-			bypassCase{"an assertion with a team claim alone, made with the published key", t.key.Mint(teamOnly), 0},
-			bypassCase{"an assertion with a team claim the gateway never signs", t.key.Mint(badTeam), 401},
-			bypassCase{"an assertion with team and tenant claims the gateway never signs", t.key.Mint(badBoth), 401},
-			bypassCase{"an assertion whose team and tenant claims differ", t.key.Mint(differ), 401})
 	}
 	for _, c := range cases {
 		status, err := t.direct(path, map[string]string{

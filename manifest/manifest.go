@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -83,37 +82,9 @@ type Manifest struct {
 	// it, and kitlint warns on SQL that names one of these tables outside a
 	// checked function.
 	Records []Record `yaml:"records"`
-	// Teams, when set, keeps every table under records apart for each
-	// team, such as a team: each table names the column that holds
-	// its team, and package ownership adds that column's condition to
-	// every check, list, count and export. The team comes only from the
-	// gateway (gateway.Identity.Team).
-	Teams *Teams `yaml:"teams"`
 	// Deprecated is retained for callers that inspect older manifest metadata.
 	// Parse refuses removed keys and leaves this list empty.
 	Deprecated []string `yaml:"-"`
-	// Events lists the noticeboard events the app may emit (package
-	// events), from the kit's fixed vocabulary. It needs teams, since
-	// every event belongs to a team.
-	Events []string `yaml:"events"`
-	// Resources maps a resource key to the fixed words a noticeboard line
-	// may name it by, such as dinghy: a dinghy. An event names a resource
-	// only by its key (events.EmitFor); the words are for the noticeboard.
-	Resources map[string]string `yaml:"resources"`
-}
-
-// Teams declares that the app keeps its records apart for each team.
-type Teams struct {
-	// Label names one team in plain words, such as "Team", for the
-	// generated records page.
-	Label string `yaml:"label"`
-	// Storage says where each team's records are kept. "files" keeps every
-	// team's records in a SQLite file of its own (package teamstore), so a
-	// table has no team column and a table the whole organisation shares says
-	// scope: app. "rows" or empty keeps all teams in the app's one database,
-	// told apart by a team column on each table, which is the layout before
-	// teamstore and is removed in a later release.
-	Storage string `yaml:"storage"`
 }
 
 // Record declares one table of records that belong to people.
@@ -186,62 +157,6 @@ type Record struct {
 	// Parent is the column holding the key of the parent record, required
 	// with ChildOf.
 	Parent string `yaml:"parent"`
-	// Team is the column holding the team a record belongs to. It is
-	// required on every table when the app declares teams, and refused
-	// otherwise.
-	Team string `yaml:"team"`
-	// Baseline makes the rows whose team column is NULL a shared
-	// baseline: every team may read them, under the read mode, and
-	// nobody may change them through a grant. Seed data that every team
-	// starts from, such as the resources a booking app offers, is such a
-	// baseline. Optional; needs Team.
-	Baseline bool `yaml:"baseline"`
-	// Scope is where the table lives when teams keep their records in files
-	// (teams.storage: files). "team", or empty, means each team's file, and is
-	// what a records table is unless it says otherwise. "app" means the
-	// app's one database, shared by every team, and needs a Reason. It is
-	// refused when the app keeps teams in rows.
-	Scope string `yaml:"scope"`
-}
-
-// Storage values for Teams.Storage.
-const (
-	StorageRows  = "rows"
-	StorageFiles = "files"
-)
-
-// Scope values for Record.Scope.
-const (
-	ScopeTeam = "team"
-	ScopeApp  = "app"
-)
-
-// TeamFiles reports whether each team's records are kept in a file of its
-// own.
-func (m *Manifest) TeamFiles() bool {
-	return m.Teams != nil && m.Teams.Storage == StorageFiles
-}
-
-// AppScope reports whether the table is declared scope: app, which is only
-// ever so when teams keep their records in files.
-func (r Record) AppScope() bool { return r.Scope == ScopeApp }
-
-// ScopeOf returns the scope of the declared table: ScopeTeam or ScopeApp when
-// teams keep their records in files, and "" otherwise, or when the table is
-// not declared.
-func (m *Manifest) ScopeOf(table string) string {
-	if !m.TeamFiles() {
-		return ""
-	}
-	for _, r := range m.Records {
-		if r.Table == table {
-			if r.Scope == ScopeApp {
-				return ScopeApp
-			}
-			return ScopeTeam
-		}
-	}
-	return ""
 }
 
 // Singular names one record in plain words: LabelSingular, or Label with its
@@ -448,45 +363,61 @@ func Load(path string) (*Manifest, error) {
 
 // Parse validates a manifest's bytes.
 func Parse(b []byte) (*Manifest, error) {
+	if err := refuseRemoved(b); err != nil {
+		return nil, err
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	var m Manifest
 	if err := dec.Decode(&m); err != nil {
-		if strings.Contains(err.Error(), "field tenancy not found in type manifest.Manifest") {
-			return nil, errors.New("app.yaml: tenancy was removed in v0.30.0; use teams")
-		}
-		if strings.Contains(err.Error(), "field tenant not found in type manifest.Record") {
-			return nil, errors.New("app.yaml: a record's tenant key was removed in v0.30.0; use team")
-		}
 		return nil, fmt.Errorf("app.yaml: %w", err)
 	}
 	if m.Port == 0 && m.HasSite() {
 		m.Port = 8080
 	}
-	// yaml.v3 drops a null item from a []string, so events: [x, ~] would
-	// pass as [x]. Read the list again with pointers to see the nulls.
-	var raw struct {
-		Events    []*string `yaml:"events"`
-		Resources yaml.Node `yaml:"resources"`
-	}
-	if err := yaml.Unmarshal(b, &raw); err == nil {
-		for i, e := range raw.Events {
-			if e == nil {
-				return nil, fmt.Errorf("app.yaml: events[%d] is empty; name an event or remove the line", i)
-			}
-		}
-		// A null key (~ or null) would be dropped from the map, so look at
-		// the keys as YAML wrote them.
-		if raw.Resources.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(raw.Resources.Content); i += 2 {
-				k := raw.Resources.Content[i]
-				if k.Tag == "!!null" || k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
-					return nil, fmt.Errorf("app.yaml: resources has a key %q that is not a plain name", k.Value)
-				}
-			}
-		}
-	}
 	return &m, m.validate()
+}
+
+// The messages for an app.yaml that still declares a key Backbar no longer
+// offers. Each says what has been removed and what to do instead.
+const (
+	teamsRemoved       = "teams have been removed from Backbar, so app.yaml may not declare %s. Run a separate copy of the app for each group that needs its own records"
+	teamsRemovedRecord = "teams have been removed from Backbar, so records[%d] (%s) may not declare %s. Run a separate copy of the app for each group that needs its own records"
+	eventsRemoved      = "noticeboard events have been removed from Backbar, so app.yaml may not declare %s. An app that needs to tell another app something sends an ordinary HTTP POST to an address it reads from a setting"
+)
+
+// refuseRemoved refuses a key that Backbar no longer offers, with a message
+// that says what to do instead, before the strict decode would call it an
+// unknown field. tenancy and a record's tenant are the names teams and team
+// had before v0.30.0.
+func refuseRemoved(b []byte) error {
+	var top map[string]yaml.Node
+	if err := yaml.Unmarshal(b, &top); err != nil {
+		return nil // the strict decode reports it
+	}
+	for _, key := range []string{"teams", "tenancy"} {
+		if _, ok := top[key]; ok {
+			return fmt.Errorf("app.yaml: "+teamsRemoved, key)
+		}
+	}
+	for _, key := range []string{"events", "resources"} {
+		if _, ok := top[key]; ok {
+			return fmt.Errorf("app.yaml: "+eventsRemoved, key)
+		}
+	}
+	var records []map[string]yaml.Node
+	if n, ok := top["records"]; !ok || n.Decode(&records) != nil {
+		return nil
+	}
+	for i, r := range records {
+		for _, key := range []string{"team", "baseline", "scope", "tenant"} {
+			if _, ok := r[key]; ok {
+				table := r["table"].Value
+				return fmt.Errorf("app.yaml: "+teamsRemovedRecord, i, table, key)
+			}
+		}
+	}
+	return nil
 }
 
 // Resolve is retained for callers that normalized manifests before v0.30.0.
@@ -514,16 +445,12 @@ func (m *Manifest) validate() error {
 			what string
 			n    int
 		}{{"webhooks", len(m.Webhooks)}, {"roles", len(m.Roles)}, {"card_pages", len(m.CardPages)}, {"members", len(m.Members)},
-			// Records belong to signed-in people, teams comes from the
-			// gateway's identity, and events and their resources need
-			// teams, so none has meaning for an app nobody can reach.
-			{"records", len(m.Records)}, {"events", len(m.Events)}, {"resources", len(m.Resources)}} {
+			// Records belong to signed-in people, so they have no meaning
+			// for an app nobody can reach.
+			{"records", len(m.Records)}} {
 			if c.n > 0 {
 				bad("%s must be left out when site is false, because nobody can reach the app to use them", c.what)
 			}
-		}
-		if m.Teams != nil {
-			bad("teams must be left out when site is false, because the team comes from a signed-in person")
 		}
 	}
 	if strings.TrimSpace(m.Title) == "" {
@@ -622,72 +549,13 @@ func (m *Manifest) validate() error {
 		seenGroup[g] = true
 	}
 	m.validateRecords(bad, seenRole, text)
-	m.validateTeams(bad)
-	m.validateEvents(bad)
 	return errors.Join(errs...)
 }
 
-func (m *Manifest) validateTeams(bad func(string, ...any)) {
-	if m.Teams != nil {
-		if l := strings.TrimSpace(m.Teams.Label); l == "" || strings.ContainsAny(l, "|\"{}\r\n") {
-			bad("teams.label must name one team in plain words, such as Team, on one line")
-		}
-		if len(m.Records) == 0 {
-			bad("teams is declared, but records declares no table to keep apart")
-		}
-		switch m.Teams.Storage {
-		case "", StorageRows, StorageFiles:
-		default:
-			bad("teams.storage must be files or rows, not %q", m.Teams.Storage)
-		}
-	}
-	for i, r := range m.Records {
-		where := fmt.Sprintf("records[%d]", i)
-		switch {
-		case r.Scope != "" && r.Scope != ScopeTeam && r.Scope != ScopeApp:
-			bad("%s: scope must be team or app, not %q", where, r.Scope)
-			continue
-		case r.Scope != "" && !m.TeamFiles():
-			bad("%s: scope needs teams with storage: files, where each team's records are kept in a file of its own", where)
-			continue
-		case m.TeamFiles() && r.Scope == ScopeApp && strings.TrimSpace(r.Reason) == "":
-			bad("%s: %s is scope: app, so it is kept in the app's one database for every team to share; reason says why, and is published on the records page", where, r.Table)
-			continue
-		case m.TeamFiles() && r.Scope == ScopeApp && ownedByPerson(r):
-			bad("%s: %s is scope: app, so every team shares it, and a private, managed or on_behalf rule keys a record on the person's address alone, which is the same address in every team and would show one team's records to another; use public or role:<name> in an app table, or keep the table in each team's file", where, r.Table)
-			continue
-		case m.TeamFiles() && (r.Team != "" || r.Baseline):
-			bad("%s: teams keep their records in files, so %s has no team column and no baseline: the file is the team. Remove team and baseline; a table every team shares is scope: app with a reason, and rows every team reads are such a table", where, r.Table)
-			continue
-		case m.TeamFiles():
-			if r.ChildOf != "" && m.ScopeOf(r.ChildOf) != m.ScopeOf(r.Table) && m.ScopeOf(r.ChildOf) != "" {
-				bad("%s: %s is a child of %s, which is in another scope, and a key cannot cross from one database file to another", where, r.Table, r.ChildOf)
-			}
-			continue
-		}
-		switch {
-		case m.Teams == nil && r.Team != "":
-			bad("%s: team names a column, but the app declares no teams", where)
-		case m.Teams == nil && r.Baseline:
-			bad("%s: baseline needs teams and a team column", where)
-		case m.Teams == nil:
-		case r.Team == "":
-			bad("%s: the app declares teams, so the table must name the column that holds its team; a table every team shares is read through ownership.Unrestricted, whose reason is published", where)
-		case !SQLiteName.MatchString(r.Team):
-			bad("%s: team %q must be a lower-case SQLite name", where, r.Team)
-		case r.Team == r.IDColumn() || r.Team == r.Owner || r.Team == r.ReadFlag || r.Team == r.Parent || r.Team == r.RecordedBy:
-			bad("%s: team must name its own column, not the id, the owner, the read flag, the parent or recorded_by", where)
-		}
-	}
-}
-
 // KitTables are the tables the kit creates for its own use, as an exact list.
-// Nothing outside the manifest tests calls it yet: the per-team-file storage
-// work (design-docs/decisions/team-storage.md in Machine) will use it to say
-// which tables belong in each team's file and which in the shared one.
 // A check that exempts the kit's tables names these and no prefix, so an
 // app's own table called sched_shifts is never mistaken for one of them.
-var KitTables = []string{"kit_jobs", "kit_leases", "kit_migrations", "kit_team", "kit_team_stats", "kit_team_tombstone", "kit_webhook_deliveries", "sched_run", "sched_state"}
+var KitTables = []string{"kit_jobs", "kit_leases", "kit_migrations", "kit_webhook_deliveries", "sched_run", "sched_state"}
 
 // IsKitTable reports whether name is one of KitTables.
 func IsKitTable(name string) bool {
@@ -698,9 +566,6 @@ func IsKitTable(name string) bool {
 	}
 	return false
 }
-
-// TeamScoped reports whether the app keeps its records apart for each team.
-func (m *Manifest) TeamScoped() bool { return m.Teams != nil }
 
 func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bool, text func(string, string)) {
 	cardRole := map[string]bool{}
@@ -924,99 +789,4 @@ func (m *Manifest) ConnectionsPage() string {
 		w("The app's HTTP client refuses any host not listed here, and the server's firewall allows outbound connections only on a short list of ports.")
 	}
 	return b.String()
-}
-
-// eventVocabulary is the fixed vocabulary of noticeboard events. Package
-// events defines a value for each; app.yaml may declare only these. It is
-// unexported, and read through EventVocabulary and KnownEvent, so no app can
-// widen it.
-var eventVocabulary = [...]string{"booking.made", "booking.cancelled", "request.submitted", "request.resolved", "access.refused", "loan.made"}
-
-// EventVocabulary returns a copy of the noticeboard's vocabulary.
-func EventVocabulary() []string { return append([]string(nil), eventVocabulary[:]...) }
-
-// KnownEvent reports whether name is in the vocabulary.
-func KnownEvent(name string) bool {
-	for _, e := range eventVocabulary {
-		if e == name {
-			return true
-		}
-	}
-	return false
-}
-
-// CheckEvents applies the events rules to a manifest built or changed in
-// code, as Parse does to app.yaml.
-func (m *Manifest) CheckEvents() error {
-	var errs []error
-	m.validateEvents(func(format string, a ...any) { errs = append(errs, fmt.Errorf("app.yaml: "+format, a...)) })
-	return errors.Join(errs...)
-}
-
-var resourceKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
-
-// MaxResources caps the resources an app declares.
-const MaxResources = 32
-
-// ResourceKey reports whether key is a resource the manifest declares.
-func (m *Manifest) ResourceKey(key string) bool {
-	if m == nil || !resourceKeyRe.MatchString(key) {
-		return false
-	}
-	_, ok := m.Resources[key]
-	return ok
-}
-
-func (m *Manifest) validateResources(bad func(string, ...any)) {
-	if len(m.Resources) == 0 {
-		return
-	}
-	if len(m.Events) == 0 {
-		bad("resources names the words a noticeboard event may use, so it needs events")
-	}
-	if len(m.Resources) > MaxResources {
-		bad("resources lists %d; at most %d", len(m.Resources), MaxResources)
-	}
-	for k, w := range m.Resources {
-		switch {
-		case !resourceKeyRe.MatchString(k):
-			bad("resources: the key %q must be a lower-case identifier of at most 32 characters", k)
-		case strings.TrimSpace(w) == "" || len([]rune(w)) > 40:
-			bad("resources.%s: the words must be 1 to 40 characters", k)
-		case strings.ContainsAny(w, "{}<>&\"`") || strings.IndexFunc(w, func(r rune) bool { return r != ' ' && !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) }) >= 0:
-			bad("resources.%s: the words may not hold braces, markup, quotes, line breaks, or control, format or invisible characters", k)
-		}
-	}
-}
-
-func (m *Manifest) validateEvents(bad func(string, ...any)) {
-	m.validateResources(bad)
-	if len(m.Events) == 0 {
-		return
-	}
-	if m.Teams == nil {
-		bad("events needs teams: every noticeboard event belongs to a team")
-	}
-	seen := map[string]bool{}
-	for i, e := range m.Events {
-		switch {
-		case !KnownEvent(e):
-			bad("events[%d]: %q is not in the noticeboard's vocabulary (%s)", i, e, strings.Join(EventVocabulary(), ", "))
-		case seen[e]:
-			bad("events[%d]: %q is listed twice", i, e)
-		}
-		seen[e] = true
-	}
-}
-
-// ownedByPerson reports whether any of the table's modes ties a record to the
-// person who added it: private, managed:<role> or on_behalf:<role>.
-func ownedByPerson(r Record) bool {
-	for _, mode := range []string{r.Read, r.Change, r.CreateMode()} {
-		switch kind, _, _ := ParseMode(mode); kind {
-		case ModePrivate, ModeManaged, ModeOnBehalf:
-			return true
-		}
-	}
-	return false
 }

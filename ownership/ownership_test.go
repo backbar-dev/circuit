@@ -118,7 +118,7 @@ var (
 )
 
 func as(id gateway.Identity) context.Context {
-	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Card, id.Roles)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id)), id.Email, id.Card, id.Roles)
 }
 
 // Record 1 is the owner's, record 2 the peer's, and record 99 does not exist.
@@ -467,5 +467,21 @@ func TestTheCardIsTheVerifiedOne(t *testing.T) {
 	}
 	if _, err := p.Check(as(wardCard), "wardlist", 1, Read); err != nil {
 		t.Errorf("the ward card through the usual context: %v", err)
+	}
+}
+
+// The person is verified too: an identity built by app code, or swapped in
+// after the router verified another, names an address and roles that nothing
+// checked, so it cannot act as another person.
+func TestPersonIsTakenFromTheVerifiedValue(t *testing.T) {
+	boss := gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}}
+	ctx := verified.MarkPerson(verified.Mark(context.Background()), "ann@example.org", "", []string{"user"})
+	got := identity(gateway.WithIdentity(ctx, boss))
+	if got.Email != "ann@example.org" || strings.Join(got.Roles, ",") != "user" {
+		t.Fatalf("a swapped identity acted as %q with %v", got.Email, got.Roles)
+	}
+	got = identity(gateway.WithIdentity(verified.Mark(context.Background()), boss))
+	if got.Email != "" || len(got.Roles) != 0 {
+		t.Fatalf("an identity nobody verified acted as %q with %v", got.Email, got.Roles)
 	}
 }

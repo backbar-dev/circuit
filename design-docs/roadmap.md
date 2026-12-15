@@ -13,4 +13,3 @@ build it.
 |---|---|---|
 | File uploads, such as a photo attached to a record | Designed, not built. Building it is a separate decision. | [File uploads](file-uploads.md) |
 | Signed identity, in which an app verifies the gateway's signed assertion | In review | Pull request 56 |
-| Teams, which keeps each team's records apart beside ownership | A draft | Pull request 48 |

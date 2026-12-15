@@ -45,9 +45,7 @@ func columnName(key string) string {
 // when it refuses an identity that the matrix allows on any of those rows.
 // It is too open when it admits an identity that the matrix refuses on
 // every one of them, and another level would admit everyone the matrix
-// allows while admitting fewer people. The Another team column, which an
-// app with teams carries, is left out: it says nothing about a route's
-// level.
+// allows while admitting fewer people.
 func CheckRoutes(m *Matrix, man *manifest.Manifest, routes string, o RouteOptions) []string {
 	var problems []string
 	declared, err := parseRouteTable(routes)
@@ -78,14 +76,6 @@ func CheckRoutes(m *Matrix, man *manifest.Manifest, routes string, o RouteOption
 		}
 		g.rows = append(g.rows, row)
 		for _, key := range row.Columns {
-			// The Another team column says nothing about a route's
-			// level: its administrator passes every guard the
-			// administrator does, and is kept out by the team condition
-			// in package ownership, which Run checks. ParseMatrix has
-			// already refused any cell in it other than no.
-			if key == Outsider {
-				continue
-			}
 			if _, ok := ids[key]; !ok {
 				id, err := roleIdentity(ro, key)
 				if err != nil {

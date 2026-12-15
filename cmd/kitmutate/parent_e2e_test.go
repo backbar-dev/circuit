@@ -9,7 +9,10 @@ import (
 // A child list read through ownership.VisibleUnder, under the request its
 // grant names, is guarded by the request's own check, which the matrix
 // catches; the same list built from Visible with the app's own
-// "AND request_id = ?" cannot be proved confined, and stays MISSED.
+// "AND request_id = ?" cannot be proved confined, and stays MISSED. The
+// updates are such a list, with no page that adds one, so nothing else
+// reaches their link to the request. The comments' link is also reached
+// by adding a comment, which the matrix catches.
 func TestMutationGuardedByParent(t *testing.T) {
 	if os.Getenv("KIT_MUTATION_E2E") != "1" {
 		t.Skip("set KIT_MUTATION_E2E=1 to run the mutation end to end")
@@ -28,12 +31,12 @@ func TestMutationGuardedByParent(t *testing.T) {
 		got := run(t)
 		// The notes' own role is narrower than the request's, so switching
 		// it off shows the owner the notes on their own request.
-		for _, name := range []string{"requests", "requests read", "requests team", "notes list", "notes role"} {
+		for _, name := range []string{"requests", "requests read", "comments parent", "notes list", "notes role"} {
 			if got[name] != caught {
 				t.Errorf("%s was %s, want caught", name, got[name])
 			}
 		}
-		for _, name := range []string{"comments team", "notes team"} {
+		for _, name := range []string{"updates", "updates parent"} {
 			if got[name] != guardedByParent {
 				t.Errorf("%s was %s, want guarded by parent", name, got[name])
 			}
@@ -47,7 +50,7 @@ func TestMutationGuardedByParent(t *testing.T) {
 	t.Run("plain Visible", func(t *testing.T) {
 		t.Setenv("TESTKIT_BUG", "plain-visible")
 		got := run(t)
-		for _, name := range []string{"comments team", "notes team"} {
+		for _, name := range []string{"updates", "updates parent"} {
 			if got[name] != missed {
 				t.Errorf("%s was %s, want MISSED", name, got[name])
 			}

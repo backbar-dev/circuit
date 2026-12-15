@@ -4,6 +4,7 @@ package assignedexample_test
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/backbar-dev/circuit/access"
 	"github.com/backbar-dev/circuit/gateway"
@@ -23,7 +23,6 @@ import (
 	"github.com/backbar-dev/circuit/ownership"
 	"github.com/backbar-dev/circuit/router"
 	"github.com/backbar-dev/circuit/sqlitex"
-	"github.com/backbar-dev/circuit/teamstore"
 	"github.com/backbar-dev/circuit/testkit"
 )
 
@@ -33,6 +32,8 @@ const schema = `CREATE TABLE requests (
 );
 CREATE INDEX assigned_requests ON requests(assignee_email);
 CREATE TABLE comments (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id), body TEXT NOT NULL);`
+
+func newID() string { return rand.Text() }
 
 func check(t *testing.T, err error) {
 	t.Helper()
@@ -47,12 +48,11 @@ func TestAssignedMatrix(t *testing.T) {
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "app.db"))
 	check(t, err)
 	t.Cleanup(func() { db.Close() })
-	st, err := teamstore.New(teamstore.Options{DataDir: t.TempDir(), Migrations: fstest.MapFS{"0001_requests.sql": {Data: []byte(schema)}}})
+	_, err = db.Exec(schema)
 	check(t, err)
-	t.Cleanup(func() { st.Close() })
 	m, err := manifest.Load("app.yaml")
 	check(t, err)
-	p, err := ownership.NewWithStore(t.Context(), db, st, m)
+	p, err := ownership.New(t.Context(), db, m)
 	check(t, err)
 	verifier, err := gateway.VerifierFromEnv("example", nil)
 	check(t, err)
@@ -77,21 +77,19 @@ func TestAssignedMatrix(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return st.Read(ctx, func(rd teamstore.Reader) error {
-			rows, err := rd.QueryContext(ctx, `SELECT body FROM requests WHERE `+where, args...)
-			if err != nil {
+		rows, err := db.QueryContext(ctx, `SELECT body FROM requests WHERE `+where, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var body string
+			if err := rows.Scan(&body); err != nil {
 				return err
 			}
-			defer rows.Close()
-			for rows.Next() {
-				var body string
-				if err := rows.Scan(&body); err != nil {
-					return err
-				}
-				fmt.Fprintln(w, body)
-			}
-			return rows.Err()
-		})
+			fmt.Fprintln(w, body)
+		}
+		return rows.Err()
 	})
 	for _, table := range []string{"requests", "comments"} {
 		handle("GET /"+table+"/{id}", func(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
@@ -104,9 +102,7 @@ func TestAssignedMatrix(t *testing.T) {
 				return err
 			}
 			var body string
-			err = st.Read(ctx, func(rd teamstore.Reader) error {
-				return rd.QueryRowContext(ctx, `SELECT body FROM "`+table+`" WHERE `+where, args...).Scan(&body)
-			})
+			err = db.QueryRowContext(ctx, `SELECT body FROM "`+table+`" WHERE `+where, args...).Scan(&body)
 			if err == nil {
 				fmt.Fprintln(w, body)
 			}
@@ -122,10 +118,8 @@ func TestAssignedMatrix(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return st.Tx(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, "INSERT INTO requests(id,author_email,body) VALUES (?,?,?)", teamstore.NewID(), owner, r.PostFormValue("body"))
-			return err
-		})
+		_, err = db.ExecContext(ctx, "INSERT INTO requests(id,author_email,body) VALUES (?,?,?)", newID(), owner, r.PostFormValue("body"))
+		return err
 	})
 	for _, step := range []struct {
 		route, from, to string
@@ -147,12 +141,10 @@ func TestAssignedMatrix(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return st.Tx(ctx, func(tx *sql.Tx) error {
-				if os.Getenv("ASSIGNED_EXAMPLE_FAULT") == "assignment-input" && step.action == ownership.Edit {
-					return ownership.Changed(tx.ExecContext(ctx, "UPDATE requests SET assignee_email=?,state=? WHERE state=? AND "+where, append([]any{r.PostFormValue("assignee_email"), step.to, step.from}, args...)...))
-				}
-				return ownership.Changed(tx.ExecContext(ctx, "UPDATE requests SET state=? WHERE state=? AND "+where, append([]any{step.to, step.from}, args...)...))
-			})
+			if os.Getenv("ASSIGNED_EXAMPLE_FAULT") == "assignment-input" && step.action == ownership.Edit {
+				return ownership.Changed(db.ExecContext(ctx, "UPDATE requests SET assignee_email=?,state=? WHERE state=? AND "+where, append([]any{r.PostFormValue("assignee_email"), step.to, step.from}, args...)...))
+			}
+			return ownership.Changed(db.ExecContext(ctx, "UPDATE requests SET state=? WHERE state=? AND "+where, append([]any{step.to, step.from}, args...)...))
 		})
 	}
 	handle("POST /requests/{id}/comments", func(ctx context.Context, _ http.ResponseWriter, r *http.Request) error {
@@ -164,31 +156,23 @@ func TestAssignedMatrix(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return st.Tx(ctx, func(tx *sql.Tx) error {
-			return ownership.Changed(tx.ExecContext(ctx, "INSERT INTO comments(id,body,request_id) SELECT ?,?,requests.id FROM requests WHERE "+where, append([]any{teamstore.NewID(), r.PostFormValue("body")}, args...)...))
-		})
+		return ownership.Changed(db.ExecContext(ctx, "INSERT INTO comments(id,body,request_id) SELECT ?,?,requests.id FROM requests WHERE "+where, append([]any{newID(), r.PostFormValue("body")}, args...)...))
 	})
-	o := testkit.Options{Manifest: m, Handler: rt, DB: db, TeamStore: st, Origin: origin, Signer: signer}
+	o := testkit.Options{Manifest: m, Handler: rt, DB: db, Origin: origin, Signer: signer}
 	o.Seed = func(t *testing.T, table string, who testkit.Identity, marker string) string {
-		key := teamstore.NewID()
-		check(t, st.Tx(who.Context(t.Context()), func(tx *sql.Tx) error {
-			_, err := tx.Exec("INSERT INTO requests(id,author_email,body) VALUES (?,?,?)", key, who.Email, marker)
-			return err
-		}))
+		key := newID()
+		_, err := db.Exec("INSERT INTO requests(id,author_email,body) VALUES (?,?,?)", key, who.Email, marker)
+		check(t, err)
 		return key
 	}
 	o.SeedUnder = func(t *testing.T, table, parent string, who testkit.Identity, marker string) string {
-		key := teamstore.NewID()
-		check(t, st.Tx(who.Context(t.Context()), func(tx *sql.Tx) error {
-			_, err := tx.Exec("INSERT INTO comments VALUES (?,?,?)", key, parent, marker)
-			return err
-		}))
+		key := newID()
+		_, err := db.Exec("INSERT INTO comments VALUES (?,?,?)", key, parent, marker)
+		check(t, err)
 		return key
 	}
 	o.State = func(t *testing.T, table, key string, who testkit.Identity, state string) {
-		check(t, st.Tx(who.Context(t.Context()), func(tx *sql.Tx) error {
-			return ownership.Changed(tx.Exec("UPDATE requests SET state=? WHERE id=?", state, key))
-		}))
+		check(t, ownership.Changed(db.Exec("UPDATE requests SET state=? WHERE id=?", state, key)))
 	}
 	get := func(path string) *http.Request { return httptest.NewRequest("GET", path, nil) }
 	post := func(path, marker string) *http.Request {

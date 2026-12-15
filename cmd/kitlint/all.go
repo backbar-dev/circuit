@@ -58,16 +58,6 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	findings = append(findings, checkGoMod(root, m, opt.minKit)...)
 	mf, mw := checkMachine(root, opt.machine)
 	findings, warnings = append(findings, mf...), append(warnings, mw...)
-	tm, err := checkTeam(root, m)
-	if err != nil {
-		return nil, nil, err
-	}
-	findings = append(findings, tm...)
-	tf, err := checkTeamFiles(root, m)
-	if err != nil {
-		return nil, nil, err
-	}
-	findings = append(findings, tf...)
 	own, err := checkOwnership(root, m)
 	if err != nil {
 		return nil, nil, err
@@ -78,11 +68,6 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 		return nil, nil, err
 	}
 	warnings = append(warnings, onBehalf...)
-	retired, err := checkDeprecated(root, m)
-	if err != nil {
-		return nil, nil, err
-	}
-	warnings = append(warnings, retired...)
 	warnings = append(warnings, checkDeclarationPresent(root)...)
 	warnings = append(warnings, checkOwnKeyMount(root, m)...)
 	warnings = append(warnings, checkProvisional(root, m)...)
@@ -589,7 +574,7 @@ func joinContinuations(s string) string {
 	return strings.Join(out, "\n")
 }
 
-const kittestMsg = "the word kittest belongs only on a go test command, which is how an app's tests run: it lets testkit attach a verified team, so it must never reach a build, an image or a GOFLAGS setting"
+const kittestMsg = "the word kittest belongs only on a go test command, which is how an app's tests run: it lets testkit attach a verified person, so it must never reach a build, an image or a GOFLAGS setting"
 
 // kittestFindings refuses the kittest build tag anywhere a program that ships
 // could be built with it. In a strict file (the Dockerfile, .goreleaser
@@ -622,7 +607,7 @@ func kittestFindings(file, rule, text string, strict bool) []finding {
 	return nil
 }
 
-const kitseedMsg = "the word kitseed belongs only on a go run or go test command that seeds or tests: it lets seed.As attach a verified team, so it must never reach a build, an image or a GOFLAGS setting"
+const kitseedMsg = "the word kitseed belongs only on a go run or go test command that seeds or tests: it lets seed.As attach a verified person, so it must never reach a build, an image or a GOFLAGS setting"
 
 // kitseedFindings refuses the kitseed build tag anywhere a program that ships
 // could be built with it, as kittestFindings does for kittest, except that a
@@ -710,7 +695,7 @@ func keepsTestBinary(cmd string) bool {
 }
 
 // checkGoVendor refuses a vendor directory at the module root. The lint walk
-// skips vendor, so an edited copy of the kit there could mark a team or lift
+// skips vendor, so an edited copy of the kit there could mark a person or lift
 // any other check, and go mod verify cannot see it. The module cache, which
 // go mod verify does check, is what an app builds from.
 func checkGoVendor(root string, _ *manifest.Manifest) []finding {
@@ -741,7 +726,7 @@ func checkBuildInputs(root string, _ *manifest.Manifest) []finding {
 }
 
 // testBuildFindings refuses what would let a program that ships make the
-// verified-team marker for tests work: a linker flag naming package testing,
+// verified-person marker for tests work: a linker flag naming package testing,
 // and a compiled test binary.
 func testBuildFindings(file, rule, text string) []finding {
 	text = joinContinuations(text)

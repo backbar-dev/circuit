@@ -62,7 +62,7 @@ func (r *runner) checkAssignedCells(t *testing.T, matrix *Matrix, actions map[st
 				continue
 			}
 			if !isWorker || a.kind == onCreate || a.kind == onCreateOnBehalf || !r.ids[key].Named() || r.isManager(r.ids[key], root) {
-				t.Fatalf("matrix fixture: assigned on %s in %s needs the assignee role on a team record, list or child creation", key, row.ID)
+				t.Fatalf("matrix fixture: assigned on %s in %s needs the assignee role on a record, list or child creation", key, row.ID)
 			}
 		}
 		if hasAssignment && !hasWorker {
@@ -99,23 +99,19 @@ func (r *runner) assign(t *testing.T, table, key, email string) {
 		return
 	}
 	rec, _ := r.o.Manifest.RecordFor(root.table)
-	ctx := r.ids[root.owner].Context(t.Context())
 	var value any
 	if email != "" {
 		value = email
 	}
 	q := `UPDATE "` + rec.Table + `" SET "` + rec.Assignee.Column + `" = ? WHERE "` + rec.IDColumn() + `" = ?`
-	if err := r.o.TeamStore.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, q, value, root.assignment.key)
-		if err != nil {
-			return err
+	res, err := r.o.DB.ExecContext(t.Context(), q, value, root.assignment.key)
+	if err == nil {
+		var n int64
+		if n, err = res.RowsAffected(); err == nil && n != 1 {
+			err = fmt.Errorf("expected one row, updated %d", n)
 		}
-		n, err := res.RowsAffected()
-		if err == nil && n != 1 {
-			return fmt.Errorf("expected one row, updated %d", n)
-		}
-		return err
-	}); err != nil {
+	}
+	if err != nil {
 		t.Fatalf("matrix fixture: assigning %s: %v", root.table, err)
 	}
 	root.assignment.email = email
@@ -131,7 +127,7 @@ func (r *runner) checkAssignment(t *testing.T, what string, who Identity, m mark
 	rec, _ := r.o.Manifest.RecordFor(root.table)
 	var got sql.NullString
 	q := `SELECT "` + rec.Assignee.Column + `" FROM "` + rec.Table + `" WHERE "` + rec.IDColumn() + `" = ?`
-	err := r.scan(t, root.table, a.key, q, []any{a.key}, []any{&got})
+	err := r.scan(t, q, []any{a.key}, []any{&got})
 	if err == sql.ErrNoRows {
 		return
 	}
@@ -148,17 +144,4 @@ func (r *runner) checkAssignment(t *testing.T, what string, who Identity, m mark
 	if got.String != a.email || got.Valid != (a.email != "") {
 		fail(t, "%s changed the assignment on %s", what, root.table)
 	}
-}
-
-// The same named person can hold the role in both teams. A record in
-// their second team must remain available even if the first file is open.
-func (r *runner) checkOwnFile(t *testing.T, id string, a Action, who Identity, cell Cell) {
-	if _, ok := r.o.Manifest.AssignmentRoot(a.table); !ok || !who.Named() || cell == No || who.Key == Outsider {
-		return
-	}
-	other := who
-	other.Team = TeamB
-	other.Key = TeamB + "/" + who.Key
-	r.ids[other.Key] = other
-	r.onOne(t, id, a, other, cell, other.Key, false, other.Email)
 }

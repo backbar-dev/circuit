@@ -131,10 +131,10 @@ func TestOrdinaryJobsKeepPayloadAndError(t *testing.T) {
 	q, _ := fixture.NewQueue(t, db, 2)
 	q.Handle("ok", func(context.Context, jobs.Job) error { return nil })
 	q.Handle("bad", func(context.Context, jobs.Job) error { return errors.New("record 42 is missing") })
-	if _, _, err := q.Enqueue(fixture.InTeam("ws-a"), "ok", []byte(`{"id":7}`)); err != nil {
+	if _, _, err := q.Enqueue(fixture.InRequest(), "ok", []byte(`{"id":7}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.Enqueue(fixture.InTeam("ws-a"), "bad", []byte(`{"id":8}`)); err != nil {
+	if _, _, err := q.Enqueue(fixture.InRequest(), "bad", []byte(`{"id":8}`)); err != nil {
 		t.Fatal(err)
 	}
 	fixture.Start(t, q)

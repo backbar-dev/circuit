@@ -2,11 +2,7 @@
 
 package ownership
 
-import (
-	"context"
-
-	"github.com/backbar-dev/circuit/gateway"
-)
+import "github.com/backbar-dev/circuit/gateway"
 
 // mutationBuild is true only in the mutation build.
 const mutationBuild = false
@@ -23,6 +19,3 @@ func noteMutation(string, string, gateway.Identity, bool) {}
 func noteMutationUnder(string, string, gateway.Identity, bool, string) {}
 
 func guardMutation() {}
-
-// mutateFile returns ctx unchanged outside the mutation build.
-func (p *Policy) mutateFile(ctx context.Context, _ table) context.Context { return ctx }

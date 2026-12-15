@@ -30,31 +30,25 @@ data_class: personal
 roles:
   - name: admin
     label: Administrator
-teams:
-  label: Team
 records:
   - table: replies
     label: Replies
     child_of: comments
     parent: comment_id
-    team: team
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    team: team
     read: role:admin
     change: role:admin
   - table: requests
     label: Requests
     owner: author_email
-    team: team
     read: managed:admin
     change: managed:admin
   - table: resources
     label: Resources
     owner: author_email
-    team: team
     read: private
     change: private
 `
@@ -229,7 +223,6 @@ func TestParentGuardParentOpUnused(t *testing.T) {
 		"requests:list": {fails: true},
 		"requests:edit": {fails: true},
 		"requests:role": {fails: true},
-		"requests:team": {fails: true},
 	})
 	wantVerdict(t, got, out, "requests read", "unused")
 	wantMissedNaming(t, got, out, "comments list", "requests read")
@@ -248,36 +241,21 @@ func TestParentGuardWrongParentOperation(t *testing.T) {
 	wantMissedNaming(t, got, out, "comments list", "requests edit")
 }
 
-// A child's team run rests on the parent's team run as well. Here the
-// parent's read and whole-table runs are caught, but its team run is
-// MISSED, so the child's team run is MISSED.
-func TestParentGuardTeamNeedsParentTeamRun(t *testing.T) {
-	got, out := scripted(t, true, map[string]run{
-		"requests:team": {lines: []string{line("requests", "team", "admin-b@example.org", true, "")}},
-		"comments:team": guardedRun("comments", "team", "requests:read"),
-		"comments:list": guardedRun("comments", "list", "requests:read"),
-	})
-	wantVerdict(t, got, out, "requests team", "MISSED")
-	wantMissedNaming(t, got, out, "comments team", "requests team")
-	// The list run rests on requests and requests read, both caught.
-	wantVerdict(t, got, out, "comments list", parentVerdict)
-}
-
 // (c) A widened line is never excused, with or without the parent field,
 // and lines with no parent field keep the old verdicts.
 func TestParentGuardWidenedOrUnmarked(t *testing.T) {
 	got, out := scripted(t, true, map[string]run{
-		// Widened under the parent: another team's rows (design (e)).
-		"comments:team": {lines: []string{
-			line("comments", "team", "admin@example.org", false, "parent:requests:read"),
-			line("comments", "team", "admin-b@example.org", true, "parent:requests:read"),
+		// Widened under the parent: another person's rows (design (e)).
+		"comments:read": {lines: []string{
+			line("comments", "read", "admin@example.org", false, "parent:requests:read"),
+			line("comments", "read", "peer@example.org", true, "parent:requests:read"),
 		}},
 		// Plain Visible plus AND request_id = ?: widened, no field (design (a)).
 		"comments:list": {lines: []string{line("comments", "list", "owner@example.org", true, "")}},
 		// Old four-field lines that widen nobody stay guarded by the route.
 		"comments:parent": {lines: []string{line("comments", "parent", "owner@example.org", false, "")}},
 	})
-	wantVerdict(t, got, out, "comments team", "MISSED")
+	wantVerdict(t, got, out, "comments read", "MISSED")
 	wantVerdict(t, got, out, "comments list", "MISSED")
 	wantVerdict(t, got, out, "comments parent", "guarded")
 }

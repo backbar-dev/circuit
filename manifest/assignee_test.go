@@ -9,9 +9,6 @@ const assignedManifest = `name: demo
 title: Demo
 subdomain: demo
 data_class: personal
-teams:
-  label: Team
-  storage: files
 roles:
   - name: admin
     label: Administrator
@@ -45,7 +42,6 @@ func TestAssigneeDeclaration(t *testing.T) {
 		{"assignee_email", "author_email"}, {"assignee_email", "id"}, {"assignee_email", "bad-name"},
 		{"role: volunteer}", "role: admin}"}, {"role: volunteer}", "role: missing}"}, {"role: volunteer}", "role: user}"},
 		{"change: managed:admin", "change: private"}, {"read: managed:admin", "read: public"},
-		{"storage: files", "storage: rows"}, {"    owner: author_email", "    owner: author_email\n    scope: app"},
 		{"    parent: request_id", "    parent: request_id\n    assignee: {column: assigned, role: volunteer}"},
 		{"    label: Volunteer", "    label: Volunteer\n    card: true"},
 		{"    label: Administrator", "    label: Administrator\n    card: true"},

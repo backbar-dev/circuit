@@ -1,13 +1,12 @@
 // target: internal/c5reviewer/queue (package queue_test)
 //
 // Sending through the job queue (design section 3): validation in the
-// request, the team beside the job, expiry, retry classes, and nothing of
+// request, retry classes, and nothing of
 // the message left in kit_jobs, its log or its file once the job finishes.
 package queue_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/mail"
 	"os"
@@ -84,7 +83,7 @@ func TestMailerRefusesInTheRequestAndEnqueuesNothing(t *testing.T) {
 			srv, _, mailer, _, rows := setup(t, 3)
 			m := msg()
 			mut(&m)
-			if err := mailer.Send(fixture.InTeam("ws-a"), m); err == nil {
+			if err := mailer.Send(fixture.InRequest(), m); err == nil {
 				t.Errorf("Mailer.Send accepted it")
 			}
 			if r := rows(); len(r) != 0 {
@@ -99,25 +98,18 @@ func TestMailerRefusesInTheRequestAndEnqueuesNothing(t *testing.T) {
 }
 
 // Mailer.Send never sends inline: with no worker running, the listener
-// sees nothing, and exactly one kit.mail job waits with the request's
-// team in its own column.
-func TestMailerEnqueuesWithTheRequestsTeam(t *testing.T) {
+// sees nothing, and exactly one kit.mail job waits.
+func TestMailerEnqueues(t *testing.T) {
 	srv, _, mailer, _, rows := setup(t, 3)
-	if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+	if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 		t.Fatal(err)
 	}
 	r := rows()
 	if len(r) != 1 {
 		t.Fatalf("%d jobs", len(r))
 	}
-	if !r[0].Team.Valid || r[0].Team.String != "ws-a" {
-		t.Errorf("team %+v, want ws-a", r[0].Team)
-	}
 	if r[0].State != "queued" {
 		t.Errorf("state %q", r[0].State)
-	}
-	if bytes.Contains(r[0].Payload, []byte("ws-a")) {
-		t.Errorf("the payload names the team; the queue keeps it in its own column only")
 	}
 	srv.Close()
 	if len(srv.Conns()) != 0 {
@@ -125,63 +117,11 @@ func TestMailerEnqueuesWithTheRequestsTeam(t *testing.T) {
 	}
 }
 
-// Expiring a team deletes its unsent mail and keeps everyone else's.
-func TestExpiryDeletesTheTeamsUnsentMail(t *testing.T) {
-	srv := fixture.NewServer(t)
-	db := fixture.OpenDB(t)
-	q, _ := fixture.NewQueue(t, db, 3)
-	s, _ := fixture.NewCapture(srv.Addr(), D)
-	mailer := fixture.NewMailer(q, s)
-	for _, ten := range []string{"ws-a", "ws-a", "ws-b"} {
-		if err := mailer.Send(fixture.InTeam(ten), msg()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := mailer.Send(context.Background(), msg()); err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.ExpireTeam(context.Background(), q, db, "ws-a"); err != nil {
-		t.Fatal(err)
-	}
-	var teams []string
-	for _, r := range fixture.Rows(t, db, fixture.MailKind) {
-		teams = append(teams, r.Team.String)
-	}
-	if strings.Join(teams, ",") != "ws-b," {
-		t.Errorf("after expiring ws-a the queue holds teams %q, want ws-b and the teamless job", teams)
-	}
-	fixture.Start(t, q)
-	fixture.Eventually(t, "the remaining jobs", func() bool { return len(srv.Txns()) == 2 })
-	time.Sleep(100 * time.Millisecond)
-	if n := len(srv.Txns()); n != 2 {
-		t.Errorf("%d messages sent after expiry, want 2", n)
-	}
-}
-
-// The job runs in its team: the transport sees the job's team on ctx,
-// so the team header (finding F1) comes from the queue's column.
-func TestTheJobSendsAsItsTeam(t *testing.T) {
-	srv, q, mailer, _, rows := setup(t, 3)
-	if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
-		t.Fatal(err)
-	}
-	fixture.Start(t, q)
-	fixture.Eventually(t, "done", func() bool { r := rows(); return len(r) == 1 && r[0].State == "done" })
-	srv.Close()
-	tx := srv.Txns()
-	if len(tx) != 1 {
-		t.Fatalf("%d transactions", len(tx))
-	}
-	if !bytes.Contains(tx[0].Data, []byte(fixture.TeamHeader+": ws-a\r\n")) {
-		t.Errorf("the message does not state its team ws-a")
-	}
-}
-
 // After success the payload is empty and nothing of the message is left
 // in kit_jobs or the queue's log.
 func TestDoneJobKeepsNothingOfTheMessage(t *testing.T) {
 	srv, q, mailer, lb, rows := setup(t, 3)
-	if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+	if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 		t.Fatal(err)
 	}
 	fixture.Start(t, q)
@@ -209,7 +149,7 @@ func TestPermanentFailureIsNotRetriedAndKeepsNothing(t *testing.T) {
 				}
 				return ""
 			})
-			if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+			if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 				t.Fatal(err)
 			}
 			fixture.Start(t, q)
@@ -247,7 +187,7 @@ func TestTemporaryFailureIsRetriedAndLeaksNothingMeanwhile(t *testing.T) {
 				}
 				return ""
 			})
-			if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+			if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 				t.Fatal(err)
 			}
 			fixture.Start(t, q)
@@ -276,7 +216,7 @@ func TestTemporaryFailureIsRetriedAndLeaksNothingMeanwhile(t *testing.T) {
 func TestNoListenerIsTemporary(t *testing.T) {
 	srv, q, mailer, lb, rows := setup(t, 3)
 	srv.Close() // connection refused from now on
-	if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+	if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 		t.Fatal(err)
 	}
 	fixture.Start(t, q)
@@ -298,7 +238,7 @@ func TestLostQuitAfterAcceptedDataIsNotRetried(t *testing.T) {
 		}
 		return ""
 	})
-	if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+	if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 		t.Fatal(err)
 	}
 	fixture.Start(t, q)
@@ -328,7 +268,7 @@ func TestQueueAcceptsWhatTheTransportAccepts(t *testing.T) {
 		t.Fatalf("the transport refused it: %v", err)
 	}
 	_, _, mailer, _, _ := setup(t, 3)
-	if err := mailer.Send(fixture.InTeam("ws-a"), m); err != nil {
+	if err := mailer.Send(fixture.InRequest(), m); err != nil {
 		t.Errorf("the queue refused a message the transport accepts (payload limit: %v): %v", errors.Is(err, jobs.ErrInvalid), err)
 	}
 }
@@ -341,7 +281,7 @@ func TestReclaimedFinalAttemptAlsoWipes(t *testing.T) {
 	q, _ := fixture.NewQueue(t, db, 1)
 	s, _ := fixture.NewCapture(srv.Addr(), D)
 	mailer := fixture.NewMailer(q, s)
-	if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+	if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE kit_jobs SET state = 'running', attempts = 1, locked_by = 'dead', locked_until = 0`); err != nil {
@@ -368,7 +308,7 @@ func TestNoResidueInTheDatabaseFiles(t *testing.T) {
 	q, _ := fixture.NewQueue(t, db, 3)
 	s, _ := fixture.NewCapture(srv.Addr(), D)
 	mailer := fixture.NewMailer(q, s)
-	if err := mailer.Send(fixture.InTeam("ws-a"), msg()); err != nil {
+	if err := mailer.Send(fixture.InRequest(), msg()); err != nil {
 		t.Fatal(err)
 	}
 	fixture.Start(t, q)

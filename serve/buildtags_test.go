@@ -64,21 +64,20 @@ func TestRefuseBuild(t *testing.T) {
 }
 
 // Build real executables so the checks read the tags and test status of the
-// program that actually serves. Both listeners are exercised through RunWith.
+// program that actually serves. The listener is exercised through RunWith.
 func TestServerBinaryBuildTags(t *testing.T) {
 	const loop = "127.0.0.1:0"
 	const wild = "0.0.0.0:0"
 	binDir := t.TempDir()
 	bins := map[string]string{}
 	for _, tc := range []struct {
-		name, tags, public, internal, refusal string
+		name, tags, public, refusal string
 	}{
-		{"ordinary", "", loop, "", ""},
-		{"seed", "kitseed", loop, "", "will not serve"},
-		{"test", "kittest", loop, "", "will not serve"},
-		{"dev loopback", "dev", loop, loop, ""},
-		{"dev public wildcard", "dev", wild, "", "loopback"},
-		{"dev internal wildcard", "dev", loop, wild, "loopback"},
+		{"ordinary", "", loop, ""},
+		{"seed", "kitseed", loop, "will not serve"},
+		{"test", "kittest", loop, "will not serve"},
+		{"dev loopback", "dev", loop, ""},
+		{"dev public wildcard", "dev", wild, "loopback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := bins[tc.tags]
@@ -94,7 +93,7 @@ func TestServerBinaryBuildTags(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			out, err := exec.CommandContext(ctx, bin, tc.public, tc.internal).CombinedOutput()
+			out, err := exec.CommandContext(ctx, bin, tc.public).CombinedOutput()
 			output := string(out)
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(output, tc.refusal) || strings.Contains(output, "HTTP 204") {
@@ -102,8 +101,7 @@ func TestServerBinaryBuildTags(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !strings.Contains(output, "public HTTP 204") ||
-				(tc.internal != "" && !strings.Contains(output, "internal HTTP 204")) {
+			if err != nil || !strings.Contains(output, "public HTTP 204") {
 				t.Fatalf("wanted HTTP responses, got %v\n%s", err, out)
 			}
 		})

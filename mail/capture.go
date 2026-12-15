@@ -14,19 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/backbar-dev/circuit/gateway"
-	"github.com/backbar-dev/circuit/internal/verified"
 	"github.com/backbar-dev/circuit/jobs"
 )
-
-// HeaderTeam carries the sending team to the capture listener, which
-// refuses a message whose recipient is not in that team (its own registry
-// decides the recipient's team; the header is a cross-check). The
-// transport writes it exactly once, from the identity in the context (in a
-// job, the queue's team), and omits it when there is no team. The name
-// and format are agreed with the gateway's capture transport, which still
-// calls the team a workspace in the header's name.
-const HeaderTeam = "X-Backbar-Workspace"
 
 // PersonaRe is the shape of a demonstration persona's address, agreed with
 // the gateway: first.last.suffix at the demonstration domain. The capture
@@ -57,8 +46,7 @@ const (
 //     plus, underscore and hyphen; a display name holding "@", "<" or ">";
 //     more than one recipient (the listener takes exactly one); at the
 //     demonstration domain, a recipient that is not a persona's address
-//     (PersonaRe); a message over 64 KiB;
-//   - in an app that declares teams, a message sent with no team.
+//     (PersonaRe); a message over 64 KiB.
 //
 // One bad address refuses the whole message; nothing is dropped silently.
 type Capture struct {
@@ -149,39 +137,10 @@ func checkDomain(d string) error {
 	return nil
 }
 
-// CheckContext is Check with the sending team's rule, which needs the
-// context: in an app that declares teams, a message with no team is
-// refused. Mailer.Send calls it in the request.
-func (c Capture) CheckContext(ctx context.Context, m Message) error {
-	if err := c.Check(m); err != nil {
-		return err
-	}
-	_, err := sendingTeam(ctx)
-	return err
-}
-
-// sendingTeam is the team to write in HeaderTeam, or a refusal. It is
-// the team the kit verified (package verified), never the Team field of an
-// identity a caller built with gateway.WithIdentity. An identity that names a
-// team the context has not verified names no team.
-func sendingTeam(ctx context.Context) (string, error) {
-	return sendingTeamIn(ctx, gateway.TeamsRequired())
-}
-
-// sendingTeamIn is sendingTeam for an app that does or does not declare
-// teams.
-func sendingTeamIn(ctx context.Context, teams bool) (string, error) {
-	team, _ := verified.Team(ctx)
-	if id, ok := gateway.From(ctx); ok && id.Team != "" && id.Team != team {
-		team = ""
-	}
-	if team != "" && !gateway.ValidTeam(team) {
-		return "", refuse("the team is not a team identifier")
-	}
-	if team == "" && teams {
-		return "", refuse("the app declares teams, and the message is sent with no verified team")
-	}
-	return team, nil
+// CheckContext is Check. It satisfies ContextChecker, which Mailer.Send
+// prefers, and the context adds no rule.
+func (c Capture) CheckContext(_ context.Context, m Message) error {
+	return c.Check(m)
 }
 
 // Check applies the capture transport's rules to a message without sending
@@ -243,13 +202,9 @@ func (c Capture) checkAddress(a mail.Address) error {
 	return nil
 }
 
-// Send renders the message, adds the team header and sends it.
+// Send renders the message and sends it.
 func (c Capture) Send(ctx context.Context, m Message) error {
 	if err := c.Check(m); err != nil {
-		return err
-	}
-	team, err := sendingTeam(ctx)
-	if err != nil {
 		return err
 	}
 	// A persona's address goes on the wire in lower case, as the listener
@@ -264,9 +219,6 @@ func (c Capture) Send(ctx context.Context, m Message) error {
 	body, err := m.Bytes(time.Now())
 	if err != nil {
 		return err
-	}
-	if team != "" {
-		body = append([]byte(HeaderTeam+": "+team+"\r\n"), body...)
 	}
 	dial := c.Dial
 	if dial == nil {

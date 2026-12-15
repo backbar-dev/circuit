@@ -7,8 +7,10 @@ import (
 	"sort"
 )
 
-// skipField carries the team's identifier (router.BindField), not text a
-// person typed.
+// skipField is the form field that carried a team's identifier before teams
+// were removed from Backbar. It is still skipped, so that the filter refuses
+// exactly what it refused before, and a page from an older release posted
+// during a deploy is judged as it was then.
 const skipField = "kit_team"
 
 // Refusal is what a refused form is answered with. Field is the name of the

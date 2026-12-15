@@ -7,135 +7,46 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/backbar-dev/circuit/internal/teamfiles"
 	"github.com/backbar-dev/circuit/manifest"
-	"github.com/backbar-dev/circuit/teamstore"
 )
 
-// prepareFiles checks that requests, seeds and inspections use the same store.
-// The router uses the store registered by ownership.NewWithStore.
-func (r *runner) prepareFiles(t *testing.T) {
+func (r *runner) scan(t *testing.T, query string, args, dest []any) error {
 	t.Helper()
-	if r.o.TeamStore == nil || r.o.TeamStore != teamfiles.Store() {
-		t.Fatal("matrix fixture: pass the team store given to ownership.NewWithStore as Options.TeamStore")
-	}
-	if r.o.Queries != nil {
-		t.Fatal("matrix fixture: Options.Queries counts only the app database and cannot measure lists with team files")
-	}
-	for _, key := range []string{Owner, Outsider} {
-		who := r.ids[key]
-		if err := r.o.TeamStore.Ensure(who.Context(t.Context())); err != nil {
-			t.Fatalf("matrix fixture: opening the file for %s: %v", who.Team, err)
-		}
-	}
+	return r.o.DB.QueryRowContext(t.Context(), query, args...).Scan(dest...)
 }
 
-func (r *runner) sharedTable(table string) bool {
-	return r.o.Manifest.ScopeOf(table) == manifest.ScopeApp
-}
-
-func (r *runner) inTeamFile(table string) bool {
-	return r.o.Manifest.ScopeOf(table) == manifest.ScopeTeam
-}
-
-// read runs the inspection while the team's file is held. App tables and
-// apps with row storage use the ordinary database.
-func (r *runner) read(ctx context.Context, table string, who Identity, inspect func(context.Context, teamstore.Reader) error) error {
-	if !r.o.Manifest.TeamFiles() || r.sharedTable(table) {
-		return inspect(ctx, r.o.DB)
-	}
-	if !r.inTeamFile(table) {
-		return fmt.Errorf("no storage scope for table %q", table)
-	}
-	ctx = who.Context(ctx)
-	return r.o.TeamStore.Read(ctx, func(rd teamstore.Reader) error { return inspect(ctx, rd) })
-}
-
-// probeRows snapshots the addressed row wherever a write could put it.
-func (r *runner) probeRows(t *testing.T, table, key string) [2]string {
-	t.Helper()
-	if r.inTeamFile(table) {
-		return [2]string{r.rowIn(t, table, key, r.ids[Owner]), r.rowIn(t, table, key, r.ids[Outsider])}
-	}
-	return [2]string{r.rowIn(t, table, key, Identity{})}
-}
-
-func (r *runner) recordOwner(table, key string) Identity {
-	if r.inTeamFile(table) {
-		return r.ids[r.info[table+"\x00"+key].owner]
-	}
-	return Identity{}
-}
-
-func (r *runner) scan(t *testing.T, table, key, query string, args, dest []any) error {
-	t.Helper()
-	who := r.recordOwner(table, key)
-	return r.read(t.Context(), table, who, func(ctx context.Context, rd teamstore.Reader) error {
-		return rd.QueryRowContext(ctx, query, args...).Scan(dest...)
-	})
-}
-
-func (r *runner) setFlag(t *testing.T, rec manifest.Record, key string, who Identity, flag bool) {
+func (r *runner) setFlag(t *testing.T, rec manifest.Record, key string, flag bool) {
 	t.Helper()
 	q := `UPDATE "` + rec.Table + `" SET "` + rec.ReadFlag + `" = ? WHERE "` + rec.IDColumn() + `" = ?`
-	var err error
-	if r.inTeamFile(rec.Table) {
-		err = r.o.TeamStore.Tx(who.Context(t.Context()), func(tx *sql.Tx) error {
-			_, err := tx.Exec(q, flag, key)
-			return err
-		})
-	} else {
-		_, err = r.o.DB.Exec(q, flag, key)
-	}
-	if err != nil {
+	if _, err := r.o.DB.Exec(q, flag, key); err != nil {
 		t.Fatalf("matrix fixture: setting %s.%s: %v", rec.Table, rec.ReadFlag, err)
 	}
 }
 
 type savedRecord struct {
-	assignee                sql.NullString
-	owner, team, recordedBy string
-	sameParent              bool
+	assignee          sql.NullString
+	owner, recordedBy string
+	sameParent        bool
 }
 
-// saved searches both fixture files, including after a refusal: a write may
-// have put its marker in either file, or in both.
+// saved looks for the record that holds the marker, including after a
+// refusal, when a write must have saved nothing.
 func (r *runner) saved(t *testing.T, table, marker, parent string) (savedRecord, bool) {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
-	readers := []Identity{{}}
-	if r.inTeamFile(table) {
-		readers = []Identity{r.ids[Owner], r.ids[Outsider]}
+	result, err := findMarker(t.Context(), r.o.DB, rec, marker, parent)
+	if err == sql.ErrNoRows {
+		return savedRecord{}, false
 	}
-	var result savedRecord
-	found := false
-	for _, who := range readers {
-		var next savedRecord
-		err := r.read(t.Context(), table, who, func(ctx context.Context, rd teamstore.Reader) error {
-			var err error
-			next, err = findMarker(ctx, rd, rec, marker, parent)
-			return err
-		})
-		if err == sql.ErrNoRows {
-			continue
-		}
-		if err != nil {
-			t.Fatalf("matrix fixture: inspecting %s for a saved record: %v", table, err)
-		}
-		if who.Team != "" {
-			next.team = who.Team
-		}
-		if found {
-			fail(t, "a write saved its %s record in both %s and %s", table, result.team, next.team)
-		}
-		result, found = next, true
+	if err != nil {
+		t.Fatalf("matrix fixture: inspecting %s for a saved record: %v", table, err)
 	}
-	return result, found
+	return result, true
 }
 
-// findMarker reads the owner, team, recorder and parent of a record when
-// any of its columns contains the marker the request sent.
-func findMarker(ctx context.Context, rd teamstore.Reader, rec manifest.Record, marker, parent string) (savedRecord, error) {
+// findMarker reads the owner, recorder and parent of a record when any of
+// its columns contains the marker the request sent.
+func findMarker(ctx context.Context, rd *sql.DB, rec manifest.Record, marker, parent string) (savedRecord, error) {
 	var result savedRecord
 	rows, err := rd.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, rec.Table)
 	if err != nil {
@@ -173,9 +84,42 @@ func findMarker(ctx context.Context, rd teamstore.Reader, rec manifest.Record, m
 	if rec.Assignee != nil {
 		assigneeColumn = column(rec.Assignee.Column)
 	}
-	var owner, team, by sql.NullString
-	q := "SELECT " + strings.Join([]string{column(rec.Owner), column(rec.Team), column(rec.RecordedBy), assigneeColumn, parentMatches}, ", ") + ` FROM "` + rec.Table + `" WHERE ` + strings.Join(conds, " OR ") + " LIMIT 1"
-	err = rd.QueryRowContext(ctx, q, args...).Scan(&owner, &team, &by, &result.assignee, &result.sameParent)
-	result.owner, result.team, result.recordedBy = owner.String, team.String, by.String
+	var owner, by sql.NullString
+	q := "SELECT " + strings.Join([]string{column(rec.Owner), column(rec.RecordedBy), assigneeColumn, parentMatches}, ", ") + ` FROM "` + rec.Table + `" WHERE ` + strings.Join(conds, " OR ") + " LIMIT 1"
+	err = rd.QueryRowContext(ctx, q, args...).Scan(&owner, &by, &result.assignee, &result.sameParent)
+	result.owner, result.recordedBy = owner.String, by.String
 	return result, err
+}
+
+// row is the whole record as text, or "" when it does not exist.
+func (r *runner) row(t *testing.T, table, key string) string {
+	t.Helper()
+	rec, _ := r.o.Manifest.RecordFor(table)
+	snapshot, err := func() (string, error) {
+		rows, err := r.o.DB.QueryContext(t.Context(), `SELECT * FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key)
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil {
+			return "", err
+		}
+		if !rows.Next() {
+			return "", rows.Err()
+		}
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%q", vals), nil
+	}()
+	if err != nil {
+		t.Fatalf("matrix fixture: reading %s: %v", table, err)
+	}
+	return snapshot
 }

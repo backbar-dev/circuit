@@ -10,5 +10,5 @@ import (
 )
 
 func main() {
-	_ = seed.As(context.Background(), gateway.Identity{Email: "a@b.example", Roles: []string{"user"}, Team: "ws-a"})
+	_ = seed.As(context.Background(), gateway.Identity{Email: "a@b.example", Roles: []string{"user"}})
 }

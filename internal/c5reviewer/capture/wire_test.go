@@ -19,9 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/c5reviewer/fixture"
-	"github.com/backbar-dev/circuit/internal/verified"
 	kitmail "github.com/backbar-dev/circuit/mail"
 )
 
@@ -186,7 +184,7 @@ func TestHeaderInjectionIsRefusedOrInert(t *testing.T) {
 					}
 					for k := range msg.Header {
 						if !slices.Contains([]string{"From", "To", "Reply-To", "Subject", "Date", "Message-Id",
-							"Mime-Version", "Content-Type", "Content-Transfer-Encoding", fixture.TeamHeader}, k) {
+							"Mime-Version", "Content-Type", "Content-Transfer-Encoding"}, k) {
 							t.Errorf("unexpected header %q", k)
 						}
 					}
@@ -397,42 +395,31 @@ func TestConcurrentMessagesNeverMix(t *testing.T) {
 	}
 }
 
-// Finding F1. The capture listener must deliver only to "live personas"
-// and "never let one visitor read another's mail" (spec 5.7, 9), but SMTP
-// carries no team, and the domain rule admits every persona of every
-// team. The transport should state the sending team, taken from
-// the job's identity (gateway.From), never from the message, so the
-// listener can refuse a recipient outside it. This test fails against the
-// design as written.
-func TestTheSendingTeamIsStatedFromTheIdentity(t *testing.T) {
+// The transport wrote the sending team in X-Backbar-Workspace while
+// Backbar had teams. It never writes the header now, whoever sends the
+// message, signed in or not.
+func TestNoMessageNamesATeam(t *testing.T) {
 	srv := fixture.NewServer(t)
 	c, _ := fixture.NewCapture(srv.Addr(), D)
-	ctx := verified.Mark(gateway.WithIdentity(fixture.Bg(t), gateway.Identity{Team: "ws-a"}), "ws-a")
 	m := good()
 	m.Subject = "hello"
-	if err := c.Send(ctx, m); err != nil {
-		t.Fatal(err)
-	}
-	// No identity: the header is absent, never empty-and-trusted.
-	if err := c.Send(fixture.Bg(t), m); err != nil {
-		t.Fatal(err)
+	for _, ctx := range []context.Context{fixture.InRequest(), fixture.Bg(t)} {
+		if err := c.Send(ctx, m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	srv.Close()
 	tx := srv.Txns()
 	if len(tx) != 2 {
 		t.Fatalf("%d transactions", len(tx))
 	}
-	for i, want := range []string{"ws-a", ""} {
+	for i := range tx {
 		msg, err := mail.ReadMessage(bytes.NewReader(fixture.Unstuff(tx[i].Data)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := msg.Header[fixture.TeamHeader]
-		switch {
-		case want == "" && len(got) != 0:
-			t.Errorf("a message sent with no identity names a team: %q", got)
-		case want != "" && (len(got) != 1 || got[0] != want):
-			t.Errorf("%s = %q, want exactly [%q]", fixture.TeamHeader, got, want)
+		if got := msg.Header[fixture.TeamHeader]; len(got) != 0 {
+			t.Errorf("message %d names a team: %q", i, got)
 		}
 	}
 }

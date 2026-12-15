@@ -5,27 +5,29 @@ data_class: personal
 roles:
   - name: admin
     label: Administrator
-teams:
-  label: Team
 records:
   - table: requests
     label: Requests
     owner: requester_email
-    team: team
     read: managed:admin
     change: managed:admin
-  # The comments on a request, kept in the request's team. Only the
+  # The comments on a request. Only the
   # request's page lists them, under the request its grant names.
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    team: team
   # Notes on a request that only administrators read and add.
   - table: notes
     label: Internal notes
     child_of: requests
     parent: request_id
-    team: team
     read: role:admin
     change: role:admin
+  # Updates on a request, which the app adds itself and lists only on
+  # the request's page, under the request its grant names. No page adds
+  # one, so only that list reaches their link to the request.
+  - table: updates
+    label: Updates
+    child_of: requests
+    parent: request_id

@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/backbar-dev/circuit/manifest"
-	"path/filepath"
 	"testing"
+
+	"github.com/backbar-dev/circuit/manifest"
 )
 
 func TestMigrationModules(t *testing.T) {
@@ -26,9 +26,8 @@ func TestMigrationModules(t *testing.T) {
 					t.Errorf("%q: %v, want %d", c.body, got, c.findings)
 				}
 			}
-			write(t, root, "sample.go", "package sample\nimport gw \""+path+"/gateway\"\nvar _ = gw.ErrBadTenant\n")
-			if got, err := lintDeprecatedFile(filepath.Join(root, "sample.go"), "sample.go"); err != nil || len(got) != 1 {
-				t.Fatalf("rename diagnostic: %v, %v", got, err)
+			if got := kitImport(path + "/gateway"); got != kitModule+"/gateway" {
+				t.Fatalf("the import %s/gateway reads as %s", path, got)
 			}
 		})
 	}

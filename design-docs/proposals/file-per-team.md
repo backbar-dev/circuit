@@ -2,8 +2,11 @@
 title: One SQLite file per team
 summary: A design note for keeping each team's records in a file of its own, handed to the app only through the team that Circuit verified, so that a read across teams cannot be written and not merely is checked.
 weight: 10
-lastmod: 2026-12-09
+status: superseded
+lastmod: 2026-12-15
 ---
+
+This proposal is superseded. Teams, and the file for each team that it describes, were removed from Backbar on 15 December 2026, as [Remove teams](../decisions/remove-teams.md) records. The note is kept as the record of what was built and why.
 
 Machine's decision of 8 December 2026, [team storage](https://github.com/backbar-dev/machine/blob/main/design-docs/decisions/team-storage.md), keeps each team's records in one SQLite file and the organisation's records in the app's main database. The owner added on 9 December that a read across teams must be impossible in Circuit and not merely checked. This note sets out how Circuit would build that. Nothing here is built, and the code waits for the coordinator's review of this note.
 

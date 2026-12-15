@@ -19,19 +19,11 @@ func main() {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	opts := serve.Options{Listener: public, Handler: h, DrainDelay: -1}
-	if os.Args[2] != "" {
-		opts.InternalListener = listen(os.Args[2])
-		opts.Internal = h
-	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
-		err := probe("public", public)
-		if err == nil && opts.InternalListener != nil {
-			err = probe("internal", opts.InternalListener)
-		}
-		result <- err
+		result <- probe("public", public)
 		cancel()
 	}()
 	if err := serve.RunWith(ctx, opts); err != nil {

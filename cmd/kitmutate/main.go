@@ -34,16 +34,9 @@
 //	parent  a child table's link to its parent (child_of in app.yaml), so
 //	        that a child record is reached under its own rule alone,
 //	        whoever may reach the record it belongs to
-//	team  the team condition, on a table of an app that declares
-//	        teams, so that every person reaches every team's records;
-//	        for an app whose teams keep their records in files, the
-//	        file the lookup opens, which becomes the first team's whatever
-//	        team asks
 //
 // A child table that leaves a mode to its parent has no check of its own
-// for that mode, so only its parent link is switched off for it. A table of
-// an app that declares teams always has a check to switch off, the team
-// condition, even when it is public for reading and changing.
+// for that mode, so only its parent link is switched off for it.
 //
 // Each run ends in one of five ways:
 //
@@ -134,7 +127,7 @@ const Tag = "ownership_mutate"
 const marker = "access matrix: "
 
 // Ops are the operations -ops switches off one at a time, in order.
-var Ops = []string{"read", "list", "edit", "create", "role", "parent", "team", "assignee", "assignee-role", "edit-own"}
+var Ops = []string{"read", "list", "edit", "create", "role", "parent", "assignee", "assignee-role", "edit-own"}
 
 type options struct {
 	dir, manifest, pkg, run string
@@ -261,7 +254,7 @@ func main() {
 func tables(m *manifest.Manifest) []string {
 	var out []string
 	for _, r := range m.Records {
-		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || r.Team != "" || (m.TeamFiles() && !r.AppScope()) {
+		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic {
 			out = append(out, r.Table)
 		}
 	}
@@ -306,10 +299,6 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 				has = r.Assignee != nil
 			case "parent":
 				has = r.IsChild()
-			case "team":
-				// With teams in files there is no team column: the arm is the
-				// file the lookup is handed.
-				has = r.Team != "" || (m.TeamFiles() && !r.AppScope())
 			}
 			if has {
 				out = append(out, mutation{table: table, op: op})
@@ -445,20 +434,14 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 
 // parentRuns names the runs of a parent's checks that must be caught for a
 // child's run to be guarded by that parent: the run of every check on the
-// parent, the run of the check that made the Grant (read or edit), and,
-// when the child's team condition was switched off, the parent's team
-// run. A run that is not in the list is left out, so without -ops only the
-// run of every check on the parent counts.
+// parent and the run of the check that made the Grant (read or edit). A run
+// that is not in the list is left out, so without -ops only the run of
+// every check on the parent counts.
 func parentRuns(m mutation, under string, listed map[string]bool) []string {
 	table, action, _ := strings.Cut(under, ":")
 	out := []string{mutation{table: table, file: m.file}.String()}
-	for _, op := range []string{action, opTeamName} {
-		if op == opTeamName && m.op != "" && m.op != opTeamName {
-			continue
-		}
-		if name := (mutation{table: table, op: op, file: m.file}).String(); listed[name] {
-			out = append(out, name)
-		}
+	if name := (mutation{table: table, op: action, file: m.file}).String(); listed[name] {
+		out = append(out, name)
 	}
 	return out
 }
@@ -485,9 +468,6 @@ func checkParent(r *result, m *manifest.Manifest) {
 		}
 	}
 }
-
-// opTeamName is the team operation's name, as Ops spells it.
-const opTeamName = "team"
 
 // resolve decides a run that waits on its parents' runs: guarded by parent
 // when every parent run it needs was caught, or was itself guarded by its

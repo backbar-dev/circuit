@@ -21,9 +21,6 @@
 //	requests:edit-own      the sender on a sender-only action
 //	notes:parent   a child table's link to its parent, so that a child
 //	               record is reached under its own rule alone
-//	drafts:team  the team condition, on every operation and every
-//	               parent up the chain, so that a person reaches every
-//	               team's records as though they were their own team's
 //
 // While a check is switched off, package ownership appends a line to the
 // file named in KIT_OWNERSHIP_REPORT each time a request reaches it: the
@@ -41,7 +38,6 @@
 package ownership
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -49,7 +45,6 @@ import (
 	"testing"
 
 	"github.com/backbar-dev/circuit/gateway"
-	"github.com/backbar-dev/circuit/internal/verified"
 )
 
 const (
@@ -57,7 +52,7 @@ const (
 	envReport  = "KIT_OWNERSHIP_REPORT"
 )
 
-var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opParent: true, opTeam: true, opAssignee: true, opAssigneeRole: true, "edit-own": true}
+var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opParent: true, opAssignee: true, opAssigneeRole: true, "edit-own": true}
 
 // mutationBuild is true only in the mutation build.
 const mutationBuild = true
@@ -66,9 +61,6 @@ const mutationBuild = true
 // is read afresh each time, so a test can change it with t.Setenv.
 func target() (table, op string) {
 	table, op, _ = strings.Cut(os.Getenv(envDisable), ":")
-	if op == "tenant" {
-		op = opTeam // the operation's name before the rename
-	}
 	return table, op
 }
 
@@ -155,25 +147,6 @@ func guardMutation() {
 		panic("ownership: this binary was built with the ownership_mutate tag, which switches checks off; it runs only under go test")
 	}
 	if _, op := target(); !mutationOps[op] {
-		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role, parent, team, assignee, assignee-role or edit-own", envDisable, op))
+		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role, parent, assignee, assignee-role or edit-own", envDisable, op))
 	}
-}
-
-// mutateFile is the team arm for an app whose teams keep their records in
-// files. There is no team condition to switch off, so the run hands the
-// lookup the file of the first team that has one, whoever asks, as an app
-// that opened the wrong team's file would. It notes whether that was
-// another team's file than the caller's.
-func (p *Policy) mutateFile(ctx context.Context, t table) context.Context {
-	if p.store == nil || t.appScope || !switchedOff(t.name, opTeam) {
-		return ctx
-	}
-	teams, err := p.store.Teams()
-	if err != nil || len(teams) == 0 {
-		return ctx
-	}
-	own, _ := verified.Team(ctx)
-	who, _ := gateway.From(ctx)
-	noteMutation(t.name, opTeam, who, own != teams[0])
-	return verified.Mark(ctx, teams[0])
 }

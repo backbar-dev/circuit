@@ -1,4 +1,5 @@
-# Reviewer fixture for C1: the same app with NO teams declared.
+# Reviewer fixture for C1: the same app with NO teams declared. Its grp
+# columns, once the team columns, are ordinary columns.
 name: teamdemo
 title: Team demo
 subdomain: teamdemo

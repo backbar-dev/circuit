@@ -1,16 +1,8 @@
 package main
 
-// Reviewer's tests for the locked-down probe in the reusable workflow
-// app-ci.yml on an app that declares teams (Gas #59), written from the
-// design before the build. They run the step's own script with stand-ins
-// for docker and curl, in a directory laid out as an app's checkout:
-//
-//   - a team-scoped app is started with GATEWAY_SENDS_TEAM=true,
-//     GATEWAY_ASSERTION=enforce and GATEWAY_SIGNING_KEYS_FILE naming the dev
-//     key set, which is mounted into the container;
-//   - without testdata/dev-signing-keys.pub the step fails, naming the file,
-//     before starting the app;
-//   - an app without teams is started exactly as before.
+// Tests for the locked-down probe in the reusable workflow app-ci.yml. They
+// run the step's own script with stand-ins for docker and curl, in a
+// directory laid out as an app's checkout.
 
 import (
 	"os"
@@ -105,7 +97,7 @@ func runProbe(t *testing.T, appYAML string, withKeys bool) probeRun {
 	cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
 	cmd.Dir = app
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(fake, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"FAKE_DIR="+fake, "GITHUB_TEAM="+app)
+		"FAKE_DIR="+fake)
 	out, err := cmd.CombinedOutput()
 	r := probeRun{out: string(out), ok: err == nil, app: app}
 	if b, err := os.ReadFile(filepath.Join(fake, "run.args")); err == nil {
@@ -133,84 +125,16 @@ func (r probeRun) env(name string) (string, bool) {
 	return "", false
 }
 
-// mountTarget returns where in the container the arguments mount a host
-// path ending in suffix, by -v, --volume or --mount.
-func (r probeRun) mountTarget(suffix string) string {
-	for i, a := range r.runArgs {
-		v := ""
-		switch {
-		case (a == "-v" || a == "--volume" || a == "--mount") && i+1 < len(r.runArgs):
-			v = r.runArgs[i+1]
-		case strings.HasPrefix(a, "--volume="), strings.HasPrefix(a, "--mount="):
-			_, v, _ = strings.Cut(a, "=")
-		default:
-			continue
-		}
-		if strings.Contains(v, "type=") {
-			var src, dst string
-			for _, kv := range strings.Split(v, ",") {
-				k, val, _ := strings.Cut(kv, "=")
-				switch k {
-				case "source", "src":
-					src = val
-				case "target", "destination", "dst":
-					dst = val
-				}
-			}
-			if strings.HasSuffix(src, suffix) {
-				return dst
-			}
-			continue
-		}
-		parts := strings.Split(v, ":")
-		if len(parts) >= 2 && strings.HasSuffix(parts[0], suffix) {
-			return parts[1]
-		}
-	}
-	return ""
-}
-
-func TestProbeStartsATeamScopedAppWithTheSettings(t *testing.T) {
-	r := runProbe(t, teamsAppYAML, true)
-	if !r.ok {
-		t.Fatalf("the probe failed on a team-scoped app with the dev key set:\n%s", r.out)
-	}
-	if v, _ := r.env("GATEWAY_SENDS_TEAM"); v != "true" {
-		t.Errorf("GATEWAY_SENDS_TEAM is %q, want true: %q", v, r.runArgs)
-	}
-	if v, _ := r.env("GATEWAY_ASSERTION"); v != "enforce" {
-		t.Errorf("GATEWAY_ASSERTION is %q, want enforce: %q", v, r.runArgs)
-	}
-	keys, _ := r.env("GATEWAY_SIGNING_KEYS_FILE")
-	target := r.mountTarget("testdata/dev-signing-keys.pub")
-	if keys == "" || target == "" || keys != target {
-		t.Errorf("GATEWAY_SIGNING_KEYS_FILE is %q, and the dev key set is mounted at %q; they must be the same file: %q", keys, target, r.runArgs)
-	}
-}
-
-func TestProbeFailsClearlyWithoutTheDevKeySet(t *testing.T) {
-	r := runProbe(t, teamsAppYAML, false)
-	if r.ok {
-		t.Fatalf("the probe passed a team-scoped app with no dev key set:\n%s", r.out)
-	}
-	if !strings.Contains(r.out, "dev-signing-keys.pub") {
-		t.Errorf("the failure does not name testdata/dev-signing-keys.pub:\n%s", r.out)
-	}
-	if r.runArgs != nil {
-		t.Errorf("the app was started before the key set was checked: %q", r.runArgs)
-	}
-}
-
-// An app without teams runs as before: none of the three settings, no
-// key set mounted, and no need for testdata/.
-func TestProbeWithoutTeamsUnchanged(t *testing.T) {
+// The app is started with none of the gateway settings, no key set
+// mounted, and no need for testdata/.
+func TestProbeStartsTheAppWithoutGatewaySettings(t *testing.T) {
 	r := runProbe(t, plainAppYAML, false)
 	if !r.ok {
-		t.Fatalf("the probe failed on an app without teams:\n%s", r.out)
+		t.Fatalf("the probe failed:\n%s", r.out)
 	}
 	for _, k := range []string{"GATEWAY_SENDS_TEAM", "GATEWAY_ASSERTION", "GATEWAY_SIGNING_KEYS_FILE"} {
 		if _, ok := r.env(k); ok {
-			t.Errorf("an app without teams was given %s: %q", k, r.runArgs)
+			t.Errorf("the app was given %s: %q", k, r.runArgs)
 		}
 	}
 	if v, _ := r.env("PUBLIC_URL"); v != "https://app.example.org" {
@@ -218,22 +142,7 @@ func TestProbeWithoutTeamsUnchanged(t *testing.T) {
 	}
 	for _, a := range r.runArgs {
 		if strings.Contains(a, "signing-keys") {
-			t.Errorf("an app without teams had a key set mounted: %q", r.runArgs)
+			t.Errorf("the app had a key set mounted: %q", r.runArgs)
 		}
-	}
-}
-
-// An app from before the rename still says tenancy in app.yaml, and the probe
-// must start it with the team settings, or the app refuses to start.
-func TestProbeStartsAnAppThatStillSaysTenancy(t *testing.T) {
-	r := runProbe(t, strings.Replace(teamsAppYAML, "teams:", "tenancy:", 1), true)
-	if !r.ok {
-		t.Fatalf("the probe failed on an app that declares tenancy:\n%s", r.out)
-	}
-	if v, _ := r.env("GATEWAY_SENDS_TEAM"); v != "true" {
-		t.Errorf("GATEWAY_SENDS_TEAM is %q, want true: %q", v, r.runArgs)
-	}
-	if v, _ := r.env("GATEWAY_ASSERTION"); v != "enforce" {
-		t.Errorf("GATEWAY_ASSERTION is %q, want enforce: %q", v, r.runArgs)
 	}
 }
