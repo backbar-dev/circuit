@@ -10,3 +10,11 @@ Approved by the owner on 15 December 2026. It is shown when an app has switched 
 `WORD_FILTER=on` and a form holds a word from the list.
 
 - "This entry has not been saved, because it contains a word the demonstration does not accept. Please reword it and try again."
+
+## The demonstration switch link (frame.Config.SwitchLink)
+
+Approved by the owner, 15 December 2026. One link in
+the page header when an app has set `DEMO_SWITCH_URL`.
+
+- "Switch to administrator", shown to a signed-in person who lacks the administrator role.
+- "Switch to member", shown to a signed-in person who holds it.

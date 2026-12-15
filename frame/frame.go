@@ -16,6 +16,11 @@
 // BUILT_URL, set or not independently, is the "How this was built" page the
 // layout may link to in its footer.
 //
+// DEMO_SWITCH_URL, set or not independently, is the page that switches the
+// demonstration's signed-in person between an administrator and a member.
+// With it set, SwitchLink gives the layout's header one link to it. The app
+// learns nothing else about the gateway.
+//
 // The query string and the page's title reach the desk's address bar and
 // history. No kit page puts a secret in a query string, and an app's pages
 // must not either.
@@ -36,6 +41,7 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/secure"
 )
 
@@ -43,6 +49,22 @@ import (
 const (
 	EnvAncestor = "FRAME_ANCESTOR"
 	EnvBuiltURL = "BUILT_URL"
+	// EnvSwitchURL names the demonstration's switch page.
+	EnvSwitchURL = "DEMO_SWITCH_URL"
+	// EnvSwitchAdminRole optionally names the app's administrator role.
+	EnvSwitchAdminRole = "DEMO_SWITCH_ADMIN_ROLE"
+)
+
+// DefaultAdminRole is the role the kit calls administrator when an app does
+// not say otherwise: the README's examples and the testkit's default
+// Administrator column. A person who lacks the app's administrator role is a
+// member.
+const DefaultAdminRole = "admin"
+
+// Link words, approved by the owner on 15 December 2026 (STRINGS.md).
+const (
+	toAdminText  = "Switch to administrator"
+	toMemberText = "Switch to member"
 )
 
 // Config is the framing and footer settings, checked. The zero Config is
@@ -52,14 +74,65 @@ type Config struct {
 	app      string
 	script   string
 	built    string
+	sw       *url.URL
+
+	// AdminRole is the app's administrator role, which SwitchLink asks about.
+	// An app may set it after FromEnv; FromEnv sets it from
+	// DEMO_SWITCH_ADMIN_ROLE. Empty means DefaultAdminRole.
+	AdminRole string
+}
+
+// adminRole is the role SwitchLink asks about.
+func (c Config) adminRole() string {
+	if c.AdminRole == "" {
+		return DefaultAdminRole
+	}
+	return c.AdminRole
 }
 
 var labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// FromEnv reads FRAME_ANCESTOR and BUILT_URL. publicOrigin is the app's
+// FromEnv reads FRAME_ANCESTOR, BUILT_URL and DEMO_SWITCH_URL. publicOrigin is the app's
 // router.Options.PublicOrigin and app its name in app.yaml.
 func FromEnv(publicOrigin, app string) (Config, error) {
-	return New(os.Getenv(EnvAncestor), publicOrigin, app, os.Getenv(EnvBuiltURL))
+	c, err := New(os.Getenv(EnvAncestor), publicOrigin, app, os.Getenv(EnvBuiltURL))
+	if err != nil {
+		return Config{}, err
+	}
+	if v := os.Getenv(EnvSwitchURL); v != "" {
+		u, err := checkSwitchURL(v)
+		if err != nil {
+			return Config{}, err
+		}
+		c.sw = u
+	}
+	if v := os.Getenv(EnvSwitchAdminRole); v != "" {
+		if !gateway.RoleNameRe.MatchString(v) {
+			return Config{}, fmt.Errorf("frame: %s must be a role name: lower-case letters, digits, hyphen or underscore, at most 64", EnvSwitchAdminRole)
+		}
+		c.AdminRole = v
+	}
+	return c, nil
+}
+
+// checkSwitchURL accepts one absolute URL: https, or http for localhost
+// only, with a host, no credentials and no fragment.
+func checkSwitchURL(v string) (*url.URL, error) {
+	bad := fmt.Errorf("frame: %s must be one absolute https URL (http only for localhost), with no credentials and no fragment", EnvSwitchURL)
+	if strings.IndexFunc(v, func(r rune) bool { return r <= ' ' || r > 0x7e }) >= 0 || strings.Contains(v, "#") {
+		return nil, bad
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.User != nil || u.Opaque != "" || u.Hostname() == "" || u.Fragment != "" {
+		return nil, bad
+	}
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && u.Hostname() == "localhost":
+	default:
+		return nil, bad
+	}
+	return u, nil
 }
 
 // New checks the settings. An empty ancestor turns framing off, and an
@@ -160,6 +233,32 @@ func (c Config) App() string { return c.app }
 // BuiltURL is the "How this was built" page, or "" when none is set. The
 // layout owns the link's words.
 func (c Config) BuiltURL() string { return c.built }
+
+var switchLink = template.Must(template.New("switch").Parse(`<a class="demo-switch" href="{{.URL}}">{{.Text}}</a>`))
+
+// SwitchLink is the one link for the layout's header, or "" when
+// DEMO_SWITCH_URL is not set or nobody is signed in. A person who lacks
+// the administrator role (AdminRole, default "admin") is offered "Switch to administrator", with ?as=admin added to
+// the setting; one who holds it, "Switch to member", with ?as=member.
+func (c Config) SwitchLink(id gateway.Identity) template.HTML {
+	if c.sw == nil || !id.Named() || !gateway.RoleNameRe.MatchString(c.adminRole()) {
+		return ""
+	}
+	as, text := "admin", toAdminText
+	if id.HasRole(c.adminRole()) {
+		as, text = "member", toMemberText
+	}
+	u := *c.sw
+	q := u.Query()
+	q.Set("as", as)
+	u.RawQuery = q.Encode()
+	var b strings.Builder
+	data := struct{ URL, Text string }{u.String(), text}
+	if err := switchLink.Execute(&b, data); err != nil {
+		return ""
+	}
+	return template.HTML(b.String())
+}
 
 // Tag is the inline script for the layout's <head>, carrying the response's
 // CSP nonce, or "" when framing is off.

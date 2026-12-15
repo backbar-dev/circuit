@@ -102,8 +102,8 @@ func TestBadCaptureSettingsAreRefusedAtStartUp(t *testing.T) {
 	for name, kv := range map[string]map[string]string{
 		"no addr":            {"MAIL_CAPTURE_DOMAIN": fixture.Domain},
 		"no domain":          {"MAIL_CAPTURE_ADDR": "frontdesk:2525"},
-		"public domain":      {"MAIL_CAPTURE_ADDR": "frontdesk:2525", "MAIL_CAPTURE_DOMAIN": "example.com"},
-		"real domain":        {"MAIL_CAPTURE_ADDR": "frontdesk:2525", "MAIL_CAPTURE_DOMAIN": "example.org"},
+		"public domain":      {"MAIL_CAPTURE_ADDR": "frontdesk:2525", "MAIL_CAPTURE_DOMAIN": "demo.example.com"},
+		"real domain":        {"MAIL_CAPTURE_ADDR": "frontdesk:2525", "MAIL_CAPTURE_DOMAIN": "example.co"},
 		"dotted addr":        {"MAIL_CAPTURE_ADDR": "smtp.gmail.com:25", "MAIL_CAPTURE_DOMAIN": fixture.Domain},
 		"public addr":        {"MAIL_CAPTURE_ADDR": "8.8.8.8:25", "MAIL_CAPTURE_DOMAIN": fixture.Domain},
 		"metadata addr":      {"MAIL_CAPTURE_ADDR": "169.254.169.254:25", "MAIL_CAPTURE_DOMAIN": fixture.Domain},
