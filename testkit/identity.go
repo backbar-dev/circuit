@@ -39,8 +39,9 @@ const (
 	// Anonymous is a visitor who is not signed in. The gateway sends no
 	// identity.
 	Anonymous = "anonymous"
-	// Network is a request the gateway admitted because the organisation's
-	// network holds the user role, with nobody signed in.
+	// Network is a network reader: a request the sign-in service admitted
+	// from a network granted to the copy, with nobody signed in and no role
+	// (A3).
 	Network = "network"
 	// Card is a break-glass card's session.
 	Card = "card"
@@ -58,7 +59,8 @@ type Identity struct {
 	Email string
 	// Roles are the roles the gateway sends.
 	Roles []string
-	// CardLabel is the break-glass card's label, for Card.
+	// CardLabel is the break-glass card's number, which the sign-in service
+	// sends after "card:" in Remote-User, for Card.
 	CardLabel string
 }
 
@@ -70,13 +72,20 @@ func (i Identity) Named() bool { return i.Email != "" }
 // the request already carries.
 func (i Identity) Sign(r *http.Request) {
 	gateway.StripHeaders(r)
+	// The forms of A3: a card is "card:" and its number in Remote-User with
+	// no address, and a network reader has no user, address or role.
 	switch {
+	case i.Key == Anonymous:
+		return
 	case i.CardLabel != "":
-		r.Header.Set(gateway.HeaderEmail, "breakglass:"+i.CardLabel)
-		r.Header.Set(gateway.HeaderUser, "breakglass:"+i.CardLabel)
+		r.Header.Set(gateway.HeaderUser, "card:"+i.CardLabel)
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderCard)
 	case i.Email != "":
 		r.Header.Set(gateway.HeaderEmail, i.Email)
 		r.Header.Set(gateway.HeaderUser, i.Email)
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
+	default:
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderNetwork)
 	}
 	if len(i.Roles) > 0 {
 		r.Header.Set(gateway.HeaderRoles, strings.Join(i.Roles, ","))
@@ -86,7 +95,16 @@ func (i Identity) Sign(r *http.Request) {
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...)}
+	g := gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...)}
+	switch {
+	case i.CardLabel != "":
+		g.Reader = gateway.ReaderCard
+	case i.Email != "":
+		g.Reader = gateway.ReaderPerson
+	case i.Key == Network:
+		g.Reader = gateway.ReaderNetwork
+	}
+	return g
 }
 
 // Context returns ctx carrying the identity, as a handler would receive it.
@@ -118,7 +136,7 @@ func Identities(userRoles []string, adminRole, cardRole string) map[string]Ident
 		Peer:      {Key: Peer, Email: "peer@example.org", Roles: append([]string(nil), userRoles...)},
 		Admin:     {Key: Admin, Email: "admin@example.org", Roles: adminRoles},
 		Anonymous: {Key: Anonymous},
-		Network:   {Key: Network, Roles: []string{gateway.RoleUser}},
+		Network:   {Key: Network},
 		Card:      {Key: Card, CardLabel: "Test card", Roles: []string{cardRole}},
 	}
 }

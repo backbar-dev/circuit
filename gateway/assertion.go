@@ -47,9 +47,9 @@ import (
 // HeaderAssertion carries the gateway's signed identity assertion.
 const HeaderAssertion = "Remote-Assertion"
 
-// HeaderReader is the kind of reader the gateway admitted. The guards do not
-// pass it to the app, so the kit takes it from the assertion instead; it is
-// deleted on public routes.
+// HeaderReader is the kind of reader the sign-in service admitted: person,
+// network or card (A3 and A10.2). The proxy passes it on every admitted
+// request, and the router deletes it on public routes.
 const HeaderReader = "Remote-Reader"
 
 // The settings an app reads from its environment (see VerifierFromEnv).
@@ -154,8 +154,9 @@ var (
 type Assertion struct {
 	Issuer   string
 	Audience string
-	// Subject equals Remote-User and Remote-Email: an address, a
-	// break-glass card's "breakglass:<label>", or "" for a network.
+	// Subject equals Remote-User: an address, a break-glass card's
+	// "card:<number>", or "" for a network reader. For a person it also
+	// equals Remote-Email, which is empty for a card and a network reader.
 	Subject string
 	// Roles equals Remote-Roles.
 	Roles string
@@ -173,13 +174,17 @@ type Assertion struct {
 // app never acts on a header the gateway did not sign.
 //
 // A claim absent from the assertion binds its header to empty.
+// Remote-Email and Remote-Reader are bound in Verify: Remote-Email to sub
+// for a person, and to empty for a card or a network reader, which have no
+// address (A3); Remote-Reader to the reader claim, except that a person's
+// request may leave Remote-Reader out, as a sign-in service that admits
+// people only does.
 //
 // The team and tenant claims of the releases before teams were removed have
 // no row and are never read: like any other claim the verifier does not
 // know, they are ignored.
 var claimBindings = []struct{ claim, header string }{
 	{"sub", HeaderUser},
-	{"sub", HeaderEmail},
 	{"roles", HeaderRoles},
 }
 
@@ -595,6 +600,18 @@ func (v *Verifier) Verify(r *http.Request) (Assertion, error) {
 			return Assertion{}, ErrAssertionEarly
 		}
 	}
+	bind := func(header, want string) error {
+		got := r.Header.Values(header)
+		switch {
+		case len(got) > 1:
+			return ErrAssertionMismatch
+		case len(got) == 0 && want != "":
+			return ErrAssertionMismatch
+		case len(got) == 1 && got[0] != want:
+			return ErrAssertionMismatch
+		}
+		return nil
+	}
 	for _, b := range claimBindings {
 		want := ""
 		if _, ok := claims[b.claim]; ok {
@@ -602,14 +619,23 @@ func (v *Verifier) Verify(r *http.Request) (Assertion, error) {
 				return Assertion{}, ErrAssertionMalformed
 			}
 		}
-		got := r.Header.Values(b.header)
-		switch {
-		case len(got) > 1:
-			return Assertion{}, ErrAssertionMismatch
-		case len(got) == 0 && want != "":
-			return Assertion{}, ErrAssertionMismatch
-		case len(got) == 1 && got[0] != want:
-			return Assertion{}, ErrAssertionMismatch
+		if err := bind(b.header, want); err != nil {
+			return Assertion{}, err
+		}
+	}
+	email := a.Subject
+	if a.Reader == ReaderCard || a.Reader == ReaderNetwork {
+		email = ""
+	}
+	if err := bind(HeaderEmail, email); err != nil {
+		return Assertion{}, err
+	}
+	if !(a.Reader == ReaderPerson && len(r.Header.Values(HeaderReader)) == 0) {
+		if _, ok := claims["reader"]; ok && a.Reader == "" {
+			return Assertion{}, ErrAssertionMalformed
+		}
+		if err := bind(HeaderReader, a.Reader); err != nil {
+			return Assertion{}, err
 		}
 	}
 	return a, nil

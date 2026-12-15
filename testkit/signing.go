@@ -83,6 +83,10 @@ var tamperings = []struct {
 	{"with identity headers that differ from its assertion", func(_ *Signer, r *http.Request) {
 		if roles := r.Header.Get(gateway.HeaderRoles); roles != "" {
 			r.Header.Set(gateway.HeaderRoles, roles+",tampered")
+		} else {
+			// A network reader holds no role; give it the user role, as
+			// the sign-in service never does.
+			r.Header.Set(gateway.HeaderRoles, gateway.RoleUser)
 		}
 	}},
 }

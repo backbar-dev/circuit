@@ -25,9 +25,15 @@ func clock() time.Time { return now }
 // gateway answered and the assertion tok.
 func request(sub, roles, tok string) *http.Request {
 	r := httptest.NewRequest("GET", "/notes", nil)
+	reader := signedid.ReaderFor(sub)
 	r.Header.Set(gateway.HeaderUser, sub)
-	r.Header.Set(gateway.HeaderEmail, sub)
+	if reader == gateway.ReaderPerson {
+		r.Header.Set(gateway.HeaderEmail, sub)
+	} else {
+		r.Header.Set(gateway.HeaderEmail, "")
+	}
 	r.Header.Set(gateway.HeaderRoles, roles)
+	r.Header.Set(gateway.HeaderReader, reader)
 	if tok != "" {
 		r.Header.Set(gateway.HeaderAssertion, tok)
 	}
@@ -52,8 +58,8 @@ func TestVerifyAdmitsTheGatewaysAssertion(t *testing.T) {
 	v := verifier(t, gateway.AssertionEnforce, k)
 	for _, c := range []struct{ name, sub, roles, reader string }{
 		{"person", "ann@example.org", "user,admin", "person"},
-		{"network", "", "user", "network"},
-		{"card", "breakglass:Front desk", "user", "card"},
+		{"network", "", "", "network"},
+		{"card", "card:Front desk", "user", "card"},
 		{"address with non-ASCII", "zoë@example.org", "user", "person"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -160,6 +166,21 @@ func TestVerifyRefusals(t *testing.T) {
 			r.Header.Set(gateway.HeaderEmail, "Ann@example.org")
 			return r
 		}, gateway.ErrAssertionMismatch},
+		{"Remote-Reader differs", func() *http.Request {
+			r := request("ann@example.org", "user", tok)
+			r.Header.Set(gateway.HeaderReader, "network")
+			return r
+		}, gateway.ErrAssertionMismatch},
+		{"Remote-Reader missing for a card", func() *http.Request {
+			r := request("card:ED", "user", mint(func(c *signedid.Claims) { c.Sub = "card:ED"; c.Reader = "card" }))
+			r.Header.Del(gateway.HeaderReader)
+			return r
+		}, gateway.ErrAssertionMismatch},
+		{"a card with an address in Remote-Email", func() *http.Request {
+			r := request("card:ED", "user", mint(func(c *signedid.Claims) { c.Sub = "card:ED"; c.Reader = "card" }))
+			r.Header.Set(gateway.HeaderEmail, "a@example.org")
+			return r
+		}, gateway.ErrAssertionMismatch},
 		{"Remote-Roles widened", func() *http.Request {
 			return request("ann@example.org", "user,admin", tok)
 		}, gateway.ErrAssertionMismatch},
@@ -241,7 +262,7 @@ func TestVerifyAllowsSkew(t *testing.T) {
 func TestVerifyIgnoresUnknownClaims(t *testing.T) {
 	k := signedid.Generate()
 	v := verifier(t, gateway.AssertionEnforce, k)
-	body := `{"aud":"notes","sub":"ann@example.org","roles":"user","iat":` + itoa(now.Unix()) + `,"exp":` + itoa(now.Unix()+60) + `,"uid":42,"future":{"x":[1,2]}}`
+	body := `{"aud":"notes","sub":"ann@example.org","roles":"user","reader":"person","iat":` + itoa(now.Unix()) + `,"exp":` + itoa(now.Unix()+60) + `,"uid":42,"future":{"x":[1,2]}}`
 	if _, err := v.Verify(request("ann@example.org", "user", k.MintRaw(`{"alg":"EdDSA","typ":"JWT","kid":"`+k.KID+`"}`, []byte(body)))); err != nil {
 		t.Fatal(err)
 	}

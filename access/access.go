@@ -72,17 +72,19 @@ func Role(name string) Level {
 }
 
 // UserOrNetwork admits whoever Role("user") admits, and also a request that
-// carries no address: one the gateway admitted because a network holds the
-// app's user role, with nobody signed in, or a break-glass card's session. Caddy's guard is the same as Role("user")'s; only the
-// app's own check is wider.
+// carries no address: a network reader, which the sign-in service admitted
+// from a network granted to the copy and which holds no role (A3), or a
+// break-glass card holding the user role. Caddy's guard is the same as
+// Role("user")'s; only the app's own check is wider.
 //
 // Use it only on routes whose handlers work without an address. On such a
 // request gateway.From returns an Identity whose Named is false, so the
 // handler must not key data by the address: it identifies the device with a
 // cookie from package device instead, or shows only what everyone with the
-// user role may see. A network holds only the user role, so there is no
-// network variant of any other role, and a request with nobody signed in is
-// admitted only when its roles are exactly the user role.
+// user role may see. A network reader is admitted only on routes for user
+// (A3), so there is no network variant of any other role, and a request
+// with nobody signed in is admitted only as a network reader: Remote-Reader
+// network, with no role.
 //
 // The same browser can arrive unnamed and then named, before and after
 // someone signs in on it, so key what belongs to the device on the device
@@ -162,17 +164,25 @@ func (l Level) Allows(id gateway.Identity) bool {
 			}
 			return false
 		default:
-			return len(id.Roles) == 1 && id.Roles[0] == gateway.RoleUser
+			return networkReader(id)
 		}
 	case kindUserOrNetwork:
+		if id.IsCard() {
+			return len(id.Roles) == 1 && id.Roles[0] == gateway.RoleUser
+		}
 		if id.Named() {
 			return id.HasRole(gateway.RoleUser)
 		}
-		// A network holds the user role and nothing else, so a request with
-		// nobody signed in and any other role did not come from the gateway.
-		return len(id.Roles) == 1 && id.Roles[0] == gateway.RoleUser
+		return networkReader(id)
 	}
 	return false
+}
+
+// networkReader reports whether the identity is a network reader as A3
+// defines one: Remote-Reader network, with no user, address or role. The
+// sign-in service admits one only from a network the copy was granted.
+func networkReader(id gateway.Identity) bool {
+	return id.Reader == gateway.ReaderNetwork && !id.Named() && !id.IsCard() && len(id.Roles) == 0
 }
 
 // Equal reports whether two levels admit the same people.

@@ -87,7 +87,7 @@ func ReaderFor(sub string) string {
 	switch {
 	case sub == "":
 		return "network"
-	case len(sub) >= len("breakglass:") && sub[:len("breakglass:")] == "breakglass:":
+	case len(sub) >= len("card:") && sub[:len("card:")] == "card:":
 		return "card"
 	}
 	return "person"

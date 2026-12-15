@@ -63,6 +63,10 @@ func devIdentity(r *http.Request) (Identity, bool) {
 	// team, which is ignored.
 	roles, _, _ := strings.Cut(rest, "|")
 	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		// A network reader names nobody and holds no role (A3).
+		return Identity{Reader: ReaderNetwork, Dev: true}, true
+	}
 	id, err := parse(email, email, roles)
 	if err != nil {
 		return Identity{}, false
@@ -84,7 +88,7 @@ var devPage = template.Must(template.New("dev").Parse(`<!doctype html>
 <p><label>Display name <input name="name" value=""></label></p>
 <p>If this is left empty, the app shows the email address.</p>
 <p><label>Remote-Roles <input name="roles" value="user"></label></p>
-<p>The roles this person holds in the app, separated by commas, such as user or user,admin. Leave the email empty for a request admitted by a network, with nobody signed in.</p>
+<p>The roles this person holds in the app, separated by commas, such as user or user,admin. Leave the email empty for a network reader, who names nobody and holds no role.</p>
 <p><button>Continue</button></p>
 </form>
 <form method="post" action="/dev/identity"><input type="hidden" name="clear" value="1"><button>Sign out</button></form>`))

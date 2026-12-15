@@ -1,36 +1,39 @@
 // Package gateway reads the identity that the platform's sign-in gateway
 // passes to an app.
 //
-// Caddy asks the gateway about every request to a gated route, naming the
-// app and the role the route needs (import role "<app>" "<role>"). When the
-// person holds that role, the gateway answers with these headers, which Caddy
-// copies onto the request it forwards to the app, after deleting any copies
-// the client sent:
+// The proxy asks the sign-in service about every request to a gated route,
+// naming the app, the role the route needs and the kinds of reader it admits
+// (backbar.yaml version 1, A10.2). When the service admits the request, the
+// proxy copies these headers onto the request it forwards to the app, after
+// deleting any copies the client sent (A3):
 //
-//	Remote-User    the signed-in address
-//	Remote-Email   the signed-in address
-//	Remote-Roles   a comma-separated set: the roles the person holds in this
-//	               app, such as "user" or "admin"
+//	Remote-User    the key the app stores with a record: for a person, the
+//	               signed-in address; for a break-glass card, "card:" and
+//	               the card's number; empty for a network reader
+//	Remote-Email   the address to show and to mail; empty for a card and
+//	               for a network reader
+//	Remote-Roles   a comma-separated set: every role the reader holds in
+//	               this app, such as "user,admin"; for a card, its one role;
+//	               empty for a network reader
+//	Remote-Reader  person, network or card
 //	Remote-Assertion
-//	               a short-lived token the gateway signs, whose claims repeat
-//	               the three headers above for this app (see assertion.go)
+//	               with the bundled sign-in service, a short-lived token it
+//	               signs, whose claims repeat the headers above for this app
+//	               (see assertion.go)
 //
-// The gateway's admin pages decide who holds each role: a domain group, a
-// list, named people, a break-glass card, a network or guests. A role given
-// to a network admits a request with no signed-in person, so Remote-Email is
-// then empty and only Remote-Roles is set. A break-glass card's session sends
-// "breakglass:<the card's label>" in Remote-Email and Remote-User, which is
-// not an address: the kit reads it as a card, with no address, holding one
-// role, user or one of the app's card roles.
+// A sign-in service that does not send Remote-Reader, such as Authelia in
+// the standalone profile, admits people only, and the kit reads a request
+// with an address and no Remote-Reader as a person. A network reader or a
+// card is read only from an explicit Remote-Reader.
 //
-// The headers are trustworthy only because Caddy is the sole way into the
-// container and Caddy replaces them. An app therefore reads them only on
-// gated routes; on a public or webhook route the router deletes them before
-// the handler runs (see package router). With GATEWAY_ASSERTION set to
-// enforce, the router also refuses a gated request unless Remote-Assertion
-// verifies against the gateway's published keys and repeats the headers
-// exactly, so a request that reaches the container some other way cannot
-// pass as anyone (see Verifier).
+// The headers are trustworthy only because the proxy is the sole way into
+// the container and the proxy replaces them. An app therefore reads them
+// only on gated routes; on a public or webhook route the router deletes them
+// before the handler runs (see package router). With GATEWAY_ASSERTION set
+// to enforce, the router also refuses a gated request unless
+// Remote-Assertion verifies against the gateway's published keys and
+// repeats the headers exactly, so a request that reaches the container some
+// other way cannot pass as anyone (see Verifier).
 package gateway
 
 import (
@@ -75,24 +78,34 @@ type Identity struct {
 	// request was admitted by a role given to a network, with nobody signed
 	// in, and for a break-glass card; see Named.
 	Email string
-	Name  string
-	// Card is the label of the break-glass card whose session made the
-	// request, or "". A card names no person: it holds exactly one role, the
-	// user role or a card role, Named is false, and the label must never be
-	// stored as an address.
+	// Name is Remote-User for a person.
+	Name string
+	// Card is the number of the break-glass card that made the request, from
+	// Remote-User after "card:", or "". A card names no person: it holds
+	// exactly one role, the user role or a card role, Named is false, and
+	// the number must never be stored as an address.
 	Card string
 	// Roles are the roles the person holds in this app, lower-cased, in the
 	// order sent. A request admitted by the gateway always holds at least
 	// one.
 	Roles []string
-	// Reader is the kind of reader the gateway admitted, from the signed
-	// assertion: person, network or card. It is empty when the assertion
-	// was not checked or did not verify.
+	// Reader is the kind of reader the sign-in service admitted, from
+	// Remote-Reader: person, network or card. It is empty for a person when
+	// the service sends no Remote-Reader, as one that admits people only
+	// may. With the signed assertion checked, it equals the assertion's
+	// reader claim.
 	Reader string
 	// Dev is true when the identity came from the local dev stand-in, which
 	// exists only in binaries built with the "dev" tag.
 	Dev bool
 }
+
+// The kinds of reader, as Remote-Reader names them (A3).
+const (
+	ReaderPerson  = "person"
+	ReaderNetwork = "network"
+	ReaderCard    = "card"
+)
 
 // Errors returned by FromRequest. Each means the request must be refused.
 var (
@@ -100,42 +113,70 @@ var (
 	ErrRepeatedHeader = errors.New("gateway: identity header sent more than once")
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
+	ErrBadReader      = errors.New("gateway: Remote-Reader does not agree with the other identity headers")
 )
 
-// cardPrefix marks a break-glass card's session in Remote-Email.
-const cardPrefix = "breakglass:"
+// cardPrefix marks a break-glass card in Remote-User (A3).
+const cardPrefix = "card:"
 
 // FromRequest parses the identity headers. It refuses a request that carries
-// more than one value for any of them, rather than picking one: Caddy sets
-// each exactly once, so a second value means something else added it.
+// more than one value for any of them, rather than picking one: the proxy
+// sets each exactly once, so a second value means something else added it.
 func FromRequest(r *http.Request) (Identity, error) {
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles} {
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderReader} {
 		if len(r.Header.Values(h)) > 1 {
 			return Identity{}, ErrRepeatedHeader
 		}
 	}
+	user := strings.TrimSpace(r.Header.Get(HeaderUser))
 	raw := strings.TrimSpace(r.Header.Get(HeaderEmail))
 	roles := strings.TrimSpace(r.Header.Get(HeaderRoles))
-	if raw == "" && roles == "" {
+	reader := strings.TrimSpace(r.Header.Get(HeaderReader))
+	isCard := len(user) >= len(cardPrefix) && strings.EqualFold(user[:len(cardPrefix)], cardPrefix)
+	switch {
+	case reader == ReaderNetwork:
+		// A network reader holds no role and names nobody (A3).
+		if user != "" || raw != "" || roles != "" {
+			return Identity{}, ErrBadReader
+		}
+		return Identity{Reader: ReaderNetwork}, nil
+	case reader == ReaderCard || isCard:
+		if reader != ReaderCard || !isCard || raw != "" {
+			return Identity{}, ErrBadReader
+		}
+		id, err := parseCard(strings.TrimSpace(user[len(cardPrefix):]), roles)
+		id.Reader = ReaderCard
+		return id, err
+	case reader != "" && reader != ReaderPerson:
+		return Identity{}, ErrBadReader
+	}
+	if raw == "" && roles == "" && user == "" {
 		if id, ok := devIdentity(r); ok {
 			return id, nil
 		}
 		return Identity{}, ErrNoIdentity
 	}
-	if len(raw) >= len(cardPrefix) && strings.EqualFold(raw[:len(cardPrefix)], cardPrefix) {
-		return parseCard(strings.TrimSpace(raw[len(cardPrefix):]), roles)
+	if raw == "" {
+		// A person is always named; only a network reader or a card
+		// arrives without an address, and each says so in Remote-Reader.
+		return Identity{}, ErrNoIdentity
 	}
-	return parse(strings.ToLower(raw), strings.TrimSpace(r.Header.Get(HeaderUser)), roles)
+	if strings.Contains(user, ":") {
+		// A value that contains a colon is never a person (A3).
+		return Identity{}, ErrBadReader
+	}
+	id, err := parse(strings.ToLower(raw), user, roles)
+	id.Reader = reader
+	return id, err
 }
 
-// parseCard reads a break-glass card's session. The gateway gives a card
+// parseCard reads a break-glass card. The sign-in service gives a card
 // exactly one role in the one app it opens: the user role, or one of the
-// app's card roles. More or fewer means the headers did not come from the
-// gateway.
+// app's card roles. More or fewer means the headers did not come from it.
 //
-// The label is accepted on the gateway's own rule for a card's label (no @,
-// comma or control character), so every card the gateway issues is read;
-// the gateway caps labels at 200 characters.
+// The card's number (Remote-User after "card:") is accepted on the gateway's
+// own rule for a card's name: no @, comma or control character, and at most
+// 200 characters.
 func parseCard(label, roles string) (Identity, error) {
 	if label == "" || utf8.RuneCountInString(label) > 200 || !utf8.ValidString(label) {
 		return Identity{}, ErrBadEmail

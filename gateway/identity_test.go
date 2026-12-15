@@ -22,8 +22,18 @@ func TestFromRequest(t *testing.T) {
 		}, Identity{Email: "ann@example.org", Name: "ann@example.org", Roles: []string{"user"}}, nil},
 		{"several roles, tidied", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {" Admin ,user,admin,"}},
 			Identity{Email: "a@x.org", Roles: []string{"admin", "user"}}, nil},
-		{"network, nobody signed in", map[string][]string{HeaderEmail: {""}, HeaderUser: {""}, HeaderRoles: {"user"}},
-			Identity{Roles: []string{"user"}}, nil},
+		{"person with Remote-Reader", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderUser: {"a@x.org"}, HeaderRoles: {"user"}, HeaderReader: {"person"}},
+			Identity{Email: "a@x.org", Name: "a@x.org", Roles: []string{"user"}, Reader: "person"}, nil},
+		{"network reader", map[string][]string{HeaderEmail: {""}, HeaderUser: {""}, HeaderRoles: {""}, HeaderReader: {"network"}},
+			Identity{Reader: "network"}, nil},
+		{"network reader with a role", map[string][]string{HeaderRoles: {"user"}, HeaderReader: {"network"}}, Identity{}, ErrBadReader},
+		{"network reader with an address", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderReader: {"network"}}, Identity{}, ErrBadReader},
+		{"the form before A3: no address, the user role", map[string][]string{HeaderEmail: {""}, HeaderUser: {""}, HeaderRoles: {"user"}},
+			Identity{}, ErrNoIdentity},
+		{"an unknown reader", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user"}, HeaderReader: {"robot"}}, Identity{}, ErrBadReader},
+		{"repeated reader", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user"}, HeaderReader: {"person", "person"}}, Identity{}, ErrRepeatedHeader},
+		{"a person whose Remote-User has a colon", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderUser: {"x:a@x.org"}, HeaderRoles: {"user"}}, Identity{}, ErrBadReader},
+		{"a person who says card", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user"}, HeaderReader: {"card"}}, Identity{}, ErrBadReader},
 		{"groups are ignored", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {"admin"}, HeaderRoles: {"user"}},
 			Identity{Email: "a@x.org", Roles: []string{"user"}}, nil},
 		{"nothing", map[string][]string{}, Identity{}, ErrNoIdentity},
@@ -34,23 +44,26 @@ func TestFromRequest(t *testing.T) {
 		{"not a role name", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user,a b"}}, Identity{}, ErrBadRole},
 		{"two @", map[string][]string{HeaderEmail: {"a@gmail.com@example.org"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
 		{"display name", map[string][]string{HeaderEmail: {"Ann <a@x.org>"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"break-glass card", map[string][]string{HeaderEmail: {"breakglass:Front desk cabinet"}, HeaderUser: {"breakglass:Front desk cabinet"}, HeaderRoles: {"user"}},
-			Identity{Card: "Front desk cabinet", Roles: []string{"user"}}, nil},
-		{"card prefix in capitals", map[string][]string{HeaderEmail: {"BreakGlass:ED"}, HeaderRoles: {"user"}},
-			Identity{Card: "ED", Roles: []string{"user"}}, nil},
-		{"card with a card role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"emergency"}},
-			Identity{Card: "ED", Roles: []string{"emergency"}}, nil},
-		{"card with an extra role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"user,admin"}}, Identity{}, ErrBadRole},
-		{"card without a label", map[string][]string{HeaderEmail: {"breakglass:"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"card label with a control character", map[string][]string{HeaderEmail: {"breakglass:a\x01b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"card label with a zero-width joiner", map[string][]string{HeaderEmail: {"breakglass:Room 4\u200dB"}, HeaderRoles: {"user"}},
-			Identity{Card: "Room 4\u200dB", Roles: []string{"user"}}, nil},
-		{"card label of 200 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 200)}, HeaderRoles: {"user"}},
-			Identity{Card: strings.Repeat("é", 200), Roles: []string{"user"}}, nil},
-		{"card label of 201 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 201)}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"card label with @", map[string][]string{HeaderEmail: {"breakglass:a@b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"card label with a comma", map[string][]string{HeaderEmail: {"breakglass:a,b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"card without roles", map[string][]string{HeaderEmail: {"breakglass:ED"}}, Identity{}, ErrNoIdentity},
+		{"break-glass card", map[string][]string{HeaderUser: {"card:Front desk cabinet"}, HeaderRoles: {"user"}, HeaderReader: {"card"}},
+			Identity{Card: "Front desk cabinet", Roles: []string{"user"}, Reader: "card"}, nil},
+		{"card prefix in capitals", map[string][]string{HeaderUser: {"CARD:ED"}, HeaderRoles: {"user"}, HeaderReader: {"card"}},
+			Identity{Card: "ED", Roles: []string{"user"}, Reader: "card"}, nil},
+		{"card with a card role", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:ED"}, HeaderRoles: {"emergency"}},
+			Identity{Card: "ED", Roles: []string{"emergency"}, Reader: "card"}, nil},
+		{"card with an extra role", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:ED"}, HeaderRoles: {"user,admin"}}, Identity{}, ErrBadRole},
+		{"card without a label", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a control character", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:a\x01b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a zero-width joiner", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:Room 4\u200dB"}, HeaderRoles: {"user"}},
+			Identity{Card: "Room 4\u200dB", Roles: []string{"user"}, Reader: "card"}, nil},
+		{"card label of 200 characters", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:" + strings.Repeat("é", 200)}, HeaderRoles: {"user"}},
+			Identity{Card: strings.Repeat("é", 200), Roles: []string{"user"}, Reader: "card"}, nil},
+		{"card label of 201 characters", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:" + strings.Repeat("é", 201)}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with @", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:a@b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a comma", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:a,b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card without Remote-Reader", map[string][]string{HeaderUser: {"card:ED"}, HeaderRoles: {"user"}}, Identity{}, ErrBadReader},
+		{"card with an address", map[string][]string{HeaderUser: {"card:ED"}, HeaderEmail: {"a@x.org"}, HeaderRoles: {"user"}, HeaderReader: {"card"}}, Identity{}, ErrBadReader},
+		{"the card form before A3", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card without roles", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:ED"}}, Identity{}, ErrNoIdentity},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -67,7 +80,7 @@ func TestFromRequest(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if got.Email != c.want.Email || got.Name != c.want.Name || got.Card != c.want.Card || !slices.Equal(got.Roles, c.want.Roles) {
+			if got.Email != c.want.Email || got.Name != c.want.Name || got.Card != c.want.Card || got.Reader != c.want.Reader || !slices.Equal(got.Roles, c.want.Roles) {
 				t.Fatalf("got %+v, want %+v", got, c.want)
 			}
 		})
@@ -85,7 +98,7 @@ func TestHasRole(t *testing.T) {
 	if (Identity{Email: "a@x.org"}).HasRole("user") {
 		t.Fatal("no roles satisfies nothing")
 	}
-	net := Identity{Roles: []string{"user"}}
+	net := Identity{Reader: ReaderNetwork}
 	if net.Named() || net.Domain() != "" || net.AtDomain("") {
 		t.Fatal("a network request names nobody")
 	}
