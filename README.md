@@ -1514,8 +1514,8 @@ back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.32
 
-Teams, the file-per-team layout, noticeboard events and declared resources
-have been removed. Three things fall to an app that used them.
+This section describes v0.33.0. In that release teams, the file-per-team layout,
+noticeboard events and declared resources have been removed. Three things fall to an app that used them.
 
 An app that kept its teams in rows, the default layout, holds every team's
 records in one database, told apart only by the team column. Removing the
