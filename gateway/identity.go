@@ -21,10 +21,14 @@
 //	               signs, whose claims repeat the headers above for this app
 //	               (see assertion.go)
 //
-// A sign-in service that does not send Remote-Reader, such as Authelia in
-// the standalone profile, admits people only, and the kit reads a request
-// with an address and no Remote-Reader as a person. A network reader or a
-// card is read only from an explicit Remote-Reader.
+// Backbar's sign-in service sends Remote-Reader on every admitted request,
+// and the proxy refuses a 2xx without it (A10.2), so a request without it
+// is refused. The one exception is a server whose sign-in service is
+// Authelia, which admits people only and sends no Remote-Reader. Such a
+// server sets GATEWAY_PROFILE=authelia for the app, and then a request
+// with an address and no Remote-Reader is read as a person. A network
+// reader or a card is read only from an explicit Remote-Reader, in either
+// profile.
 //
 // The headers are trustworthy only because the proxy is the sole way into
 // the container and the proxy replaces them. An app therefore reads them
@@ -41,6 +45,7 @@ import (
 	"errors"
 	"net/http"
 	"net/mail"
+	"os"
 	"regexp"
 	"strings"
 	"unicode"
@@ -119,6 +124,29 @@ var (
 // cardPrefix marks a break-glass card in Remote-User (A3).
 const cardPrefix = "card:"
 
+// EnvProfile names the setting that says which sign-in service fronts the
+// app. Empty means Backbar's own, which sends Remote-Reader on every
+// admitted request. ProfileAuthelia means Authelia, which admits people
+// only and sends no Remote-Reader.
+const (
+	EnvProfile      = "GATEWAY_PROFILE"
+	ProfileAuthelia = "authelia"
+)
+
+// readerOptional is true in the Authelia profile, where a request without
+// Remote-Reader is a person. It is read once, at start-up; a value other
+// than empty or authelia leaves it false, so the header stays required.
+var readerOptional = os.Getenv(EnvProfile) == ProfileAuthelia
+
+// setReaderOptional sets whether a missing Remote-Reader is read as a
+// person, as GATEWAY_PROFILE=authelia does, and returns a function that
+// restores the previous value. Only this package's tests call it.
+func setReaderOptional(v bool) (restore func()) {
+	prev := readerOptional
+	readerOptional = v
+	return func() { readerOptional = prev }
+}
+
 // FromRequest parses the identity headers. It refuses a request that carries
 // more than one value for any of them, rather than picking one: the proxy
 // sets each exactly once, so a second value means something else added it.
@@ -132,7 +160,12 @@ func FromRequest(r *http.Request) (Identity, error) {
 	raw := strings.TrimSpace(r.Header.Get(HeaderEmail))
 	roles := strings.TrimSpace(r.Header.Get(HeaderRoles))
 	reader := strings.TrimSpace(r.Header.Get(HeaderReader))
-	isCard := len(user) >= len(cardPrefix) && strings.EqualFold(user[:len(cardPrefix)], cardPrefix)
+	// A3 writes the prefix in lower case; a value that begins with any
+	// other case of it is still never a person, and is refused below.
+	isCard := strings.HasPrefix(user, cardPrefix)
+	if !isCard && len(user) >= len(cardPrefix) && strings.EqualFold(user[:len(cardPrefix)], cardPrefix) {
+		return Identity{}, ErrBadReader
+	}
 	switch {
 	case reader == ReaderNetwork:
 		// A network reader holds no role and names nobody (A3).
@@ -161,12 +194,16 @@ func FromRequest(r *http.Request) (Identity, error) {
 		// arrives without an address, and each says so in Remote-Reader.
 		return Identity{}, ErrNoIdentity
 	}
+	if reader == "" && !readerOptional {
+		// Only Authelia's profile sends a person without Remote-Reader.
+		return Identity{}, ErrBadReader
+	}
 	if strings.Contains(user, ":") {
 		// A value that contains a colon is never a person (A3).
 		return Identity{}, ErrBadReader
 	}
 	id, err := parse(strings.ToLower(raw), user, roles)
-	id.Reader = reader
+	id.Reader = ReaderPerson
 	return id, err
 }
 

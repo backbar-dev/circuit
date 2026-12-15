@@ -94,10 +94,10 @@ func UserOrNetwork() Level { return Level{k: kindUserOrNetwork, role: gateway.Ro
 // CardRole admits a break-glass card whose role is name, a card role the app
 // declares under roles in app.yaml with card: true. A card role is the
 // gateway's lowest tier: the path also admits anyone the gateway admits with
-// any ordinary role in the app, a request admitted by a network included.
-// So CardRole("emergency") admits the emergency card, a card holding the
-// user role, every signed-in holder of any of the app's ordinary roles, and
-// the organisation's network.
+// any ordinary role in the app. So CardRole("emergency") admits the
+// emergency card, a card holding the user role, and every signed-in holder
+// of any of the app's ordinary roles. It refuses a network reader, which A3
+// admits only on a route for user.
 //
 // A card names nobody, so handlers on these routes must work without an
 // address, as on UserOrNetwork routes. A card role is never held by a
@@ -163,9 +163,10 @@ func (l Level) Allows(id gateway.Identity) bool {
 				}
 			}
 			return false
-		default:
-			return networkReader(id)
 		}
+		// A3 admits a network reader only on a route for user, so a card
+		// role's route refuses one.
+		return false
 	case kindUserOrNetwork:
 		if id.IsCard() {
 			return len(id.Roles) == 1 && id.Roles[0] == gateway.RoleUser

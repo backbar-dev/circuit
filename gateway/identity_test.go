@@ -46,8 +46,8 @@ func TestFromRequest(t *testing.T) {
 		{"display name", map[string][]string{HeaderEmail: {"Ann <a@x.org>"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
 		{"break-glass card", map[string][]string{HeaderUser: {"card:Front desk cabinet"}, HeaderRoles: {"user"}, HeaderReader: {"card"}},
 			Identity{Card: "Front desk cabinet", Roles: []string{"user"}, Reader: "card"}, nil},
-		{"card prefix in capitals", map[string][]string{HeaderUser: {"CARD:ED"}, HeaderRoles: {"user"}, HeaderReader: {"card"}},
-			Identity{Card: "ED", Roles: []string{"user"}, Reader: "card"}, nil},
+		{"card prefix in capitals", map[string][]string{HeaderUser: {"CARD:ED"}, HeaderRoles: {"user"}, HeaderReader: {"card"}}, Identity{}, ErrBadReader},
+		{"a person whose Remote-User begins Card:", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderUser: {"Card:x"}, HeaderRoles: {"user"}}, Identity{}, ErrBadReader},
 		{"card with a card role", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:ED"}, HeaderRoles: {"emergency"}},
 			Identity{Card: "ED", Roles: []string{"emergency"}, Reader: "card"}, nil},
 		{"card with an extra role", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:ED"}, HeaderRoles: {"user,admin"}}, Identity{}, ErrBadRole},
@@ -73,6 +73,16 @@ func TestFromRequest(t *testing.T) {
 					r.Header.Add(k, v)
 				}
 			}
+			// A case that names a person without saying so is sent as
+			// Backbar's sign-in service sends it, with Remote-Reader:
+			// person.
+			want := c.want
+			if _, ok := c.headers[HeaderReader]; !ok && r.Header.Get(HeaderEmail) != "" {
+				r.Header.Set(HeaderReader, ReaderPerson)
+				if c.err == nil {
+					want.Reader = ReaderPerson
+				}
+			}
 			got, err := FromRequest(r)
 			if !errors.Is(err, c.err) {
 				t.Fatalf("err = %v, want %v", err, c.err)
@@ -80,10 +90,46 @@ func TestFromRequest(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if got.Email != c.want.Email || got.Name != c.want.Name || got.Card != c.want.Card || got.Reader != c.want.Reader || !slices.Equal(got.Roles, c.want.Roles) {
-				t.Fatalf("got %+v, want %+v", got, c.want)
+			if got.Email != want.Email || got.Name != want.Name || got.Card != want.Card || got.Reader != want.Reader || !slices.Equal(got.Roles, want.Roles) {
+				t.Fatalf("got %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// Backbar's sign-in service sends Remote-Reader on every admitted request
+// (A10.2), so a person without it is refused. Only in Authelia's profile
+// (GATEWAY_PROFILE=authelia), which admits people only, is a request with
+// an address and no Remote-Reader read as a person; a network reader or a
+// card still needs an explicit Remote-Reader there.
+func TestReaderRequiredOutsideAuthelia(t *testing.T) {
+	person := func() *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(HeaderEmail, "a@x.org")
+		r.Header.Set(HeaderUser, "a@x.org")
+		r.Header.Set(HeaderRoles, "user")
+		return r
+	}
+	if _, err := FromRequest(person()); !errors.Is(err, ErrBadReader) {
+		t.Fatalf("a person without Remote-Reader: %v, want ErrBadReader", err)
+	}
+	defer setReaderOptional(true)()
+	id, err := FromRequest(person())
+	if err != nil || id.Reader != ReaderPerson || id.Email != "a@x.org" {
+		t.Fatalf("in Authelia's profile: %+v, %v", id, err)
+	}
+	for name, h := range map[string]map[string]string{
+		"the form before A3":         {HeaderRoles: "user"},
+		"a card without the header":  {HeaderUser: "card:ED", HeaderRoles: "user"},
+		"a network reader's headers": {},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		for k, v := range h {
+			r.Header.Set(k, v)
+		}
+		if _, err := FromRequest(r); err == nil {
+			t.Errorf("in Authelia's profile, %s was accepted", name)
+		}
 	}
 }
 
@@ -134,31 +180,58 @@ func TestDevBuildAbsent(t *testing.T) {
 	}
 }
 
+// FuzzFromRequest sends all four identity headers, in either profile, and
+// checks that whatever FromRequest accepts is exactly one kind of reader,
+// in A3's form for that kind. (Adopted from the independent review of
+// #23.)
 func FuzzFromRequest(f *testing.F) {
-	f.Add("a@x.org", "user,admin", "")
-	f.Add("a@gmail.com@example.org", "admin", "")
-	f.Add("", "user", "")
-	f.Add("a@x.org", "user", "team-a")
-	f.Add("a@x.org", "user", "Team A")
-	f.Fuzz(func(t *testing.T, email, roles, team string) {
+	f.Add("a@x.org", "a@x.org", "user", "person", "", false)
+	f.Add("a@x.org", "a@x.org", "user,admin", "", "team-a", true)
+	f.Add("", "", "", "network", "", false)
+	f.Add("card:ED", "", "user", "card", "", false)
+	f.Add("breakglass:ED", "breakglass:ED", "user", "", "", true)
+	f.Add("", "", "user", "", "", true)
+	f.Add("CARD:ED", "", "user", "card", "", false)
+	f.Fuzz(func(t *testing.T, user, email, roles, reader, team string, authelia bool) {
+		defer setReaderOptional(authelia)()
 		r := httptest.NewRequest("GET", "/", nil)
-		r.Header.Set(HeaderEmail, email)
-		r.Header.Set(HeaderRoles, roles)
-		r.Header.Set(HeaderTenant, team)
+		r.Header[HeaderUser] = []string{user}
+		r.Header[HeaderEmail] = []string{email}
+		r.Header[HeaderRoles] = []string{roles}
+		r.Header[HeaderReader] = []string{reader}
+		r.Header[HeaderTenant] = []string{team}
 		id, err := FromRequest(r)
 		if err != nil {
 			return
-		}
-		if len(id.Roles) == 0 {
-			t.Fatal("accepted an identity with no role")
 		}
 		for _, role := range id.Roles {
 			if !RoleNameRe.MatchString(role) {
 				t.Fatalf("accepted role %q", role)
 			}
 		}
-		if id.Email != "" && id.Domain() == "" {
-			t.Fatalf("accepted address %q without a domain", id.Email)
+		rd := strings.TrimSpace(reader)
+		u := strings.TrimSpace(user)
+		switch id.Reader {
+		case ReaderNetwork:
+			if rd != ReaderNetwork || id.Named() || id.Card != "" || len(id.Roles) != 0 || id.Name != "" {
+				t.Fatalf("network reader %+v from %q %q %q %q", id, user, email, roles, reader)
+			}
+		case ReaderCard:
+			if rd != ReaderCard || id.Card == "" || id.Named() || len(id.Roles) != 1 || !strings.HasPrefix(u, cardPrefix) {
+				t.Fatalf("card %+v from %q %q %q %q", id, user, email, roles, reader)
+			}
+		case ReaderPerson:
+			if !id.Named() || id.Domain() == "" || len(id.Roles) == 0 || id.Card != "" || strings.Contains(id.Name, ":") {
+				t.Fatalf("person %+v from %q %q %q %q", id, user, email, roles, reader)
+			}
+			if rd != ReaderPerson && !(rd == "" && authelia) {
+				t.Fatalf("person read from Remote-Reader %q (Authelia profile %v)", reader, authelia)
+			}
+			if len(u) >= len(cardPrefix) && strings.EqualFold(u[:len(cardPrefix)], cardPrefix) {
+				t.Fatalf("a card's Remote-User was read as a person: %+v", id)
+			}
+		default:
+			t.Fatalf("accepted %+v with no kind of reader", id)
 		}
 	})
 }
@@ -171,6 +244,7 @@ func TestTeamHeadersIgnoredAndStripped(t *testing.T) {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set(HeaderEmail, "a@example.org")
 		r.Header.Set(HeaderRoles, "user")
+		r.Header.Set(HeaderReader, ReaderPerson)
 		for _, v := range teams {
 			r.Header.Add(header, v)
 		}

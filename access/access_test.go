@@ -34,7 +34,7 @@ func TestAllowsMatrix(t *testing.T) {
 	}{
 		{Role("user"), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, false}, {networkOld, false}, {card, false}, {emergency, false}, {none, false}}},
 		{Role("emergency"), []row{{emergency, false}, {user, false}}},
-		{CardRole("emergency"), []row{{emergency, true}, {otherCard, false}, {card, true}, {user, true}, {admin, true}, {editor, true}, {network, true}, {networkOld, false}, {networkAdmin, false}, {personWithCardRole, false}, {none, false}}},
+		{CardRole("emergency"), []row{{emergency, true}, {otherCard, false}, {card, true}, {user, true}, {admin, true}, {editor, true}, {network, false}, {networkOld, false}, {networkAdmin, false}, {personWithCardRole, false}, {none, false}}},
 		{Role("admin"), []row{{admin, true}, {both, true}, {user, false}, {editor, false}, {network, false}}},
 		{Role("Editor"), []row{{editor, true}, {admin, false}}},
 		{UserOrNetwork(), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, true}, {networkOld, false}, {card, true}, {emergency, false}, {networkAdmin, false}, {networkBoth, false}, {none, false}}},

@@ -483,3 +483,77 @@ func mustJSON(c signedid.Claims) []byte {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// FuzzVerifyBindsEveryHeader mints an assertion for each kind of reader,
+// sends any subset of the four identity headers with any values, in either
+// profile, and checks that Verify accepts only the headers the assertion
+// names, and that FromRequest then reads the kind the assertion names.
+// (Adopted from the independent review of #23.)
+func FuzzVerifyBindsEveryHeader(f *testing.F) {
+	k := signedid.FromSeed(bytes.Repeat([]byte{9}, 32))
+	type tc struct{ sub, roles, reader string }
+	toks := []tc{
+		{"ann@example.org", "user,admin", "person"},
+		{"", "", "network"},
+		{"card:ED", "user", "card"},
+		{"ann@example.org", "user", ""}, // no reader claim
+		{"card:ED", "user", "person"},   // a contradictory assertion
+		{"ann@example.org", "user", "network"},
+	}
+	var minted []string
+	for _, c := range toks {
+		cl := signedid.NewClaims("notes", c.sub, c.roles, c.reader, now)
+		cl.Jti = "fixed"
+		minted = append(minted, k.Mint(cl))
+	}
+	v, err := gateway.NewVerifier(gateway.VerifierOptions{Mode: gateway.AssertionEnforce, App: "notes",
+		Keys: gateway.KeySet{k.KID: k.Public()}, Now: clock})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(uint8(0), "ann@example.org", "ann@example.org", "user,admin", "person", uint8(15), false)
+	f.Add(uint8(0), "ann@example.org", "ann@example.org", "user,admin", "", uint8(7), true)
+	f.Add(uint8(1), "", "", "", "network", uint8(15), false)
+	f.Add(uint8(2), "card:ED", "", "user", "card", uint8(15), false)
+	f.Fuzz(func(t *testing.T, which uint8, user, email, roles, reader string, present uint8, authelia bool) {
+		defer gateway.SetReaderOptional(authelia)()
+		i := int(which) % len(toks)
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header[gateway.HeaderAssertion] = []string{minted[i]}
+		set := func(bit uint8, h, val string) {
+			if present&bit != 0 {
+				r.Header[h] = []string{val}
+			}
+		}
+		set(1, gateway.HeaderUser, user)
+		set(2, gateway.HeaderEmail, email)
+		set(4, gateway.HeaderRoles, roles)
+		set(8, gateway.HeaderReader, reader)
+		a, err := v.Verify(r)
+		if err != nil {
+			return
+		}
+		c := toks[i]
+		get := func(bit uint8, val string) string {
+			if present&bit != 0 {
+				return val
+			}
+			return ""
+		}
+		wantEmail := c.sub
+		if c.reader == "card" || c.reader == "network" {
+			wantEmail = ""
+		}
+		if get(1, user) != c.sub || get(2, email) != wantEmail || get(4, roles) != c.roles {
+			t.Fatalf("token %d accepted headers user=%q email=%q roles=%q", i, get(1, user), get(2, email), get(4, roles))
+		}
+		hr := get(8, reader)
+		if hr != c.reader && !(authelia && c.reader == "person" && present&8 == 0) {
+			t.Fatalf("token %d (reader %q) accepted Remote-Reader %q present=%v (Authelia profile %v)", i, c.reader, hr, present&8 != 0, authelia)
+		}
+		// Whatever Verify accepts, FromRequest must read as the claim's kind.
+		if id, err := gateway.FromRequest(r); err == nil && id.Reader != a.Reader {
+			t.Fatalf("token %d: FromRequest read %q, the assertion says %q", i, id.Reader, a.Reader)
+		}
+	})
+}

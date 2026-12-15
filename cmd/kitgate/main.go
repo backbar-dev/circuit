@@ -157,7 +157,7 @@ type level struct {
 	// role and the app also opens to a request with nobody signed in.
 	network bool
 	// card is true for CardRole: the gateway's lowest tier, which also
-	// admits every holder of an ordinary role and a network.
+	// admits every holder of an ordinary role, but no network reader (A3).
 	card bool
 }
 
@@ -628,8 +628,13 @@ func (t *tester) testNetwork() {
 			continue
 		}
 		switch {
-		case l.kind == "public" || l.network || l.card:
+		case l.kind == "public" || l.network:
 			t.check(admittedBy(r), "%s %s (%s) from inside the network: got %s, want the app to answer", rt.method, path, rt.level, describe(r))
+		case l.card:
+			// A3 admits a network reader only on a route for user, so a
+			// card role's route refuses one, at the gateway or in the app.
+			t.check(gatewayRefused(r) || r.status == http.StatusForbidden,
+				"%s %s (%s) from inside the network: got %s, want it refused", rt.method, path, rt.level, describe(r))
 		case l.role == "user":
 			t.check(r.status == http.StatusForbidden && !gatewayRefused(r),
 				"%s %s (%s) from inside the network: got %s, want the gateway to pass it and the app to refuse it with 403", rt.method, path, rt.level, describe(r))

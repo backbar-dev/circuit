@@ -108,6 +108,7 @@ func do(rt http.Handler, method, path string, id ident, extra map[string]string)
 		r.Header.Set(gateway.HeaderEmail, id.email)
 		r.Header.Set(gateway.HeaderUser, id.email)
 		r.Header.Set(gateway.HeaderRoles, id.roles)
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 	}
 	if method != "GET" {
 		r.Header.Set("Origin", origin)
@@ -582,7 +583,7 @@ func TestCardRoleAccess(t *testing.T) {
 		{"/c/x", emergency, 200},
 		{"/c/x", user, 200},
 		{"/c/x", reviewer, 200},
-		{"/c/x", network, 200},
+		{"/c/x", network, 403}, // A3 admits a network reader only for user
 		{"/c/x", card, 200},
 		{"/c/x", anon, 401},
 		{"/votes", emergency, 403},
@@ -648,6 +649,7 @@ func TestTeamHeadersAndClaimsAreIgnored(t *testing.T) {
 			r.Header.Set(gateway.HeaderEmail, "u@example.net")
 			r.Header.Set(gateway.HeaderUser, "u@example.net")
 			r.Header.Set(gateway.HeaderRoles, "user")
+			r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 			base, err := json.Marshal(signedid.NewClaims("notes", "u@example.net", "user", "person", time.Now()))
 			if err != nil {
 				t.Fatal(err)
@@ -691,6 +693,7 @@ func TestRemovedTeamSettingsAreRefused(t *testing.T) {
 		r.Header.Set(gateway.HeaderEmail, "u@example.net")
 		r.Header.Set(gateway.HeaderUser, "u@example.net")
 		r.Header.Set(gateway.HeaderRoles, "user")
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 		w := httptest.NewRecorder()
 		rt.ServeHTTP(w, r)
 		return w.Code

@@ -176,9 +176,9 @@ type Assertion struct {
 // A claim absent from the assertion binds its header to empty.
 // Remote-Email and Remote-Reader are bound in Verify: Remote-Email to sub
 // for a person, and to empty for a card or a network reader, which have no
-// address (A3); Remote-Reader to the reader claim, except that a person's
-// request may leave Remote-Reader out, as a sign-in service that admits
-// people only does.
+// address (A3); Remote-Reader to the reader claim, except that in
+// Authelia's profile (GATEWAY_PROFILE=authelia) a person's request may
+// leave Remote-Reader out.
 //
 // The team and tenant claims of the releases before teams were removed have
 // no row and are never read: like any other claim the verifier does not
@@ -630,10 +630,18 @@ func (v *Verifier) Verify(r *http.Request) (Assertion, error) {
 	if err := bind(HeaderEmail, email); err != nil {
 		return Assertion{}, err
 	}
-	if !(a.Reader == ReaderPerson && len(r.Header.Values(HeaderReader)) == 0) {
-		if _, ok := claims["reader"]; ok && a.Reader == "" {
+	// Every assertion names its reader, except one from Authelia's
+	// profile, which admits people only; there an assertion without the
+	// claim is a person's.
+	if a.Reader == "" {
+		if _, ok := claims["reader"]; ok || !readerOptional {
 			return Assertion{}, ErrAssertionMalformed
 		}
+		a.Reader = ReaderPerson
+	}
+	// Only in Authelia's profile may a person's request leave Remote-Reader
+	// out; everywhere else it is bound to the claim like the others.
+	if !(readerOptional && a.Reader == ReaderPerson && len(r.Header.Values(HeaderReader)) == 0) {
 		if err := bind(HeaderReader, a.Reader); err != nil {
 			return Assertion{}, err
 		}

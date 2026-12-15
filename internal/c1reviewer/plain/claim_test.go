@@ -56,6 +56,7 @@ func plainSigned(k signedid.Key, rawTeam string) *http.Request {
 	r.Header.Set(gateway.HeaderUser, "ann@example.org")
 	r.Header.Set(gateway.HeaderEmail, "ann@example.org")
 	r.Header.Set(gateway.HeaderRoles, "user")
+	r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 	r.Header.Set(gateway.HeaderAssertion, k.MintRaw(`{"alg":"EdDSA","typ":"JWT","kid":"`+k.KID+`"}`, b))
 	return r
 }

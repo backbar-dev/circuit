@@ -201,12 +201,18 @@ func TestReviewerRoleColumn(t *testing.T) {
 func TestReviewerCardRoleColumn(t *testing.T) {
 	src := "| Action | Owner | Another person | Moderator | Not signed in | Network | Break-glass card | Night desk | Route |\n" +
 		"|---|---|---|---|---|---|---|---|---|\n" +
-		"| Board `desk.board` | yes | yes | yes | no | yes | yes | yes | `GET /desk` |\n"
+		"| Board `desk.board` | yes | yes | yes | no | no | yes | yes | `GET /desk` |\n"
 	if p := check(t, src, "GET /desk card role night\n", testkit.RouteOptions{}); len(p) != 0 {
 		t.Errorf("card role night drew problems: %q", p)
 	}
 	if p := check(t, src, "GET /desk role user\n", testkit.RouteOptions{}); !mention(p, "GET /desk", "role user") {
-		t.Errorf("role user refuses the network and both cards, yet drew no problem: %q", p)
+		t.Errorf("role user refuses both cards, yet drew no problem: %q", p)
+	}
+	// A3 admits a network reader only on a route for user, so a card role
+	// refuses one.
+	net := strings.Replace(src, "| no | no | yes | yes |", "| no | yes | yes | yes |", 1)
+	if p := check(t, net, "GET /desk card role night\n", testkit.RouteOptions{}); !mention(p, "GET /desk", "refuses Network") {
+		t.Errorf("card role night allows the network, yet drew no problem: %q", p)
 	}
 }
 

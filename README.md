@@ -47,7 +47,7 @@ app should be built some other way.
 
 | Package | What it does |
 |---|---|
-| `gateway` | Reads `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` into an `Identity`, in the forms `backbar.yaml` version 1 gives them (A3): a person, a network reader with no user, address or role, and a card as `card:` and its number in `Remote-User`. Refuses a repeated or malformed header, and headers that disagree with `Remote-Reader`. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
+| `gateway` | Reads `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` into an `Identity`, in the forms `backbar.yaml` version 1 gives them (A3): a person, a network reader with no user, address or role, and a card as `card:` and its number in `Remote-User`. Refuses a repeated or malformed header, headers that disagree with `Remote-Reader`, and a request without `Remote-Reader` unless `GATEWAY_PROFILE=authelia`. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
 | `access` | The five access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, caps the requests answered at once with a fast 503 beyond it, and generates the app's `.caddy` snippet from the route list. |
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, and `Limiter` with `AddrKey` limits a public form by it. |
@@ -84,7 +84,7 @@ app should be built some other way.
 | `access.Webhook(reason)` | `strip_public` | A delivery with a valid signature; no identity |
 | `access.Role(name)` | `import role "<app>" "<name>"` | A signed-in person who holds the role in the app; any of the app's roles satisfies `user` |
 | `access.UserOrNetwork()` | `import role "<app>" "user"` | Whoever `Role("user")` admits, and also a request with no address: one admitted by a network that holds the app's user role, or a break-glass card holding the user role |
-| `access.CardRole(name)` | `import role "<app>" "<name>"` | A break-glass card holding the card role or the user role, anyone holding any of the app's ordinary roles, and a network that holds the user role |
+| `access.CardRole(name)` | `import role "<app>" "<name>"` | A break-glass card holding the card role or the user role, and anyone holding any of the app's ordinary roles. A network reader is refused, because A3 admits one only on a route for `user` |
 
 Every app has the `user` role and needs it on at least one route. Any other
 role is declared under `roles` in `app.yaml`, with the label the gateway's
@@ -116,7 +116,7 @@ A card holds either the user role, which opens the pages registered with
 registered with `access.CardRole("emergency")`. The gateway gives a card role
 only to cards, and the generated snippet marks it with
 `# scaffold-card-roles:`. A card role is the lowest tier: its pages also
-admit everyone holding an ordinary role in the app and the organisation's network,
+admit everyone holding an ordinary role in the app, but not a network reader,
 so a card with a card role reaches exactly those pages and nothing else.
 
 ```yaml
@@ -1594,6 +1594,17 @@ the sign-in service of the same matched release.
 - **A card** arrives with `Remote-User: card:<number>`, no address and
   `Remote-Reader: card`. `id.Card` holds the number. The `breakglass:` form
   in `Remote-Email` is refused.
+- **`Remote-Reader` is required.** Backbar's sign-in service sends it on
+  every admitted request, and a request without it is refused, as is an
+  assertion without a `reader` claim. A server whose sign-in service is
+  Authelia, which admits people only and sends no `Remote-Reader`, sets
+  `GATEWAY_PROFILE=authelia` for the app; then a request with an address and
+  no `Remote-Reader` is read as a person. A network reader or a card always
+  needs an explicit `Remote-Reader`.
+- **`access.CardRole` refuses a network reader**, because A3 admits one only
+  on a route for `user`.
+- **A card's prefix is `card:` in lower case.** A `Remote-User` that begins
+  with another case of it is refused.
 - **The egress proxy** is named by `EGRESS_PROXY_ADDRESS`, which the
   platform supplies, in place of `VPS_EGRESS_PROXY`.
 
