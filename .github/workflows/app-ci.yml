@@ -111,6 +111,13 @@ jobs:
           BASE: ${{ github.base_ref || github.event.repository.default_branch }}
         run: |
           go run "github.com/backbar-dev/circuit/cmd/kitlint@${KIT_TOOLS}" all -upstream -min-kit "$MIN_KIT" -base "origin/${BASE}" .
+      # An app with backbar.yaml declares each route there, and the proxy
+      # enforces the file, not the code. circuit routes compares the routes
+      # the app registers with the file and fails on any difference, so the
+      # two cannot drift apart.
+      - name: The routes agree with backbar.yaml (circuit routes)
+        if: hashFiles('backbar.yaml') != ''
+        run: go run "github.com/backbar-dev/circuit/cmd/circuit@${KIT_TOOLS}" routes -check .
       # An app that declares vps-scaffold.deploy.migration: compatible
       # promises that the previous release still works on this release's
       # migrations, because a failed deploy rolls back to it. kitcompat runs

@@ -1,0 +1,12 @@
+backbar: 1
+name: notices
+title: Notices
+site: { subdomain: notices, port: 8080, health: { path: /healthz } }
+data: { class: none }
+roles:
+  - { name: editor, label: Editor }
+routes:
+  - { path: /, methods: [GET], who: public }
+  - { path: /board, methods: [GET], who: user, readers: [person, network] }
+  - { path: /notices/**, methods: [GET], who: user }
+  - { path: /notices/*/approve, methods: [POST], who: editor }

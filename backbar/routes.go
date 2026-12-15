@@ -1,0 +1,303 @@
+package backbar
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/backbar-dev/circuit/access"
+	"github.com/backbar-dev/circuit/router"
+)
+
+// methodOrder is A2.3's order of methods, which FromRouter writes.
+var methodOrder = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+
+func methodRank(m string) int {
+	for i, x := range methodOrder {
+		if x == m {
+			return i
+		}
+	}
+	return len(methodOrder)
+}
+
+// FromRouter writes the routes a router registered in A3's form, so that an
+// author can check them against backbar.yaml. cardPages maps each card
+// page's path to its label, as the routes in backbar.yaml give them.
+//
+// A ServeMux pattern becomes an A3 pattern segment by segment: {name}
+// becomes *, a final {name...} or a final slash becomes **, a final {$} is
+// dropped, and / alone becomes /**. A route registered without a method
+// allows all six of A2.3's methods. Each level becomes a who:
+//
+//	access.Public        who: public
+//	access.Webhook       who: webhook
+//	access.Role(r)       who: r
+//	access.UserOrNetwork who: user, readers: [person, network]
+//	access.CardRole(r)   who: r
+//
+// A card page also admits card readers and carries its label.
+//
+// The router's own GET /healthz is left out: the container's health check
+// calls it directly and never through the proxy (A3), so it need not be
+// declared. Routes that come out with the same pattern, who and readers are
+// written as one, with their methods together.
+func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, error) {
+	type key struct{ path, who, readers, card string }
+	merged := map[key]map[string]bool{}
+	var problems []string
+	for _, r := range routes {
+		if r.Method == "GET" && r.Path == "/healthz" && r.Level.Anonymous() && !r.Level.IsWebhook() {
+			continue
+		}
+		p, err := a3Pattern(r.Path)
+		if err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		methods, err := a3Methods(r.Method)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", r.Pattern, err))
+			continue
+		}
+		who, readers := whoOf(r.Level)
+		label, card := cardPages[p]
+		if card {
+			if !r.Level.AdmitsCards() {
+				problems = append(problems, fmt.Sprintf("%s: %s is a card page, but its level %s does not admit cards", r.Pattern, p, r.Level))
+				continue
+			}
+			if strings.Contains(p, "*") || len(methods) != 1 || methods[0] != "GET" {
+				problems = append(problems, fmt.Sprintf("%s: a card page must be an exact GET route", r.Pattern))
+				continue
+			}
+			readers = append(readers, ReaderCard)
+		}
+		k := key{p, who, strings.Join(readers, ","), label}
+		if merged[k] == nil {
+			merged[k] = map[string]bool{}
+		}
+		for _, m := range methods {
+			merged[k][m] = true
+		}
+	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("the routes cannot be written in A3's form:\n  %s", strings.Join(problems, "\n  "))
+	}
+	out := make([]Route, 0, len(merged))
+	for k, ms := range merged {
+		r := Route{Path: k.path, Who: k.who, Readers: strings.Split(k.readers, ","), CardPage: k.card}
+		for m := range ms {
+			r.Methods = append(r.Methods, m)
+		}
+		sort.Slice(r.Methods, func(i, j int) bool { return methodRank(r.Methods[i]) < methodRank(r.Methods[j]) })
+		out = append(out, r)
+	}
+	sortRoutes(out)
+	return out, nil
+}
+
+func sortRoutes(rs []Route) {
+	sort.Slice(rs, func(i, j int) bool {
+		if rs[i].Path != rs[j].Path {
+			return rs[i].Path < rs[j].Path
+		}
+		if rs[i].Who != rs[j].Who {
+			return rs[i].Who < rs[j].Who
+		}
+		return methodRank(rs[i].Methods[0]) < methodRank(rs[j].Methods[0])
+	})
+}
+
+func whoOf(l access.Level) (who string, readers []string) {
+	switch {
+	case l.IsWebhook():
+		return WhoWebhook, []string{ReaderPerson}
+	case l.Anonymous():
+		return WhoPublic, []string{ReaderPerson}
+	case l.AdmitsCards() && !l.IsCardRole(): // access.UserOrNetwork
+		return WhoUser, []string{ReaderPerson, ReaderNetwork}
+	}
+	return l.RoleName(), []string{ReaderPerson}
+}
+
+func a3Methods(m string) ([]string, error) {
+	switch m {
+	case "":
+		return append([]string(nil), methodOrder...), nil
+	case "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+		return []string{m}, nil
+	case "HEAD":
+		return nil, fmt.Errorf("register GET, which A3 counts as GET and HEAD, rather than HEAD alone")
+	}
+	return nil, fmt.Errorf("A3 has no method %s", m)
+}
+
+// a3Pattern turns a ServeMux path into an A3 pattern.
+func a3Pattern(path string) (string, error) {
+	switch path {
+	case "/":
+		return "/**", nil
+	case "/{$}":
+		return "/", nil
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	var out []string
+	for i, s := range parts {
+		last := i == len(parts)-1
+		switch {
+		case last && s == "":
+			out = append(out, "**") // a final slash covers the subtree
+		case last && s == "{$}":
+			// an exact path; A3 ignores a final slash
+		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "...}"):
+			out = append(out, "**")
+		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}"):
+			out = append(out, "*")
+		case s == "":
+			return "", fmt.Errorf("%s has an empty segment", path)
+		case strings.ContainsAny(s, "{}"):
+			return "", fmt.Errorf("%s has a wildcard inside a segment", path)
+		case s != strings.ToLower(s):
+			return "", fmt.Errorf("%s has capital letters; A3 writes every literal segment in lower case", path)
+		default:
+			out = append(out, s)
+		}
+	}
+	p := "/" + strings.Join(out, "/")
+	if strings.HasPrefix(p, "/_backbar/") || p == "/_backbar" {
+		return "", fmt.Errorf("%s is under /_backbar, which the sign-in service keeps", path)
+	}
+	if !a3PatternRe.MatchString(p) {
+		return "", fmt.Errorf("%s holds a character or segment that an A3 pattern does not allow: letters, digits and - . _ ~ only, and no . or .. segment", path)
+	}
+	return p, nil
+}
+
+// a3PatternRe is the schema's $defs/pattern.
+var a3PatternRe = regexp.MustCompile(`^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\.[a-z0-9_~-][a-z0-9._~-]*|\.\.[a-z0-9._~-]+|\*))*(/\*\*|/\*(\.[a-z0-9_~-]+)+)?$`)
+
+// CardPages returns the card page labels the file declares, by path, for
+// FromRouter.
+func (f *File) CardPages() map[string]string {
+	out := map[string]string{}
+	for _, r := range f.Routes {
+		if r.CardPage != "" {
+			out[r.Path] = r.CardPage
+		}
+	}
+	return out
+}
+
+// CompareRoutes lists every difference between the routes backbar.yaml
+// declares and the routes the app registers, one line each, by pattern and
+// method. It compares who, readers and the card page; max_body, download
+// and websocket are the proxy's, and the router does not know them.
+func CompareRoutes(declared, registered []Route) []string {
+	type at struct{ path, method string }
+	type rule struct{ who, readers, card string }
+	index := func(rs []Route) map[at]rule {
+		m := map[at]rule{}
+		for _, r := range rs {
+			readers := append([]string(nil), r.Readers...)
+			if len(readers) == 0 {
+				readers = []string{ReaderPerson}
+			}
+			sort.Strings(readers)
+			for _, meth := range r.Methods {
+				m[at{r.Path, meth}] = rule{r.Who, strings.Join(readers, ","), r.CardPage}
+			}
+		}
+		return m
+	}
+	d, g := index(declared), index(registered)
+	var keys []at
+	for k := range d {
+		keys = append(keys, k)
+	}
+	for k := range g {
+		if _, ok := d[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].path != keys[j].path {
+			return keys[i].path < keys[j].path
+		}
+		return methodRank(keys[i].method) < methodRank(keys[j].method)
+	})
+	var out []string
+	for _, k := range keys {
+		dr, inD := d[k]
+		gr, inG := g[k]
+		switch {
+		case !inG:
+			out = append(out, fmt.Sprintf("%s %s: backbar.yaml declares it for %s, and the app registers no such route", k.method, k.path, dr.who))
+		case !inD:
+			out = append(out, fmt.Sprintf("%s %s: the app registers it for %s, and backbar.yaml does not declare it", k.method, k.path, gr.who))
+		case dr != gr:
+			out = append(out, fmt.Sprintf("%s %s: backbar.yaml says who %s, readers [%s]%s; the app says who %s, readers [%s]%s",
+				k.method, k.path, dr.who, dr.readers, cardNote(dr.card), gr.who, gr.readers, cardNote(gr.card)))
+		}
+	}
+	return out
+}
+
+func cardNote(label string) string {
+	if label == "" {
+		return ""
+	}
+	return ", card page " + label
+}
+
+// CheckRouter compares the routes rt registers with the routes f declares,
+// and returns an error that lists every difference. An app's test calls it,
+// so that a route added in code and not in backbar.yaml, or the other way
+// round, fails the build:
+//
+//	f, err := backbar.LoadDir("../..")
+//	...
+//	if err := backbar.CheckRouter(srv.Routes(), f); err != nil {
+//		t.Fatal(err)
+//	}
+func CheckRouter(rt *router.Router, f *File) error {
+	got, err := FromRouter(rt.Routes(), f.CardPages())
+	if err != nil {
+		return err
+	}
+	if diff := CompareRoutes(f.Routes, got); len(diff) > 0 {
+		return fmt.Errorf("the app's routes differ from backbar.yaml:\n  %s", strings.Join(diff, "\n  "))
+	}
+	return nil
+}
+
+// FormatRoutes writes routes as backbar.yaml's routes key, one route to a
+// line in YAML's flow form, as A2.4 writes them. readers is left out when
+// it is [person], the default.
+func FormatRoutes(routes []Route) string {
+	var b strings.Builder
+	b.WriteString("routes:\n")
+	for _, r := range routes {
+		fmt.Fprintf(&b, "  - { path: %s, methods: [%s], who: %s", r.Path, strings.Join(r.Methods, ", "), r.Who)
+		if !(len(r.Readers) == 1 && r.Readers[0] == ReaderPerson) && len(r.Readers) > 0 {
+			fmt.Fprintf(&b, ", readers: [%s]", strings.Join(r.Readers, ", "))
+		}
+		if r.CardPage != "" {
+			q, _ := json.Marshal(r.CardPage)
+			fmt.Fprintf(&b, ", card_page: %s", q)
+		}
+		if r.MaxBody != "" {
+			fmt.Fprintf(&b, ", max_body: %s", r.MaxBody)
+		}
+		if r.Download {
+			b.WriteString(", download: true")
+		}
+		if r.WebSocket {
+			b.WriteString(", websocket: true")
+		}
+		b.WriteString(" }\n")
+	}
+	return b.String()
+}

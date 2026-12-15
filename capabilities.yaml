@@ -296,6 +296,19 @@ capabilities:
       - internal/jsonschema/jsonschema_test.go
     docs: [README.md]
 
+  - id: circuit.routes-command
+    name: The app's routes in backbar.yaml's form
+    kind: capability
+    summary: circuit routes prints the routes an app registers in backbar.yaml's form, and with -check, as in the app CI, fails when the code and the file differ; an app's own test can call backbar.CheckRouter for the same comparison.
+    aka: [circuit routes, route check, routes key, A3]
+    code:
+      - cmd/circuit
+      - backbar/routes.go
+    tests:
+      - cmd/circuit/main_test.go
+      - backbar/routes_test.go
+    docs: [README.md]
+
   - id: circuit.lifecycle-header
     name: Lifecycle stages and the release header
     kind: capability
