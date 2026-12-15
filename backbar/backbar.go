@@ -697,22 +697,19 @@ func (f *File) check() []string {
 // allMethods is A2.3's list, which [any] stands for.
 var allMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
-// MaxRoutes is the most routes a file may declare. The overlap rules
-// compare every pair of patterns, and 512 is far beyond any app's need.
+// MaxRoutes is the most routes a file may declare. The rules compare every
+// pair of patterns, and 512 is far beyond any app's need.
 const MaxRoutes = 512
 
-// checkPatterns applies A3's overlap rules, which compare routes with each
-// other (revision 11, "Overlap"):
-//   - two patterns meet, and one contains the other, only as written,
-//     with no case folding and no format suffix (addendum 1);
-//   - two patterns that one path could match are allowed only when one
-//     contains the other;
+// checkPatterns applies A3's rules on patterns, which compare routes with
+// each other (revision 15):
+//   - each pattern is an address, a folder or a wildcard route, of at most
+//     16 segments;
 //   - no method is allowed by two routes on one pattern, where [any]
 //     includes every method (GET includes HEAD, which is not declared);
-//   - the class rule (revision 13, with addendum 1's direction): no path in
-//     a route's class, requested with a method the route allows or with
-//     POST, is answered by a route that admits more (class.go). It is
-//     applied once the other rules pass.
+//   - once those pass, the three rules of class.go: a role changes only at
+//     a folder or an address, names that differ only in a suffix share one
+//     rule, and a POST is no more open than the route around it.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }
@@ -722,8 +719,7 @@ func checkPatterns(routes []Route) []string {
 	}
 
 	type group struct {
-		role, open bool              // some route is for a role; some is public or webhook
-		methods    map[string]*Route // method -> its route
+		methods map[string]*Route // method -> its route
 	}
 	groups := map[string]*group{}
 	var order []string
@@ -734,11 +730,6 @@ func checkPatterns(routes []Route) []string {
 			g = &group{methods: map[string]*Route{}}
 			groups[r.Path] = g
 			order = append(order, r.Path)
-		}
-		if r.Who == WhoPublic || r.Who == WhoWebhook {
-			g.open = true
-		} else {
-			g.role = true
 		}
 		methods := r.Methods
 		if len(methods) == 1 && methods[0] == "any" {
@@ -752,30 +743,13 @@ func checkPatterns(routes []Route) []string {
 			g.methods[m] = r
 		}
 	}
-	type parsed struct {
-		pattern
-		role, open bool
-	}
-	ps := make([]parsed, 0, len(order))
 	for _, p := range order {
-		g := groups[p]
-		pp, err := parsePattern(p, g.role)
-		if err != nil {
+		if err := checkPatternSyntax(p); err != nil {
 			bad("%v", err)
-			continue
-		}
-		ps = append(ps, parsed{pp, g.role, g.open})
-	}
-	for i := range ps {
-		for j := i + 1; j < len(ps); j++ {
-			a, b := ps[i], ps[j]
-			if meets(a.pattern, b.pattern) && !within(a.pattern, b.pattern) && !within(b.pattern, a.pattern) {
-				bad("%s and %s: one path could match both, and neither pattern contains the other", a.text, b.text)
-			}
 		}
 	}
 	if len(probs) == 0 {
-		probs = append(probs, checkClasses(routes, admitsEvery)...)
+		probs = checkRules(routes, admitsEvery)
 	}
 	return probs
 }

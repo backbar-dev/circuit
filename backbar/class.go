@@ -2,52 +2,38 @@ package backbar
 
 import (
 	"fmt"
-	"math"
 	"regexp"
 	"sort"
 	"strings"
 )
 
-// The class rule (revision 13, A3, with addendum 1's J1 direction).
+// The route rules of revision 15 (A3, option C).
 //
-// Rails, Express and several other frameworks route a path, the same path
-// with a format suffix, and either with one final slash, to one action. A
-// route's class is every path its pattern reaches in that way. No path in a
-// route's class, requested with a method the route allows or with POST, may
-// be answered by a route that admits more than the first route: the first
-// route must admit every request that the answering route admits.
+// A request's owner is the address it names, if a route declares that
+// address; otherwise the deepest folder it falls under; otherwise a
+// wildcard route in no folder. The owner's routes decide its role, so the
+// file check needs no probes and no budget. It compares patterns segment by
+// segment, with three rules:
 //
-// This file ports the file check of the bench's render13.py as addendum 2
-// fixed it, which is the reference: the proxy's matching forms and order,
-// and the pairwise check. The check takes the routes two at a time, builds
-// probe paths from the two patterns' own literals, with no cap, in lower
-// and upper case, and asks which route the proxy's order gives each probe.
-// Its work is counted, each pair's probes before any is built, and a file
-// whose count passes ClassBudget is refused. Addendum 3 adds three whole-
-// segment spellings of case and a limit of 16 segments to a pattern.
+//  1. A role changes only at a folder or an address. Two routes whose
+//     patterns can name the same path have the same who, readers and check,
+//     unless both are folders, or one is an address that admits no more
+//     than the other route or that the other route contains as written.
+//  2. Addresses and folders in one folder whose names have the same stem
+//     share one who, readers and check.
+//  3. A route that allows POST admits no more than any route on its
+//     pattern, or on a folder that contains it, which allows another
+//     method.
+//
+// This file ports the file check of the bench's render15.py, which is the
+// reference.
 
-// unreserved is the set of characters an open pattern's wildcards cover.
-const unreserved = `A-Za-z0-9._~-`
+// MaxSegments is the most segments a pattern may have (A3).
+const MaxSegments = 16
 
-// litRe is a literal for a regular expression, with each dot made literal.
-func litRe(s string) string { return strings.ReplaceAll(s, ".", "[.]") }
-
-// foldRe is a literal that matches any ASCII case.
-func foldRe(s string) string {
-	var b strings.Builder
-	for _, c := range s {
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
-			lo, up := strings.ToLower(string(c)), strings.ToUpper(string(c))
-			b.WriteString("[" + lo + up + "]")
-		case c == '.':
-			b.WriteString("[.]")
-		default:
-			b.WriteRune(c)
-		}
-	}
-	return b.String()
-}
+// segText is a literal segment: lower case, from letters, digits and
+// - . _ ~.
+var segText = regexp.MustCompile(`^[a-z0-9._~-]+$`)
 
 // segsOf splits a pattern or path into its segments; "/" has none.
 func segsOf(p string) []string {
@@ -57,58 +43,68 @@ func segsOf(p string) []string {
 	return strings.Split(strings.Trim(p, "/"), "/")
 }
 
-// formRe is the proxy's matching form for a route's pattern (render13.py's
-// form). An open route matches its exact case, and its wildcards cover only
-// unreserved characters. A role route folds ASCII case, and its final
-// literal, or the base of its final **, also covers a format suffix.
-func formRe(p string, open, suffix bool) string {
-	const q = `([?].*)?$`
-	if p == "/" {
-		return "^/" + q
-	}
-	segs := segsOf(p)
-	out := ""
-	for i, s := range segs {
-		last := i == len(segs)-1
-		switch {
-		case s == "**":
-			switch {
-			case open:
-				return "^" + out + `(/[` + unreserved + `]+)*/?` + q
-			case out != "" && suffix:
-				return "^" + out + `([.][^/?]*/?|/[^?]*)?` + q
-			default:
-				return "^" + out + `(/[^?]*)?` + q
-			}
-		case s == "*":
-			if open {
-				out += `/[` + unreserved + `]+`
-			} else {
-				out += `/[^/?]+`
-			}
-		case strings.HasPrefix(s, "*.") && last:
-			if open {
-				out += `/[` + unreserved + `]*` + litRe(s[1:])
-			} else {
-				out += `/[^/?]*` + foldRe(s[1:])
-			}
-		default:
-			if open {
-				out += "/" + litRe(s)
-			} else {
-				out += "/" + foldRe(s)
-				if last && suffix {
-					out += `([.][^/?]*)?`
-				}
+// The three shapes of a pattern.
+const (
+	shapeAddress  = "address"  // literal segments, or / itself
+	shapeFolder   = "folder"   // literal segments, then /**
+	shapeWildcard = "wildcard" // any other pattern with * in it
+)
+
+// shapeOf is a pattern's shape (render15.py's kind).
+func shapeOf(p string) string {
+	ss := segsOf(p)
+	literal := func(ss []string) bool {
+		for _, s := range ss {
+			if !segText.MatchString(s) {
+				return false
 			}
 		}
+		return true
 	}
-	return "^" + out + "/?" + q
+	if len(ss) > 0 && ss[len(ss)-1] == "**" && literal(ss[:len(ss)-1]) {
+		return shapeFolder
+	}
+	if literal(ss) {
+		return shapeAddress
+	}
+	return shapeWildcard
+}
+
+// checkPatternSyntax refuses a pattern that is not an address, a folder or
+// a wildcard route: a wildcard is a whole segment *, a final **, or a final
+// *.ext, and every other segment is a literal.
+func checkPatternSyntax(p string) error {
+	if p == "/" {
+		return nil
+	}
+	if !strings.HasPrefix(p, "/") {
+		return fmt.Errorf("%s: a pattern starts with / (A3)", p)
+	}
+	parts := strings.Split(p[1:], "/")
+	if len(parts) > MaxSegments {
+		return fmt.Errorf("%s: a pattern has %d segments, and at most %d are allowed (A3)", p, len(parts), MaxSegments)
+	}
+	for i, s := range parts {
+		last := i == len(parts)-1
+		switch {
+		case s == "":
+			return fmt.Errorf("%s: a pattern has no empty segment (A3)", p)
+		case segText.MatchString(s), s == "*", last && s == "**":
+		case last && strings.HasPrefix(s, "*.") && segText.MatchString(s[2:]):
+		case s == "**":
+			return fmt.Errorf("%s: ** may be only the final segment, which makes the pattern a folder (A3)", p)
+		case strings.Contains(s, "*"):
+			return fmt.Errorf("%s: a wildcard is a whole segment *, a final /**, or a final *.ext, so %s is refused (A3)", p, s)
+		default:
+			return fmt.Errorf("%s: the segment %s is not written in lower case from letters, digits and - . _ ~ (A3)", p, s)
+		}
+	}
+	return nil
 }
 
 // stemOf is the stem of a final segment: its leading dots, then the text up
-// to the next dot (addendum 2, F30-4). report.json is report, .all.csv is
-// .all, .well-known is itself, *.csv is *, and * and ** are themselves.
+// to the next dot. report.json is report, .all.csv is .all, .well-known is
+// itself, *.csv is *, and * and ** are themselves.
 func stemOf(seg string) string {
 	switch {
 	case seg == "*" || seg == "**":
@@ -135,34 +131,6 @@ func stemPattern(p string) string {
 	}
 	segs[len(segs)-1] = stemOf(segs[len(segs)-1])
 	return "/" + strings.Join(segs, "/")
-}
-
-// writtenPath reports whether x is a path of pattern p as written: lower
-// case, * one segment, ** the rest, *.ext one segment with that suffix, and
-// one final slash ignored, with no case folding and no format suffix.
-func writtenPath(p, x string) bool {
-	if x != "/" && strings.HasSuffix(x, "/") {
-		x = x[:len(x)-1]
-	}
-	ps, xs := segsOf(p), segsOf(x)
-	for i, s := range ps {
-		if s == "**" {
-			return len(xs) >= i
-		}
-		if i >= len(xs) {
-			return false
-		}
-		switch {
-		case s == "*":
-		case strings.HasPrefix(s, "*.") && i == len(ps)-1:
-			if !strings.HasSuffix(xs[i], s[1:]) || len(xs[i]) <= len(s)-1 {
-				return false
-			}
-		case xs[i] != s:
-			return false
-		}
-	}
-	return len(xs) == len(ps)
 }
 
 // containsWritten reports whether every path of pattern small, as written,
@@ -250,397 +218,323 @@ func superset(a, b []string) bool {
 	return true
 }
 
-// ClassBudget is the most work the class rule may do for one file: the
-// pairs it considers, the probes it builds, and each comparison of a probe
-// with a route while finding the probe's answer (addendum 2, F31-2).
-const ClassBudget = 20_000_000
-
-// ClassBudgetMessage is the refusal of a file that passes ClassBudget.
-const ClassBudgetMessage = "The routes are too many or too intricate to check: the class rule's work passed its limit of 20,000,000 comparisons."
-
-// classRoute is a route with its compiled matching form.
-type classRoute struct {
-	*Route
-	form    *regexp.Regexp
-	methods map[string]bool
-}
-
-// classTable is an app's routes, grouped by pattern in the proxy's order.
-type classTable struct {
-	order []string
-	by    map[string][]*classRoute
-	all   []*classRoute
-}
-
-func openWho(who string) bool { return who == WhoPublic || who == WhoWebhook }
-
-func newClassTable(routes []Route) (*classTable, error) {
-	t := &classTable{by: map[string][]*classRoute{}}
-	for i := range routes {
-		r := &routes[i]
-		re, err := regexp.Compile(formRe(r.Path, openWho(r.Who), true))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", r.Path, err)
-		}
-		cr := &classRoute{r, re, expandMethods(r.Methods)}
-		if _, ok := t.by[r.Path]; !ok {
-			t.order = append(t.order, r.Path)
-		}
-		t.by[r.Path] = append(t.by[r.Path], cr)
-		t.all = append(t.all, cr)
+// ruleOf is a route's who, readers and check, which rules 1 and 2 compare.
+// A webhook's check is its own, as in admitsEvery.
+func ruleOf(r *Route) string {
+	rd := append([]string(nil), r.Readers...)
+	if len(rd) == 0 {
+		rd = []string{ReaderPerson}
 	}
-	// The proxy's order (A3, "Order"): exact paths first, then more literal
-	// characters, then a pattern without ** before one with it, then by text.
-	// No pattern is moved for a format suffix.
-	sort.SliceStable(t.order, func(i, j int) bool {
-		a, b := t.order[i], t.order[j]
-		if x, y := strings.Contains(a, "*"), strings.Contains(b, "*"); x != y {
-			return !x
-		}
-		if x, y := literalChars(a), literalChars(b); x != y {
-			return x > y
-		}
-		if x, y := strings.Contains(a, "**"), strings.Contains(b, "**"); x != y {
-			return !x
-		}
-		return a < b
-	})
-	return t, nil
-}
-
-// answer is the route the proxy answers a request with: the first pattern in
-// order that one of its routes matches, then the route on it that allows the
-// method. It is nil for 405 or the fallback, which reach no route. Each
-// comparison of the path with a route counts as one unit of work.
-func (t *classTable) answer(path, method string, work *int) *classRoute {
-	for _, p := range t.order {
-		hit := false
-		for _, r := range t.by[p] {
-			*work++
-			if r.form.MatchString(path) {
-				hit = true
-				if r.methods[method] {
-					return r
-				}
-			}
-		}
-		if hit {
-			return nil
-		}
+	sort.Strings(rd)
+	check := ""
+	if r.Who == WhoWebhook {
+		check = r.Path
 	}
-	return nil
+	return r.Who + "\x00" + strings.Join(rd, ",") + "\x00" + check
 }
 
-func sortedKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
+// A segMatcher is one segment of a pattern's class, as cexact.py models
+// it: a literal in any ASCII case, with a format suffix when it is the
+// final one; any one segment; or a segment ending in a suffix.
+type segMatcher struct {
+	kind   byte // 'l' literal, '*' any one segment, 'e' a suffix
+	text   string
+	suffix bool
+}
+
+func (m segMatcher) match(v string) bool {
+	switch m.kind {
+	case '*':
+		return v != "" && !strings.ContainsAny(v, "/?")
+	case 'e':
+		return len(v) >= len(m.text) && asciiFold(v[len(v)-len(m.text):], m.text) && !strings.ContainsAny(v, "/?")
 	}
-	sort.Strings(out)
-	return out
+	if asciiFold(v, m.text) {
+		return true
+	}
+	return m.suffix && len(v) > len(m.text) && asciiFold(v[:len(m.text)], m.text) && v[len(m.text)] == '.' && !strings.ContainsAny(v, "/?")
 }
 
-// mayMeet is a cheap test that pattern c can reach a path of r's class: no
-// index where both are literal with different stems, ignoring case, and
-// lengths that a ** can bridge. A false is exact; a true is checked.
-func mayMeet(r, c string) bool {
-	rs, cs := segsOf(stemPattern(r)), segsOf(c)
-	for i := 0; i < len(rs) && i < len(cs); i++ {
-		a, b := rs[i], cs[i]
-		if a == "**" || b == "**" {
-			return true
+// asciiFold compares two strings, folding ASCII letters only.
+func asciiFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
 		}
-		if strings.Contains(a, "*") || strings.Contains(b, "*") {
-			continue
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
 		}
-		last := i == len(rs)-1 || i == len(cs)-1
-		if last {
-			if !strings.EqualFold(stemOf(a), stemOf(b)) {
-				return false
-			}
-		} else if !strings.EqualFold(a, b) {
+		if x != y {
 			return false
 		}
 	}
-	return len(rs) == len(cs) || (len(rs) > 0 && rs[len(rs)-1] == "**") || (len(cs) > 0 && cs[len(cs)-1] == "**")
+	return true
 }
 
-// MaxSegments is the most segments a pattern may have (addendum 3, G-2).
-const MaxSegments = 16
-
-// probePlan holds the choices that make up a pair's probes, and their
-// count, without building any.
-type probePlan struct {
-	rs, cs []string
-	heads  [][]string
-	lasts  [][]string // nil stands for no last segment, under a final **
-	exts   []string
-	n      int
+// A classAlt is one alternative of a pattern's class: fixed segments, then,
+// with tail, one or more further segments of any kind.
+type classAlt struct {
+	segs []segMatcher
+	tail bool
 }
 
-// planProbes is render13.py's _plan: a wildcard of r's stem pattern takes
-// c's literal at that index, that literal's stem, or fresh, a value no
-// pattern names; a final ** takes each prefix of c's remaining segments,
-// and fresh. The count is the product of the choices, times the tails, the
-// suffixes plus one, the two slash forms and the three case spellings.
-func planProbes(r, c string, exts []string, fresh string) probePlan {
-	pl := probePlan{rs: segsOf(stemPattern(r)), cs: segsOf(c), exts: exts}
-	if len(pl.rs) == 0 {
-		pl.n = 1
-		return pl
-	}
-	at := func(i int, s string) []string {
-		if s != "*" {
-			return []string{s}
+// classOf is the class of a pattern, as cexact.lang gives it with cls: the
+// stem pattern, folded, with a format suffix on its final literal. A folder
+// stands for its own address, that address with a format suffix, and
+// everything beneath it.
+func classOf(p string) []classAlt {
+	ss := segsOf(stemPattern(p))
+	one := func(s string, suffix bool) segMatcher {
+		switch {
+		case s == "*":
+			return segMatcher{kind: '*'}
+		case strings.HasPrefix(s, "*."):
+			return segMatcher{kind: 'e', text: s[1:]}
 		}
-		vals := map[string]bool{fresh: true}
-		if i < len(pl.cs) {
-			o := pl.cs[i]
-			switch {
-			case !strings.Contains(o, "*"):
-				vals[o] = true
-				vals[stemOf(o)] = true
-			case strings.HasPrefix(o, "*."):
-				vals[fresh+o[1:]] = true
+		return segMatcher{kind: 'l', text: s, suffix: suffix}
+	}
+	if len(ss) > 0 && ss[len(ss)-1] == "**" {
+		pre := ss[:len(ss)-1]
+		ms := make([]segMatcher, len(pre))
+		for i, s := range pre {
+			if s == "*" {
+				ms[i] = segMatcher{kind: '*'}
+			} else {
+				ms[i] = segMatcher{kind: 'l', text: s}
 			}
 		}
-		return sortedKeys(vals)
-	}
-	for i, s := range pl.rs[:len(pl.rs)-1] {
-		pl.heads = append(pl.heads, at(i, s))
-	}
-	last := pl.rs[len(pl.rs)-1]
-	if last == "**" {
-		var tail []string
-		for i := len(pl.rs) - 1; i < len(pl.cs); i++ {
-			o := pl.cs[i]
-			switch {
-			case strings.HasPrefix(o, "*."):
-				tail = append(tail, fresh+o[1:])
-			case strings.Contains(o, "*"):
-				tail = append(tail, fresh)
-			default:
-				tail = append(tail, o)
-			}
+		out := []classAlt{{segs: ms, tail: true}}
+		if n := len(ms); n > 0 && ms[n-1].kind == 'l' {
+			sfx := append([]segMatcher(nil), ms...)
+			sfx[n-1].suffix = true
+			out = append(out, classAlt{segs: sfx})
 		}
-		pl.lasts = append(pl.lasts, nil)
-		for k := 1; k <= len(tail); k++ {
-			pl.lasts = append(pl.lasts, tail[:k])
-		}
-		pl.lasts = append(pl.lasts, []string{fresh})
-	} else {
-		for _, n := range at(len(pl.rs)-1, last) {
-			pl.lasts = append(pl.lasts, []string{n})
-		}
+		return append(out, classAlt{segs: ms})
 	}
-	pl.n = len(pl.lasts) * (1 + len(exts)) * 2 * 3
-	for _, h := range pl.heads {
-		pl.n = satMul(pl.n, len(h))
+	ms := make([]segMatcher, len(ss))
+	for i, s := range ss {
+		ms[i] = one(s, i == len(ss)-1)
 	}
-	return pl
+	return []classAlt{{segs: ms}}
 }
 
-// satAdd adds without passing the largest int.
-func satAdd(a, b int) int {
-	if b > math.MaxInt-a {
-		return math.MaxInt
+// at is the matcher of alternative a at segment i of an n-segment path, or
+// false when a cannot have n segments.
+func (a classAlt) at(n, i int) (segMatcher, bool) {
+	if !a.tail {
+		if n != len(a.segs) {
+			return segMatcher{}, false
+		}
+		return a.segs[i], true
 	}
-	return a + b
+	if n < len(a.segs)+1 {
+		return segMatcher{}, false
+	}
+	if i < len(a.segs) {
+		return a.segs[i], true
+	}
+	return segMatcher{kind: '*'}, true
 }
 
-// satMul multiplies without passing the largest int.
-func satMul(a, b int) int {
-	if a != 0 && b > math.MaxInt/a {
-		return math.MaxInt
+// candidates are the segment texts that decide whether the matchers at one
+// position meet (cexact.candidates): each literal and suffix, combined, in
+// lower and upper case, and a value no pattern names.
+func candidates(ms []segMatcher) []string {
+	c := map[string]bool{"q0z": true, "Q0Z": true, "q0z%20": true}
+	var lits, exts []string
+	for _, m := range ms {
+		switch m.kind {
+		case 'l':
+			lits = append(lits, m.text)
+		case 'e':
+			exts = append(exts, m.text)
+		}
 	}
-	return a * b
+	up := strings.ToUpper
+	for _, s := range lits {
+		c[s], c[up(s)], c[s+".q0z"], c[up(s)+".Q0Z"] = true, true, true, true
+		for _, e := range exts {
+			c[s+e], c[up(s)+up(e)], c[s+".q0z"+e] = true, true, true
+		}
+	}
+	for _, e := range exts {
+		c["q0z"+e], c["Q0Z"+up(e)], c["q0z"+e+".q0z"] = true, true, true
+		for _, f := range exts {
+			c["q0z"+e+f] = true
+		}
+	}
+	out := make([]string, 0, len(c))
+	for v := range c {
+		out = append(out, v)
+	}
+	return out
 }
 
-// eachProbe yields a plan's probes one at a time, in render13.py's order,
-// and stops when yield returns false. Case is applied by whole segments in
-// three spellings (addendum 3, G-1): as written; every segment in upper
-// case; and upper case wherever c has a bare wildcard, or lies beyond c's
-// final **, and as written elsewhere.
-func (pl probePlan) eachProbe(yield func(string) bool) {
-	if len(pl.rs) == 0 {
-		yield("/")
-		return
+// canNameSamePath reports whether patterns p and q can name the same path
+// (render15.py's overlap): segment by segment, a literal meets an equal
+// literal in any case, * meets any segment, *.ext any segment with that
+// suffix and /** any rest, with final segments compared by stem.
+func canNameSamePath(p, q string) bool {
+	as, bs := classOf(p), classOf(q)
+	all := append(append([]classAlt(nil), as...), bs...)
+	maxL := 0
+	for _, a := range all {
+		n := len(a.segs)
+		if a.tail {
+			n++
+		}
+		maxL = max(maxL, n)
 	}
-	cWild := func(i int) bool {
-		if i < len(pl.cs) {
-			return pl.cs[i] == "*" || pl.cs[i] == "**"
-		}
-		return len(pl.cs) > 0 && pl.cs[len(pl.cs)-1] == "**"
-	}
-	idx := make([]int, len(pl.heads))
-	for {
-		h := make([]string, len(pl.heads))
-		for i := range pl.heads {
-			h[i] = pl.heads[i][idx[i]]
-		}
-		for _, t := range pl.lasts {
-			parts := append(append([]string{}, h...), t...)
-			if len(parts) == 0 {
-				if !yield("/") {
-					return
-				}
-				continue
-			}
-			for _, e := range append([]string{""}, pl.exts...) {
-				for _, shape := range []byte{'w', 'U', 'C'} {
-					q := make([]string, len(parts))
-					for i, x := range parts {
-						if shape == 'U' || (shape == 'C' && cWild(i)) {
-							q[i] = strings.ToUpper(x)
-						} else {
-							q[i] = x
-						}
-					}
-					suffix := e
-					if shape == 'U' {
-						suffix = strings.ToUpper(e)
-					}
-					v := "/" + strings.Join(q, "/") + suffix
-					if !yield(v) || !yield(v+"/") {
-						return
-					}
-				}
-			}
-		}
-		// The next combination, the last head varying fastest, as
-		// itertools.product does.
-		i := len(idx) - 1
-		for ; i >= 0; i-- {
-			idx[i]++
-			if idx[i] < len(pl.heads[i]) {
-				break
-			}
-			idx[i] = 0
-		}
-		if i < 0 {
-			return
-		}
-	}
-}
-
-// lastSeg is a pattern's final segment, "" for /.
-func lastSeg(p string) string { return p[strings.LastIndex(p, "/")+1:] }
-
-// checkClasses applies the class rule pair by pair. admits is admitsEvery; a
-// test passes the comparison reversed, to show that the tests would catch
-// the reversal.
-func checkClasses(routes []Route, admits func(a, b *Route) bool) []string {
-	probs, _ := classWork(routes, admits, ClassBudget)
-	return probs
-}
-
-// classWork is checkClasses with its budget given, returning the work done.
-func classWork(routes []Route, admits func(a, b *Route) bool, budget int) ([]string, int) {
-	for _, r := range routes {
-		if n := len(segsOf(r.Path)); n > MaxSegments {
-			return []string{fmt.Sprintf("%s: a pattern has %d segments, and at most %d are allowed (A3)", r.Path, n, MaxSegments)}, 0
-		}
-	}
-	t, err := newClassTable(routes)
-	if err != nil {
-		return []string{err.Error()}, 0
-	}
-	// The suffixes: .json, an empty one, and each suffix a pattern names,
-	// from its first dot after any leading dots and from its last.
-	extSet := map[string]bool{".json": true, ".": true}
-	lits := map[string]bool{}
-	for _, q := range t.order {
-		l := lastSeg(q)
-		if strings.Contains(strings.TrimLeft(l, "."), ".") {
-			extSet["."+strings.SplitN(l, ".", 2)[1]] = true
-			extSet[l[strings.LastIndex(l, "."):]] = true
-		}
-		for _, x := range segsOf(q) {
-			lits[strings.ToUpper(x)] = true
-		}
-	}
-	exts := sortedKeys(extSet)
-	fresh := "q0z"
-	for lits[strings.ToUpper(fresh)] {
-		fresh += "z"
-	}
-	// The form keyed by pattern is that of the last route declared on it,
-	// as in the reference.
-	forms := map[string]*regexp.Regexp{}
-	for _, r := range t.all {
-		forms[r.Path] = r.form
-	}
-	work := 0
-	var probs []string
-	seen := map[string]bool{}
-	for _, r := range t.all {
-		rcls := regexp.MustCompile(formRe(stemPattern(r.Path), false, true))
-		methods := map[string]bool{"POST": true}
-		others := false
-		for m := range r.methods {
-			methods[m] = true
-			if m != "POST" {
-				others = true
-			}
-		}
-		ms := sortedKeys(methods)
-		for _, c := range t.all {
-			work++
-			if c == r || admits(r.Route, c.Route) || !mayMeet(r.Path, c.Path) {
-				continue
-			}
-			ends := []string{lastSeg(r.Path), lastSeg(c.Path)}
-			pex := map[string]bool{".json": true, ".": true}
-			for _, e := range exts {
-				for _, end := range ends {
-					if strings.HasSuffix(strings.ToLower(end), strings.ToLower(e)) {
-						pex[e] = true
-					}
-				}
-			}
-			cf := forms[c.Path]
-			plan := planProbes(r.Path, c.Path, sortedKeys(pex), fresh)
-			// Counted before any probe is built (addendum 3, G-2).
-			work = satAdd(work, plan.n)
-			if work > budget {
-				return append(probs, ClassBudgetMessage), work
-			}
-			over := false
-			plan.eachProbe(func(x string) bool {
-				if work > budget {
-					over = true
-					return false
-				}
-				if !cf.MatchString(x) || !rcls.MatchString(x) {
+	maxL++
+	for n := 0; n <= maxL; n++ {
+		for _, a := range as {
+			for _, b := range bs {
+				if meetAt(a, b, all, n) {
 					return true
 				}
-				own := writtenPath(r.Path, x)
-				for _, m := range ms {
-					if t.answer(x, m, &work) != c {
-						continue
-					}
-					// Under the route's own method, a pattern the route
-					// contains as written is the author's carve-out. A POST
-					// there still names the route's other methods, so it is
-					// checked unless the route allows none.
-					carve := own || containsWritten(r.Path, c.Path)
-					if carve && r.methods[m] && (m != "POST" || !others) {
-						continue
-					}
-					key := r.Path + "\x00" + c.Path + "\x00" + c.Who
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
-					probs = append(probs, fmt.Sprintf("%s (who %s): %s %s is in its class and is answered by %s (who %s), which admits requests that %s does not; a path a framework routes to the same action, with a format suffix or a final slash, or a POST that names another method, must not reach a route that admits more (A3, the class rule)",
-						r.Path, r.Who, m, x, c.Path, c.Who, r.Path))
-				}
-				return true
-			})
-			if over {
-				return append(probs, ClassBudgetMessage), work
 			}
 		}
 	}
-	return probs, work
+	return false
+}
+
+// meetAt reports whether alternatives a and b share a path of n segments,
+// trying at each position the candidates of every alternative there.
+func meetAt(a, b classAlt, all []classAlt, n int) bool {
+	if n == 0 {
+		return !a.tail && len(a.segs) == 0 && !b.tail && len(b.segs) == 0
+	}
+	if _, ok := a.at(n, 0); !ok {
+		return false
+	}
+	if _, ok := b.at(n, 0); !ok {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		ma, _ := a.at(n, i)
+		mb, _ := b.at(n, i)
+		var here []segMatcher
+		for _, c := range all {
+			if m, ok := c.at(n, i); ok {
+				here = append(here, m)
+			}
+		}
+		met := false
+		for _, v := range candidates(here) {
+			if ma.match(v) && mb.match(v) {
+				met = true
+				break
+			}
+		}
+		if !met {
+			return false
+		}
+	}
+	return true
+}
+
+// checkRules applies A3's three rules to routes whose patterns are already
+// valid. admits is admitsEvery; a test passes it reversed to show that
+// rule 1's address exception depends on its direction.
+func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
+	var probs []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if !seen[s] {
+			seen[s] = true
+			probs = append(probs, s)
+		}
+	}
+	by := map[string][]*Route{}
+	for i := range routes {
+		by[routes[i].Path] = append(by[routes[i].Path], &routes[i])
+	}
+	pats := make([]string, 0, len(by))
+	for p := range by {
+		pats = append(pats, p)
+	}
+	sort.Strings(pats)
+
+	// Rule 1.
+	for i, p := range pats {
+		for _, q := range pats[i+1:] {
+			kp, kq := shapeOf(p), shapeOf(q)
+			if kp == shapeFolder && kq == shapeFolder || !canNameSamePath(p, q) {
+				continue
+			}
+			for _, r := range by[p] {
+				for _, c := range by[q] {
+					if ruleOf(r) == ruleOf(c) {
+						continue
+					}
+					// An address may differ from the route around it if it
+					// admits no more than that route, or if that route
+					// contains it as written, which makes it an opening.
+					if kp == shapeAddress && (admits(c, r) || containsWritten(q, p)) ||
+						kq == shapeAddress && (admits(r, c) || containsWritten(p, q)) {
+						continue
+					}
+					add(fmt.Sprintf("%s (who %s) and %s (who %s) can name the same path, and a role may change only at a folder or an address: declare the stricter routes as a folder of their own, or list the other routes in place of the folder (A3, rule 1)",
+						p, r.Who, q, c.Who))
+				}
+			}
+		}
+	}
+
+	// Rule 2.
+	type key struct{ parent, stem string }
+	groups := map[key][]string{}
+	for _, p := range pats {
+		ss := segsOf(p)
+		k := shapeOf(p)
+		if k == shapeWildcard || len(ss) == 0 || k == shapeFolder && len(ss) == 1 {
+			continue
+		}
+		name, parent := ss[len(ss)-1], ss[:len(ss)-1]
+		if k == shapeFolder {
+			name, parent = ss[len(ss)-2], ss[:len(ss)-2]
+		}
+		g := key{strings.Join(parent, "/"), stemOf(name)}
+		groups[g] = append(groups[g], p)
+	}
+	for _, ps := range groups {
+		if len(ps) < 2 {
+			continue
+		}
+		rules := map[string]bool{}
+		for _, p := range ps {
+			for _, r := range by[p] {
+				rules[ruleOf(r)] = true
+			}
+		}
+		if len(rules) > 1 {
+			sort.Strings(ps)
+			add(fmt.Sprintf("%s differ only in a suffix, so they must have the same who, readers and check (A3, rule 2)", strings.Join(ps, " and ")))
+		}
+	}
+
+	// Rule 3.
+	for i := range routes {
+		r := &routes[i]
+		if !expandMethods(r.Methods)["POST"] {
+			continue
+		}
+		for j := range routes {
+			q := &routes[j]
+			if i == j || !(q.Path == r.Path || shapeOf(q.Path) == shapeFolder && containsWritten(q.Path, r.Path)) {
+				continue
+			}
+			others := expandMethods(q.Methods)
+			delete(others, "POST")
+			if len(others) > 0 && !admitsEvery(q, r) {
+				add(fmt.Sprintf("%s (who %s) allows POST and admits more than %s (who %s), and a POST can name that route's other methods (A3, rule 3)",
+					r.Path, r.Who, q.Path, q.Who))
+			}
+		}
+	}
+	return probs
 }

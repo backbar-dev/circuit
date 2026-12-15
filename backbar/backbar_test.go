@@ -49,6 +49,17 @@ var machineOnly = map[string]bool{
 	// third-party product.
 }
 
+// changedByR15 holds the examples of Machine #30 at the pinned commit,
+// which predates revision 15, whose verdicts revision 15 reverses. complete
+// and optional-segment-declared change a role at a wildcard, which rule 1
+// refuses. dot-stem, patterns-overlap and widepair broke rules that
+// revision 15 withdraws. The list goes when #30's revision 15 head is
+// pinned.
+var changedByR15 = map[string]bool{
+	"complete": true, "optional-segment-declared": true,
+	"dot-stem": true, "patterns-overlap": true, "widepair": true,
+}
+
 func TestSharedExamples(t *testing.T) {
 	valid, _ := filepath.Glob("testdata/examples/valid/*.backbar.yaml")
 	invalid, _ := filepath.Glob("testdata/examples/invalid/*.backbar.yaml")
@@ -59,6 +70,12 @@ func TestSharedExamples(t *testing.T) {
 		name := strings.TrimSuffix(filepath.Base(p), ".backbar.yaml")
 		t.Run("valid/"+name, func(t *testing.T) {
 			f, err := Load(p)
+			if changedByR15[name] {
+				if err == nil || !strings.Contains(err.Error(), "(A3, rule 1)") {
+					t.Fatalf("got %v, want rule 1 of revision 15", err)
+				}
+				return
+			}
 			if strings.HasPrefix(name, "third-party") {
 				if err == nil {
 					t.Fatal("a third-party product's coarse forms were accepted")
@@ -82,6 +99,12 @@ func TestSharedExamples(t *testing.T) {
 			}
 			check := marking(t, b)
 			_, err = Parse(b)
+			if changedByR15[name] {
+				if err != nil {
+					t.Fatalf("revision 15 accepts it: %v", err)
+				}
+				return
+			}
 			// An example marked author breaks a rule no tool can see, such
 			// as an alias the app's router adds (addendum 1, J2), so every
 			// tool accepts it.
@@ -225,54 +248,6 @@ circuit:
 	}
 }
 
-func TestPatternOverlap(t *testing.T) {
-	type tc struct {
-		a, b         string
-		roleA, roleB bool
-		ok           bool
-	}
-	for _, c := range []tc{
-		{"/a/*/c", "/a/b/*", true, true, false},
-		{"/a/*", "/a/**", true, true, true},
-		{"/**", "/static/**", true, false, true},
-		{"/", "/static/**", true, false, true},
-		// These meet only through the role's suffix, which the open-pattern
-		// rule refuses (TestRefusals), not the overlap rule.
-		{"/maps/*/edits", "/maps/*/*.geojson", true, false, true},
-		{"/maps/*/edits", "/maps/*/*.geojson", false, false, true},
-		{"/calendar/*.ics", "/calendar/team.ics", false, false, true},
-		// Patterns meet only as written (revision 11, addendum 1), so two
-		// role patterns that share a path only through a format suffix are
-		// allowed.
-		{"/x/a", "/x/a.json", true, true, true},
-		{"/report", "/report.json", true, true, true},
-		{"/calendar/team.ics", "/calendar/*.ics", true, true, true},
-		{"/x/*.gz", "/x/*.tar.gz", false, false, true},
-		{"/x/*.gz", "/x/*.zip", false, false, true},
-		{"/a/b", "/a/c", true, true, true},
-		{"/a/**", "/b/**", true, true, true},
-		{"/a/*/x", "/a/b/**", true, true, false},
-		// A role ** covers its base with a format suffix (revision 10).
-		{"/a/b/**", "/a/*.json", true, true, true},
-		{"/a/b/**", "/a/b.json", true, true, true},
-		{"/a/b/**", "/a/*", true, true, false},
-		{"/a/b/**", "/a/*", false, true, false},
-	} {
-		a, err := parsePattern(c.a, c.roleA)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := parsePattern(c.b, c.roleB)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ok := !meets(a, b) || within(a, b) || within(b, a)
-		if ok != c.ok {
-			t.Errorf("%s (role %v) and %s (role %v): allowed %v, want %v", c.a, c.roleA, c.b, c.roleB, ok, c.ok)
-		}
-	}
-}
-
 func manyRoutes(n int) string {
 	var b strings.Builder
 	for i := 0; i < n; i++ {
@@ -281,9 +256,8 @@ func manyRoutes(n int) string {
 	return b.String()
 }
 
-// The suffix cover refuses only an open pattern; two role patterns, or an
-// open pattern beside a role pattern ending in a wildcard, are allowed.
-func TestSuffixCoverAllows(t *testing.T) {
+// Files that revision 15's rules allow, through Parse.
+func TestRulesAllow(t *testing.T) {
 	for name, rest := range map[string]string{
 		"a role /report beside a role /report.json, with the same who": "routes:\n" +
 			"  - { path: /report, methods: [GET], who: user }\n  - { path: /report.json, methods: [GET], who: user }\n",
@@ -293,7 +267,6 @@ func TestSuffixCoverAllows(t *testing.T) {
 			"  - { path: /**, methods: [GET], who: public }\n  - { path: /admin/**, methods: [GET], who: admin }\n",
 		"public /** beside a role /report": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /**, methods: [GET], who: public }\n  - { path: /report, methods: [GET], who: admin }\n",
-		"role ends in *":                  "routes:\n  - { path: /files/*, methods: [GET], who: user }\n  - { path: /files/*.ics, methods: [GET], who: public }\n",
 		"public and role share a pattern": "routes:\n  - { path: /feed, methods: [GET], who: public }\n  - { path: /feed, methods: [POST], who: user }\n",
 		"another base":                    "routes:\n  - { path: /a/b/**, methods: [GET], who: user }\n  - { path: /a/bc.json, methods: [GET], who: public }\n",
 		"put matches post": "routes:\n  - { path: /n/*, methods: [POST, PUT], who: user, readers: [network, person] }\n" +
@@ -302,8 +275,6 @@ func TestSuffixCoverAllows(t *testing.T) {
 		// The method rule allows a broader who on the other method.
 		"PUT for user beside POST for a role": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /sync/*, methods: [POST], who: admin }\n  - { path: /sync/*, methods: [PUT], who: user }\n",
-		"approve for a role inside requests for user": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /requests/*/approve, methods: [POST], who: admin }\n  - { path: /requests/**, methods: [GET, POST], who: user }\n",
 		"a public GET beside a POST for user": "routes:\n" +
 			"  - { path: /feed, methods: [GET], who: public }\n  - { path: /feed, methods: [POST], who: user }\n",
 	} {
