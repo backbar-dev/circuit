@@ -17,7 +17,7 @@ func main() {
 	rt := router.New(router.Options{PublicOrigin: "https://notices.example.org"})
 	rt.HandleFunc("GET /{$}", access.Public("the landing page"), ok)
 	rt.HandleFunc("GET /notices/", access.Role("user"), ok)
-	rt.HandleFunc("POST /notices/{id}/approve", access.Role("editor"), ok)
+	rt.HandleFunc("POST /review/{id}/approve", access.Role("editor"), ok)
 	rt.HandleFunc("GET /board", access.UserOrNetwork(), ok)
 	if *routes {
 		fmt.Print(rt.Table())

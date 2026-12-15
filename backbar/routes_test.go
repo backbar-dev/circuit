@@ -21,7 +21,7 @@ func fixtureRouter() *router.Router {
 	rt.HandleFunc("GET /static/", access.Public("stylesheets"), ok)
 	rt.HandleFunc("GET /requests/", access.Role("user"), ok)
 	rt.HandleFunc("POST /requests/", access.Role("user"), ok)
-	rt.HandleFunc("POST /requests/{id}/approve", access.Role("admin"), ok)
+	rt.HandleFunc("POST /admin/requests/{id}/approve", access.Role("admin"), ok)
 	rt.HandleFunc("GET /board", access.UserOrNetwork(), ok)
 	rt.HandleFunc("GET /today", access.CardRole("oncall"), ok)
 	rt.Handle("POST /hooks/mail", access.Webhook("delivery receipts"), signed{ok})
@@ -40,7 +40,7 @@ routes:
   - { path: /, methods: [GET], who: public }
   - { path: /static/**, methods: [GET], who: public }
   - { path: /requests/**, methods: [GET, POST], who: user }
-  - { path: /requests/*/approve, methods: [POST], who: admin }
+  - { path: /admin/requests/*/approve, methods: [POST], who: admin }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
   - { path: /today, methods: [GET], who: oncall, readers: [person, card], card_page: "Today's list" }
   - { path: /hooks/mail, methods: [POST], who: webhook }
@@ -64,8 +64,8 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 			"POST /hooks/mail: the app registers it for webhook, and backbar.yaml does not declare it"},
 		"a route the app lacks": {"methods: [GET, POST], who: user }", "methods: [GET, POST, OPTIONS], who: user }",
 			"OPTIONS /requests/**: backbar.yaml declares it for user, and the app registers no such route"},
-		"another who": {"/requests/*/approve, methods: [POST], who: admin", "/requests/*/approve, methods: [POST], who: user",
-			"POST /requests/*/approve: backbar.yaml says who user"},
+		"another who": {"/admin/requests/*/approve, methods: [POST], who: admin", "/admin/requests/*/approve, methods: [POST], who: user",
+			"POST /admin/requests/*/approve: backbar.yaml says who user"},
 		"network readers": {"who: user, readers: [person, network] }", "who: user }",
 			"GET /board: backbar.yaml says who user, readers [person]"},
 	} {
@@ -247,16 +247,16 @@ routes:
 }
 
 // The routes the code registers are held to A3's rules as a file is, so
-// `circuit routes` reports the class rule (revision 13) even before a file
-// is written.
+// `circuit routes` reports them (revision 15) even before a file is
+// written.
 func TestFromRouterAppliesTheRules(t *testing.T) {
 	refused := func(name, want string, reg func(*router.Router)) {
 		t.Helper()
 		rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
 		reg(rt)
 		_, err := FromRouter(rt.Routes(), nil)
-		if err == nil || !strings.Contains(err.Error(), "the class rule") || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: got %v, want the class rule naming %q", name, err, want)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", name, err, want)
 		}
 	}
 	allowed := func(name string, reg func(*router.Router)) {
@@ -267,25 +267,43 @@ func TestFromRouterAppliesTheRules(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// A wildcard route for another role inside a folder is refused at
+	// build, naming the folder to register instead (B15).
+	refused("approve inside requests", "/requests/*/approve (who admin) is a wildcard route inside /requests/** (who user), and a role may change only at a folder or an address (A3, rule 1). Register the routes for who admin under a folder of their own instead, such as /admin/requests/, which A3 writes as /admin/requests/**.", func(rt *router.Router) {
+		rt.HandleFunc("GET /requests/", access.Role("user"), ok)
+		rt.HandleFunc("POST /requests/{id}/approve", access.Role("admin"), ok)
+	})
+	refused("claims inside the site", "/admin/claim/* (who admin) is a wildcard route inside /** (who user), and a role may change only at a folder or an address (A3, rule 1). Register the routes for who admin under the folder /admin/claim/ instead, which A3 writes as /admin/claim/**.", func(rt *router.Router) {
+		rt.HandleFunc("GET /", access.Role("user"), ok)
+		rt.HandleFunc("GET /admin/claim/{id}", access.Role("admin"), ok)
+	})
+	refused("public pages inside the site", "/j/* (who public) is a wildcard route inside /** (who user)", func(rt *router.Router) {
+		rt.HandleFunc("GET /", access.Role("user"), ok)
+		rt.HandleFunc("GET /j/{id}", access.Public("shared journal entries"), ok)
+	})
+	allowed("the same pages as a folder", func(rt *router.Router) {
+		rt.HandleFunc("GET /", access.Role("user"), ok)
+		rt.HandleFunc("GET /j/", access.Public("shared journal entries"), ok)
+	})
 	// A POST on a narrower pattern names a broader pattern's DELETE (F1).
-	refused("F1", "is answered by /notes/* (who user), which admits requests that /notes/** does not", func(rt *router.Router) {
+	refused("F1", "/notes/* (who user) is a wildcard route inside /notes/** (who admin)", func(rt *router.Router) {
 		rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
 		rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
 	})
-	// A POST through the stem names the suffixed route's DELETE (H2c).
-	refused("H2c", "is answered by /report (who user), which admits requests that /report.json does not", func(rt *router.Router) {
+	refused("a POST inside a folder", "/notes/** (who user) allows POST and admits more than /** (who admin), and a POST can name that route's other methods (A3, rule 3)", func(rt *router.Router) {
+		rt.HandleFunc("GET /", access.Role("admin"), ok)
+		rt.HandleFunc("POST /notes/", access.Role("user"), ok)
+	})
+	// Names that differ only in a suffix share one rule (H2b, H2c).
+	for name, second := range map[string]access.Level{"H2b": access.Role("admin"), "public suffix": access.Public("the open figures")} {
+		refused(name, "/report and /report.json differ only in a suffix, so they must have the same who, readers and check (A3, rule 2)", func(rt *router.Router) {
+			rt.HandleFunc("GET /report", access.Role("user"), ok)
+			rt.HandleFunc("GET /report.json", second, ok)
+		})
+	}
+	refused("H2c", "(A3, rule 2)", func(rt *router.Router) {
 		rt.HandleFunc("POST /report", access.Role("user"), ok)
 		rt.HandleFunc("DELETE /report.json", access.Role("admin"), ok)
-	})
-	// An open route in a role route's class.
-	refused("public suffix", "answered by /report.json (who public)", func(rt *router.Router) {
-		rt.HandleFunc("GET /report", access.Role("admin"), ok)
-		rt.HandleFunc("GET /report.json", access.Public("the open figures"), ok)
-	})
-	// Role routes /report and /report.json with different rules (H2b).
-	refused("H2b", "/report.json", func(rt *router.Router) {
-		rt.HandleFunc("GET /report", access.Role("user"), ok)
-		rt.HandleFunc("GET /report.json", access.Role("admin"), ok)
 	})
 	allowed("the report pair with the same rule", func(rt *router.Router) {
 		rt.HandleFunc("GET /report", access.Role("user"), ok)

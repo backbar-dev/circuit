@@ -12,7 +12,7 @@ const table = `GET    /{$}                                     public (the landi
 GET    /board                                   role user or network
 GET    /healthz                                 public (container health check)
 GET    /notices/                                role user
-POST   /notices/{id}/approve                    role editor
+POST   /review/{id}/approve                     role editor
 `
 
 func TestRoutesPrintsA3(t *testing.T) {
@@ -25,7 +25,7 @@ func TestRoutesPrintsA3(t *testing.T) {
   - { path: /, methods: [GET], who: public }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
   - { path: /notices/**, methods: [GET], who: user }
-  - { path: /notices/*/approve, methods: [POST], who: editor }
+  - { path: /review/*/approve, methods: [POST], who: editor }
 `
 	if out.String() != want {
 		t.Fatalf("got\n%s\nwant\n%s", out.String(), want)
@@ -56,7 +56,7 @@ func TestRoutesCheckFailsOnADifference(t *testing.T) {
 	}
 	var out, errb bytes.Buffer
 	code := run([]string{"routes", "-check", "-table", "-", dir}, strings.NewReader(table), &out, &errb)
-	if code != 1 || !strings.Contains(errb.String(), "POST /notices/*/approve: backbar.yaml says who user") {
+	if code != 1 || !strings.Contains(errb.String(), "POST /review/*/approve: backbar.yaml says who user") {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }
