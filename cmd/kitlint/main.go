@@ -19,7 +19,8 @@
 // Templates must work under the kit's CSP and htmx settings: no inline event
 // handlers, no style attributes, no <style> blocks, no hx-on or x-html, and
 // no inline <script>, with or without a nonce, unless backbar.yaml sets
-// browser.inline_scripts.
+// browser.inline_scripts. Markup is read from templates and from Go strings
+// that hold a tag (markup.go); the checks are an aid, not exhaustive.
 //
 // "kitlint all" adds the checks on the rest of the repository; see all.go.
 package main
@@ -143,7 +144,7 @@ func lint(root string) ([]finding, error) {
 			// HTTP clients and commands to drive the app from outside.
 			return nil
 		case strings.HasSuffix(path, ".go"):
-			fs, err := lintGo(path, rel)
+			fs, err := lintGo(path, rel, inlineScripts)
 			if err != nil {
 				return err
 			}
@@ -152,7 +153,7 @@ func lint(root string) ([]finding, error) {
 					out = append(out, f)
 				}
 			}
-		case strings.HasSuffix(path, ".html") || strings.HasSuffix(path, ".tmpl"):
+		case isTemplate(path):
 			b, err := os.ReadFile(path)
 			if err != nil {
 				return err
@@ -178,7 +179,7 @@ var (
 // already safe, so it is inserted without escaping.
 var escapeBypass = map[string]bool{"HTML": true, "HTMLAttr": true, "JS": true, "JSStr": true, "CSS": true, "URL": true, "Srcset": true}
 
-func lintGo(path, rel string) ([]finding, error) {
+func lintGo(path, rel string, inlineScripts bool) ([]finding, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 	if err != nil {
@@ -269,6 +270,9 @@ func lintGo(path, rel string) ([]finding, error) {
 				if v, err := strconv.Unquote(x.Value); err == nil && (strings.EqualFold(v, "Set-Cookie") || strings.EqualFold(v, "Cookie")) {
 					add(x, "cookie", "the "+v+" header is read or written outside the kit; keep device state with package device")
 				}
+				pos := fset.Position(x.Pos())
+				pos.Filename = rel
+				out = append(out, lintGoMarkup(x.Value, pos.String(), inlineScripts)...)
 			}
 		case *ast.CallExpr:
 			if sel, ok := x.Fun.(*ast.SelectorExpr); ok && cookieMethods[sel.Sel.Name] {
@@ -297,46 +301,7 @@ func lintGo(path, rel string) ([]finding, error) {
 	return out, nil
 }
 
-var (
-	reOnAttr     = regexp.MustCompile(`(?i)<[^>]*\son[a-z]+\s*=`)
-	reStyleAttr  = regexp.MustCompile(`(?i)<[^>]*\sstyle\s*=`)
-	reStyleTag   = regexp.MustCompile(`(?i)<style[\s>]`)
-	reHxOn       = regexp.MustCompile(`(?i)\shx-on[:\-=]`)
-	reXHTML      = regexp.MustCompile(`(?i)\sx-html\s*=`)
-	reScript     = regexp.MustCompile(`(?i)<script\b[^>]*>`)
-	reJSURL      = regexp.MustCompile(`(?i)(href|src|action)\s*=\s*["']?\s*javascript:`)
-	reExternal   = regexp.MustCompile(`(?i)<(script|link|img|iframe)\b[^>]*\s(src|href)\s*=\s*["']?(https?:)?//`)
-	reHTMLHelper = regexp.MustCompile(`\|\s*safeHTML|template\.HTML\b`)
-)
-
-func lintTemplate(rel, s string, inlineScripts bool) []finding {
-	var out []finding
-	lineOf := func(i int) int { return strings.Count(s[:i], "\n") + 1 }
-	check := func(re *regexp.Regexp, rule, msg string) {
-		for _, m := range re.FindAllStringIndex(s, -1) {
-			out = append(out, finding{fmt.Sprintf("%s:%d", rel, lineOf(m[0])), rule, msg})
-		}
-	}
-	check(reOnAttr, "csp", "inline event handler; bind behaviour in app.js with Alpine.data")
-	check(reStyleAttr, "csp", "style attribute; use a class, or set a custom property from app.js")
-	check(reStyleTag, "csp", "<style> block; move the rules to app.css")
-	check(reHxOn, "htmx", "hx-on runs inline script; use an Alpine component")
-	check(reXHTML, "alpine", "x-html inserts unescaped HTML; use x-text")
-	check(reJSURL, "csp", "javascript: URL")
-	check(reExternal, "csp", "a file from another site; vendor it under static/")
-	check(reHTMLHelper, "escaping", "unescaped HTML; let html/template escape the value")
-	if !inlineScripts {
-		for _, m := range reScript.FindAllStringIndex(s, -1) {
-			if !reScriptSrc.MatchString(s[m[0]:m[1]]) {
-				out = append(out, finding{fmt.Sprintf("%s:%d", rel, lineOf(m[0])), "csp", "inline <script>; serve the script as a file under static/, because the proxy keeps no nonce from the app's policy"})
-			}
-		}
-	}
-	return out
-}
-
-// reScriptSrc finds a src attribute in a <script> tag.
-var reScriptSrc = regexp.MustCompile(`(?i)\ssrc\s*=`)
+var reHTMLHelper = regexp.MustCompile(`\|\s*safeHTML|template\.HTML\b`)
 
 // allowsInlineScripts reports whether the app's backbar.yaml, if it has one,
 // sets browser.inline_scripts, which lets the proxy allow inline scripts.

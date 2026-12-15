@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +113,77 @@ func TestInlineScriptsFollowBackbarYAML(t *testing.T) {
 		if want := map[bool]int{false: 1, true: 0}[allow]; n != want {
 			t.Errorf("inline_scripts %v: %d csp findings, want %d: %v", allow, n, want, fs)
 		}
+	}
+}
+
+// Each form the review found passing the old checks is caught, and the
+// forms a browser treats as harmless are not (revision 12, A2.5).
+func TestMarkupBypassesAreCaught(t *testing.T) {
+	for src, want := range map[string]string{
+		`<script data-a=" src=y">x()</script>`:                         "csp",
+		`<script{{if .X}} src="a"{{end}}>x()</script>`:                 "csp",
+		`<SCRIPT type=module>x()</SCRIPT>`:                             "csp",
+		`<img/onerror=x()>`:                                            "csp",
+		`<svg/onload=x()>`:                                             "csp",
+		`<a href="java&#115;cript:x()">a</a>`:                          "csp",
+		`<a href="&#106;avascript:x()">a</a>`:                          "csp",
+		"<a href=\"java\tscript:x()\">a</a>":                           "csp",
+		`<a href="  JavaScript:x()">a</a>`:                             "csp",
+		`<object data="javascript:x()"></object>`:                      "csp",
+		`<button formaction="javascript:x()">b</button>`:               "csp",
+		`<meta http-equiv=refresh content="0; url=javascript:x()">`:    "csp",
+		`<meta http-equiv="Refresh" content="0;URL='javascript:x()'">`: "csp",
+		`<div hx-on-click="x()"></div>`:                                "htmx",
+		`<div X-HTML="body"></div>`:                                    "alpine",
+		`<link rel=stylesheet href="//cdn.example.org/a.css">`:         "csp",
+		`<script src="{{asset "js/app.js"}}"></script>`:                "",
+		`<script type="application/json">{"a":1}</script>`:             "",
+		`<a href="/notes?q={{.Q}}">n</a>`:                              "",
+		`<meta http-equiv=refresh content="5; url=/notes">`:            "",
+		`<p>Write javascript: in the box</p>`:                          "",
+	} {
+		fs := lintTemplate("t.html", src, false)
+		got := ""
+		if len(fs) > 0 {
+			got = fs[0].rule
+		}
+		if got != want || len(fs) > 1 {
+			t.Errorf("%s: findings %v, want rule %q once", src, fs, want)
+		}
+	}
+}
+
+// Markup is read from every template extension and from Go strings that
+// hold a tag, but not from a message that only names a tag.
+func TestMarkupIsReadWherever(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"a.gohtml": "<script>x()</script>\n",
+		"b.htm":    "<img/onerror=x()>\n",
+		"c.svg":    "<svg/onload=x()></svg>\n",
+		"d.go":     "package d\n\nconst page = `<a href=\"javascript:x()\">a</a>`\n\nconst msg = \"<style> block; move the rules to app.css\"\n",
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, err := lint(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, f := range fs {
+		if f.rule == "csp" {
+			seen[strings.SplitN(f.pos, ":", 2)[0]] = true
+		}
+	}
+	for _, name := range []string{"a.gohtml", "b.htm", "c.svg", "d.go"} {
+		if !seen[name] {
+			t.Errorf("%s: no csp finding (all: %v)", name, fs)
+		}
+	}
+	if len(fs) != 4 {
+		t.Errorf("want exactly four findings, got %v", fs)
 	}
 }

@@ -1530,6 +1530,30 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
+## Upgrading from v0.34
+
+The next release serves the framing script as a file, because the proxy in
+front of an app on Backbar keeps no nonce from the app's own policy. Three
+changes fall to an app.
+
+- `frame.Config.Tag` takes no argument. A layout that calls
+  `cfg.Tag(r.Context())` changes to `cfg.Tag()`. The element it gives now
+  loads the script from `/kit-frame.js` rather than carrying it inline.
+- While framing is on, the router serves `GET /kit-frame.js` for `user`. An
+  app that turns framing on adds this route to `backbar.yaml`, which needs
+  no grant:
+  `{ path: /kit-frame.js, methods: [GET], who: user }`.
+- kitlint refuses every inline `<script>`, with or without a nonce, unless
+  `backbar.yaml` sets `browser.inline_scripts`. A script that runs in the
+  browser moves to a file under `static/`. A `<script>` with a type the
+  browser does not run, such as `application/json`, is still allowed.
+
+kitlint now reads `.htm`, `.gohtml` and `.svg` files as well as `.html` and
+`.tmpl`, and reads markup written in Go strings. Its markup checks decode
+entities as a browser does, so an event handler after `/` or a
+`javascript:` URL written with entities or tabs is refused too. The checks
+are an aid, not exhaustive: the proxy's policy is the enforcement.
+
 ## Upgrading from v0.33
 
 This section describes v0.34.0. That release adds nothing an app must change.
