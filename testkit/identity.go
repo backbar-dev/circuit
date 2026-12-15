@@ -21,7 +21,9 @@ package testkit
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/backbar-dev/circuit/gateway"
@@ -69,10 +71,20 @@ type Identity struct {
 // records.
 func (i Identity) Named() bool { return i.Email != "" }
 
+// ProxyAddress is the proxy's address that Run supplies as
+// BACKBAR_PROXY_ADDRESS when the test has not set it. It is in a range
+// reserved for documentation, and differs from httptest's own client
+// address, so a request that Sign has not touched is not the proxy's.
+const ProxyAddress = "192.0.2.2"
+
 // Sign sets the identity headers the gateway would send, after deleting any
-// the request already carries.
+// the request already carries, and sends the request from the proxy's
+// address, BACKBAR_PROXY_ADDRESS, as every request through the proxy is.
 func (i Identity) Sign(r *http.Request) {
 	gateway.StripHeaders(r)
+	if a := strings.TrimSpace(os.Getenv(gateway.EnvProxyAddress)); a != "" {
+		r.RemoteAddr = net.JoinHostPort(a, "41000")
+	}
 	// The forms of A3: a card is "card:" and its number in Remote-User with
 	// no address, and a network reader has no user, address or role.
 	switch {

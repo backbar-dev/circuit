@@ -79,6 +79,15 @@ var (
 	project      = "kitgate"
 	insideSubnet = "198.18.0.0/24"
 	insideAddr   = "198.18.0.10"
+	// As on a server, the network Caddy shares with the app has a fixed
+	// subnet whose dynamic range leaves out the low addresses, and Caddy
+	// has a fixed address below that range, which the app receives as
+	// BACKBAR_PROXY_ADDRESS. Docker gives no other container that address,
+	// so the app reads identity only from Caddy (A3, the round 15
+	// addendum's P2).
+	proxySubnet = "198.18.1.0/24"
+	proxyRange  = "198.18.1.128/25"
+	proxyAddr   = "198.18.1.2"
 )
 
 var (
@@ -907,12 +916,13 @@ func (t *tester) writeStack(snippet, service string) error {
 		appMembers = "      - GATEWAY_MEMBERS_URL=http://auth-members:8081\n      - GATEWAY_MEMBERS_TOKEN=" + readerToken + "\n"
 		authNets = "    networks:\n      default:\n      members:\n        aliases: [auth-members]\n"
 		appNets = "    networks: [default, members]\n"
-		nets = "networks:\n  default:\n  members:\n    internal: true\n"
+		nets = "  members:\n    internal: true\n"
 	}
+	caddyNets = "    networks:\n      default:\n        ipv4_address: " + proxyAddr + "\n"
 	if t.network {
 		// The forwarder alone has insideAddr, on a network of its own that
 		// Caddy also joins, so only requests through it come from inside.
-		caddyNets = "    networks: [default, inside]\n"
+		caddyNets += "      inside:\n"
 		ranges = "      - NETWORK_RANGES=" + insideNetwork + "=" + insideAddr + "/32\n"
 		door = fmt.Sprintf(`  inside-door:
     image: %s
@@ -928,11 +938,9 @@ func (t *tester) writeStack(snippet, service string) error {
         ipv4_address: %s
     depends_on: [caddy]
 `, *socatImage, *insidePort, insideAddr)
-		if nets == "" {
-			nets = "networks:\n  default:\n"
-		}
 		nets += "  inside:\n    ipam:\n      config:\n        - subnet: " + insideSubnet + "\n"
 	}
+	nets = "networks:\n  default:\n    ipam:\n      config:\n        - subnet: " + proxySubnet + "\n          ip_range: " + proxyRange + "\n" + nets
 	authSign, authKeys, appSign, appKeys, keySet := t.signingEnv()
 	appRoles := gatewayManifest(t.appRoles)
 	files := map[string]string{
@@ -999,6 +1007,7 @@ func (t *tester) writeStack(snippet, service string) error {
       - app_data:/data
 %[20]s    environment:
       - PUBLIC_URL=https://%[10]s
+      - BACKBAR_PROXY_ADDRESS=`+proxyAddr+`
 %[21]s%[12]s%[13]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s

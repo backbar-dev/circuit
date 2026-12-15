@@ -30,8 +30,11 @@
 // reader or a card is read only from an explicit Remote-Reader, in either
 // profile.
 //
-// The headers are trustworthy only because the proxy is the sole way into
-// the container and the proxy replaces them. An app therefore reads them
+// The headers are trustworthy only because the proxy replaces them, and
+// because the app reads them only on a connection from the proxy's fixed
+// address, BACKBAR_PROXY_ADDRESS (see FromProxy). Another container of the
+// copy can reach the app, but not from that address, so it cannot pass as
+// anyone. An app therefore reads them
 // only on gated routes; on a public or webhook route the router deletes them
 // before the handler runs (see package router). With GATEWAY_ASSERTION set
 // to enforce, the router also refuses a gated request unless
@@ -154,7 +157,18 @@ func setReaderOptional(v bool) (restore func()) {
 // FromRequest parses the identity headers. It refuses a request that carries
 // more than one value for any of them, rather than picking one: the proxy
 // sets each exactly once, so a second value means something else added it.
+//
+// A request whose connection is not from the proxy's address is a
+// stranger's, whatever headers it carries (FromProxy).
 func FromRequest(r *http.Request) (Identity, error) {
+	if !FromProxy(r) {
+		if !hasIdentityHeaders(r) {
+			if id, ok := devIdentity(r); ok {
+				return id, nil
+			}
+		}
+		return Identity{}, ErrNoIdentity
+	}
 	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderReader} {
 		if len(r.Header.Values(h)) > 1 {
 			return Identity{}, ErrRepeatedHeader
@@ -220,6 +234,19 @@ func FromRequest(r *http.Request) (Identity, error) {
 		}
 	}
 	return id, err
+}
+
+// hasIdentityHeaders reports whether r carries any identity header with a
+// value.
+func hasIdentityHeaders(r *http.Request) bool {
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderReader} {
+		for _, v := range r.Header.Values(h) {
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // parseCard reads a break-glass card. The sign-in service gives a card

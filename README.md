@@ -47,7 +47,7 @@ app should be built some other way.
 
 | Package | What it does |
 |---|---|
-| `gateway` | Reads `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` into an `Identity`, in the forms `backbar.yaml` version 1 gives them (A3): a person, a network reader with no user, address or role, and a card as `card:` and its number in `Remote-User`. Refuses a repeated or malformed header, headers that disagree with `Remote-Reader`, and a request without `Remote-Reader` unless `GATEWAY_PROFILE=authelia`. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
+| `gateway` | Reads `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` into an `Identity`, in the forms `backbar.yaml` version 1 gives them (A3): a person, a network reader with no user, address or role, and a card as `card:` and its number in `Remote-User`. Reads them only on a connection from `BACKBAR_PROXY_ADDRESS`, the proxy's fixed address. Refuses a repeated or malformed header, headers that disagree with `Remote-Reader`, and a request without `Remote-Reader` unless `GATEWAY_PROFILE=authelia`. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
 | `access` | The five access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, caps the requests answered at once with a fast 503 beyond it, and generates the app's `.caddy` snippet from the route list. |
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, and `Limiter` with `AddrKey` limits a public form by it. |
@@ -1601,6 +1601,16 @@ the sign-in service of the same matched release.
   `GATEWAY_PROFILE=authelia` for the app; then a request with an address and
   no `Remote-Reader` is read as a person. A network reader or a card always
   needs an explicit `Remote-Reader`.
+- **Identity is read only from the proxy's address.** Machine gives each
+  copy's proxy a fixed address and supplies it as `BACKBAR_PROXY_ADDRESS`.
+  The app reads the identity headers only on a connection whose own source
+  address is that one, with an IPv4-mapped address compared as IPv4, and
+  never by a forwarded header. Any other request is a stranger's, so another
+  container of the copy cannot sign in as anyone. Without the setting, the
+  app reads no identity, except in Authelia's profile, whose servers do not
+  supply it. `testkit.Run` sets the setting when a test has not, and
+  `Identity.Sign` sends each request from it. `Remote-Assertion` is still
+  verified as an extra check when `GATEWAY_ASSERTION` asks for it.
 - **`access.CardRole` refuses a network reader**, because A3 admits one only
   on a route for `user`.
 - **Records are keyed by `Remote-User`** (A3), lower-cased, which the
