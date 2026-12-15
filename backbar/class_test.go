@@ -1,9 +1,12 @@
 package backbar
 
 import (
+	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func rt(path string, methods []string, who string, readers ...string) Route {
@@ -108,17 +111,14 @@ func TestClassRuleDirection(t *testing.T) {
 	}
 }
 
-// The class of a pattern holds its stem, each format suffix and one final
-// slash, in any case; the samples come from the app's own patterns.
-func TestClassPaths(t *testing.T) {
-	tab, err := newClassTable([]Route{rt("/exports/*.csv", get, "admin"), rt("/report.json", get, "user")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := strings.Join(tab.classPaths("/report.json"), " ")
-	for _, want := range []string{"/report", "/report.json", "/report.csv", "/report.", "/report/"} {
-		if !strings.Contains(" "+got+" ", " "+want+" ") {
-			t.Errorf("the class of /report.json lacks %s: %s", want, got)
+// A stem keeps its leading dots (addendum 2, F30-4), and the class of a
+// pattern holds its stem, each format suffix and one final slash, in any
+// case.
+func TestStemsAndClasses(t *testing.T) {
+	for seg, want := range map[string]string{"report.json": "report", ".all.csv": ".all", ".well-known": ".well-known",
+		"*.csv": "*", "*": "*", "**": "**", "plain": "plain", "...": "..."} {
+		if got := stemOf(seg); got != want {
+			t.Errorf("stemOf(%q) = %q, want %q", seg, got, want)
 		}
 	}
 	stem := formRe(stemPattern("/exports/*.csv"), false, true)
@@ -127,6 +127,87 @@ func TestClassPaths(t *testing.T) {
 			t.Errorf("%s is not in the class of /exports/*.csv", x)
 		}
 	}
+	w := strings.Join(witnesses("/report.json", "/report", []string{".", ".json", ".xml"}, "q0z"), " ")
+	for _, want := range []string{"/report", "/report.json", "/report.", "/report/", "/REPORT.XML", "/REPORT/"} {
+		if !strings.Contains(" "+w+" ", " "+want+" ") {
+			t.Errorf("the probes for /report.json against /report lack %s: %s", want, w)
+		}
+	}
 }
 
 func regexpMatch(re, s string) bool { return regexp.MustCompile(re).MatchString(s) }
+
+// The review's files (addendum 2): headcap hides an H2 fault behind 70
+// pages, which a 64-combination cap missed; casehook reaches a webhook's
+// class through an upper-case path; thirdparty-h2a is H2a, which Circuit
+// refuses whatever the grant, because an app built on Circuit is never a
+// third-party product. A file whose final segment begins with a dot keeps
+// the dots in its stem.
+func TestAddendum2Files(t *testing.T) {
+	for _, name := range []string{"headcap", "casehook", "thirdparty-h2a"} {
+		b, err := os.ReadFile("testdata/review/" + name + ".backbar.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if _, err := Parse(b); err == nil || !strings.Contains(err.Error(), "the class rule") {
+			t.Errorf("%s: got %v, want the class rule", name, err)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("%s took %v", name, d)
+		}
+	}
+	dot := []Route{rt("/exports/.all.csv", get, "admin"), rt("/**", get, "public")}
+	if probs := checkClasses(dot, admitsEvery); len(probs) == 0 || !strings.Contains(probs[0], "/exports/.all") {
+		t.Errorf("dot stem: %v", probs)
+	}
+}
+
+// Shape a at 300 routes (addendum 2, F31-2), timed. The budget is a count,
+// so the times here are generous bounds for a slow runner.
+func TestClassRuleShapeA(t *testing.T) {
+	var user, mixed []Route
+	roles := []string{"user", "admin", "editor"}
+	for i := range 299 {
+		p := fmt.Sprintf("/l%d/m%d.e%d", i, i, i)
+		user = append(user, rt(p, get, "user"))
+		mixed = append(mixed, rt(p, get, roles[i%3]))
+	}
+	user = append(user, rt("/*/**", get, "user"))
+	mixed = append(mixed, rt("/*/**", []string{"GET", "POST"}, "public"))
+	start := time.Now()
+	probs, work := classWork(user, admitsEvery, ClassBudget)
+	if len(probs) != 0 {
+		t.Errorf("all user: %v", probs[:1])
+	}
+	t.Logf("all user: work %d in %v", work, time.Since(start))
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("all user took %v", d)
+	}
+	start = time.Now()
+	probs, work = classWork(mixed, admitsEvery, ClassBudget)
+	if len(probs) == 0 || strings.Contains(strings.Join(probs, ""), "too many") {
+		t.Errorf("mixed: %d problems, want the class rule's H2 faults", len(probs))
+	}
+	t.Logf("mixed: %d problems, work %d in %v", len(probs), work, time.Since(start))
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("mixed took %v", d)
+	}
+}
+
+// A file whose work passes the budget is refused with the addendum's
+// message.
+func TestClassBudget(t *testing.T) {
+	var routes []Route
+	for i := range 40 {
+		routes = append(routes, rt(fmt.Sprintf("/l%d/m%d.e%d", i, i, i), get, "admin"))
+	}
+	routes = append(routes, rt("/*/**", []string{"GET", "POST"}, "public"))
+	probs, _ := classWork(routes, admitsEvery, 1000)
+	if len(probs) == 0 || probs[len(probs)-1] != ClassBudgetMessage {
+		t.Errorf("got %v", probs)
+	}
+	if ClassBudget != 20_000_000 || !strings.Contains(ClassBudgetMessage, "20,000,000 comparisons") {
+		t.Error("the budget is not addendum 2's")
+	}
+}
