@@ -36,6 +36,12 @@ func marking(t *testing.T, b []byte) string {
 // machineOnly are the invalid examples marked "tool" whose rule needs the
 // decisions file, the server or the image, so Circuit accepts them and
 // Machine refuses them.
+// supersededByR12 names the examples of revision 11 that revision 12's one
+// method rule allows. Remove each entry when Machine #30 carries revision 12.
+var supersededByR12 = map[string]bool{
+	"method-override-who": true, // PUT for user beside POST for admin: user admits what admin does
+}
+
 var machineOnly = map[string]bool{
 	"pair-card-without-grant":    true,
 	"pair-memory-above-default":  true,
@@ -82,6 +88,12 @@ func TestSharedExamples(t *testing.T) {
 			}
 			check := marking(t, b)
 			_, err = Parse(b)
+			if supersededByR12[name] {
+				if err != nil {
+					t.Fatalf("refused an example that revision 12 allows: %v", err)
+				}
+				return
+			}
 			if check == "schema" || !machineOnly[name] {
 				if err == nil {
 					t.Fatalf("accepted an example marked %q", check)
@@ -162,8 +174,17 @@ func TestRefusals(t *testing.T) {
 			"  - { path: /x, methods: [GET, POST], who: user }\n  - { path: /x, methods: [POST], who: admin }\n",
 		"delete readers differ from post": "routes:\n" +
 			"  - { path: /notes/*, methods: [POST], who: user, readers: [person, network] }\n  - { path: /notes/*, methods: [DELETE], who: user }\n",
-		"put who differs from post": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /sync/*, methods: [POST], who: admin }\n  - { path: /sync/*, methods: [PUT], who: user }\n",
+		// The method rule (revision 12, A3).
+		"GET for a role beside POST for user": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /notes/*, methods: [POST], who: user }\n  - { path: /notes/*, methods: [GET], who: admin }\n",
+		"DELETE for a role on a covering pattern": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /notes/*, methods: [POST], who: user }\n  - { path: /notes/**, methods: [DELETE], who: admin }\n",
+		"DELETE for a role through a suffix": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /report.json, methods: [POST], who: user }\n  - { path: /report, methods: [DELETE], who: admin }\n",
+		"GET for a role beside a public POST": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /form, methods: [POST], who: public }\n  - { path: /form, methods: [GET], who: admin }\n",
+		"GET with fewer readers than the POST": "routes:\n" +
+			"  - { path: /n/*, methods: [POST], who: user, readers: [person, network] }\n  - { path: /n/*, methods: [GET], who: user }\n",
 		"too many routes": "routes:\n" + manyRoutes(MaxRoutes+1),
 		// F1: a POST on a pattern within a DELETE's pattern must match it.
 		"delete across patterns": "roles: [{ name: admin, label: A }]\nroutes:\n" +
@@ -276,6 +297,13 @@ func TestSuffixCoverAllows(t *testing.T) {
 		"put matches post": "routes:\n  - { path: /n/*, methods: [POST, PUT], who: user, readers: [network, person] }\n" +
 			"  - { path: /n/*, methods: [DELETE], who: user, readers: [person, network] }\n",
 		"at the cap": "routes:\n" + manyRoutes(MaxRoutes),
+		// The method rule allows a broader who on the other method.
+		"PUT for user beside POST for a role": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /sync/*, methods: [POST], who: admin }\n  - { path: /sync/*, methods: [PUT], who: user }\n",
+		"approve for a role inside requests for user": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /requests/*/approve, methods: [POST], who: admin }\n  - { path: /requests/**, methods: [GET, POST], who: user }\n",
+		"a public GET beside a POST for user": "routes:\n" +
+			"  - { path: /feed, methods: [GET], who: public }\n  - { path: /feed, methods: [POST], who: user }\n",
 	} {
 		if _, err := parse(t, rest); err != nil {
 			t.Errorf("%s: %v", name, err)

@@ -707,10 +707,11 @@ const MaxRoutes = 512
 //     is tried first (revision 11, F4);
 //   - no method is allowed by two routes on one pattern, where [any]
 //     includes every method (GET includes HEAD, which is not declared);
-//   - a PUT, PATCH or DELETE route has the same who and readers as every
-//     POST on its pattern and on the patterns it contains (revision 11,
-//     F1). The grant's webhook check is in the decisions file, so Machine
-//     compares it.
+//   - every route that allows a method other than POST, on a POST route's
+//     pattern or on a pattern whose role form covers it, admits every
+//     request the POST admits (revision 12, the method rule). A webhook
+//     POST is left to Machine, because the grant says whether a header
+//     checks it.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }
@@ -764,35 +765,32 @@ func checkPatterns(routes []Route) []string {
 		}
 		ps = append(ps, parsed{pp, g.role, g.open})
 	}
-	// A PUT, PATCH or DELETE has the same who and readers as every POST on
-	// its own pattern and on every pattern its pattern contains, as
-	// written (revision 11, F1): a POST that resolves to the narrower
-	// pattern could otherwise name the broader pattern's method.
-	for _, wide := range ps {
-		gw := groups[wide.text]
-		for _, m := range []string{"PUT", "PATCH", "DELETE"} {
-			r, ok := gw.methods[m]
-			if !ok {
+	// The method rule (revision 12, A3): a POST body can name another
+	// method, so every route that allows a method other than POST, on a
+	// POST route's own pattern or on a pattern whose role form covers that
+	// pattern's paths, format suffixes included, admits every request the
+	// POST route admits. A webhook POST is left to Machine, because only
+	// the grant says whether a header checks it, which exempts it.
+	for _, narrow := range ps {
+		post, ok := groups[narrow.text].methods["POST"]
+		if !ok || post.Who == WhoWebhook {
+			continue
+		}
+		for _, wide := range ps {
+			if wide.text != narrow.text && !coveredByForms(narrow.pattern, wide.pattern) {
 				continue
 			}
-			for _, narrow := range ps {
-				if narrow.text != wide.text && !within(narrow.pattern, wide.pattern) {
-					continue
-				}
-				post, ok := groups[narrow.text].methods["POST"]
-				if !ok || post == r {
+			gw := groups[wide.text]
+			for _, m := range sortedMethods(gw.methods) {
+				r := gw.methods[m]
+				if m == "POST" || r == post || admitsAll(r, post) {
 					continue
 				}
 				at := wide.text
-				if narrow.text != wide.text {
-					at = fmt.Sprintf("%s (within %s)", narrow.text, wide.text)
+				if wide.text != narrow.text {
+					at = fmt.Sprintf("%s, which covers %s", wide.text, narrow.text)
 				}
-				if r.Who != post.Who {
-					bad("%s %s is for %s, but POST %s is for %s; a PUT, PATCH or DELETE must have the same who as every POST on its pattern and on the patterns it contains, because a POST body can name another method", m, wide.text, r.Who, at, post.Who)
-				}
-				if !sameSet(r.Readers, post.Readers) {
-					bad("%s %s admits %s, but POST %s admits %s; a PUT, PATCH or DELETE must admit the same readers as every POST on its pattern and on the patterns it contains, because a POST body can name another method", m, wide.text, strings.Join(r.Readers, ", "), at, strings.Join(post.Readers, ", "))
-				}
+				bad("%s %s is for %s with readers %s, and does not admit everything POST %s admits (%s with readers %s); because a POST body can name another method, every other method on the POST's pattern and on a pattern covering it must admit what the POST admits", m, at, r.Who, strings.Join(r.Readers, ", "), narrow.text, post.Who, strings.Join(post.Readers, ", "))
 			}
 		}
 	}
@@ -817,10 +815,24 @@ func checkPatterns(routes []Route) []string {
 	return probs
 }
 
-func sameSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
+// admitsAll reports whether route r admits every request route p admits
+// (revision 12, A3): r is public; or r has p's who and at least p's
+// readers; or r is for user, p is for a role, and r has at least p's
+// readers. A webhook's check is the grant's, which Machine compares.
+func admitsAll(r, p *Route) bool {
+	switch {
+	case r.Who == WhoPublic:
+		return true
+	case r.Who == p.Who:
+		return superset(r.Readers, p.Readers)
+	case r.Who == WhoUser && p.Who != WhoPublic && p.Who != WhoWebhook && p.Who != WhoUser && p.Who != WhoPlatform:
+		return superset(r.Readers, p.Readers)
 	}
+	return false
+}
+
+// superset reports whether a holds every member of b.
+func superset(a, b []string) bool {
 	seen := map[string]bool{}
 	for _, x := range a {
 		seen[x] = true
@@ -831,6 +843,17 @@ func sameSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// sortedMethods lists a group's methods in a fixed order, so that the
+// problems come out the same on every run.
+func sortedMethods(m map[string]*Route) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Document returns a copy of the file's contents as JSON values, with every

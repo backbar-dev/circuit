@@ -184,7 +184,7 @@ func formWithin(a, b form) bool {
 // meets reports whether one request path matches both patterns as written:
 // lower-case literals, *, ** and *.ext, with no case folding and no format
 // suffix (revision 11, addendum 1). Format suffixes count only in the
-// open-pattern rule (coveredBySuffix).
+// open-pattern rule (coveredBySuffix) and the method rule (coveredByForms).
 func meets(a, b pattern) bool { return formsMeet(a.plain, b.plain) }
 
 // within reports whether a's pattern, as written, lies within b's.
@@ -192,6 +192,18 @@ func meets(a, b pattern) bool { return formsMeet(a.plain, b.plain) }
 // folding and format suffixes (A3, "Overlap"), so a role /calendar/team.ics
 // lies within a role /calendar/*.ics.
 func within(a, b pattern) bool { return formWithin(a.plain, b.plain) }
+
+// coveredByForms reports whether every path of p, as written, lies within
+// one of q's forms, its written form or, for a role pattern, a format-suffix
+// form. The method rule judges coverage this way (revision 12, A3).
+func coveredByForms(p, q pattern) bool {
+	for _, f := range q.forms {
+		if formWithin(p.plain, f) {
+			return true
+		}
+	}
+	return false
+}
 
 // literalChars counts a pattern's characters other than its wildcards,
 // which A3's order compares.
