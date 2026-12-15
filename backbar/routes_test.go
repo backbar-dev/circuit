@@ -145,3 +145,103 @@ func TestFromRouterRefusals(t *testing.T) {
 		t.Fatalf("a route without a method: %+v, %v", got, err)
 	}
 }
+
+// Two registrations that become one A3 pattern and method with different
+// rules are refused: GET /a and GET /a/{$} are both /a in A3.
+func TestFromRouterRefusesTwins(t *testing.T) {
+	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /a", access.Role("admin"), ok)
+	rt.HandleFunc("GET /a/{$}", access.Public("the same page"), ok)
+	_, err := FromRouter(rt.Routes(), nil)
+	if err == nil || !strings.Contains(err.Error(), "both become GET /a in A3's form") {
+		t.Fatalf("got %v", err)
+	}
+	// Twins with the same rule are one route.
+	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /a", access.Role("admin"), ok)
+	rt.HandleFunc("GET /a/{$}", access.Role("admin"), ok)
+	got, err := FromRouter(rt.Routes(), nil)
+	if err != nil || len(got) != 1 || got[0].Path != "/a" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// A CardRole route admits the card role's cards in the app, so the file
+// must admit them too, whether or not the route is a card page.
+func TestCardRoleNeedsCardReaders(t *testing.T) {
+	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /list/{id}", access.CardRole("oncall"), ok)
+	src := `backbar: 1
+name: x
+title: X
+site: { subdomain: x, port: 8080 }
+data: { class: none }
+roles: [{ name: oncall, label: On call, card: true }]
+routes:
+  - { path: /list/*, methods: [GET], who: oncall }
+`
+	f, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "readers [card,person]") {
+		t.Fatalf("got %v", err)
+	}
+	f, err = Parse([]byte(strings.Replace(src, "who: oncall }", "who: oncall, readers: [person, card] }", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRouter(rt, f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A declared *.ext route agrees with the registered wildcard it narrows,
+// and a declared GET /healthz agrees with the router's own when it is for
+// public.
+func TestSuffixAndHealthDeclarations(t *testing.T) {
+	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /calendar/{file}", access.Public("calendar feeds"), ok)
+	src := `backbar: 1
+name: x
+title: X
+site: { subdomain: x, port: 8080 }
+data: { class: none }
+routes:
+  - { path: /calendar/*.ics, methods: [GET], who: public }
+  - { path: /healthz, methods: [GET], who: public }
+`
+	f, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRouter(rt, f); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ from, to, want string }{
+		"a suffix route for another who": {"/calendar/*.ics, methods: [GET], who: public", "/calendar/*.ics, methods: [GET], who: user",
+			"GET /calendar/*.ics: backbar.yaml says who user"},
+		"health for a role": {"/healthz, methods: [GET], who: public", "/healthz, methods: [GET], who: user",
+			"GET /healthz: backbar.yaml says who user"},
+		"health with POST": {"/healthz, methods: [GET], who: public", "/healthz, methods: [GET, POST], who: public",
+			"POST /healthz: backbar.yaml declares it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, err := Parse([]byte(strings.Replace(src, c.from, c.to, 1)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+	// Without the suffix declaration, the wildcard is undeclared.
+	f, err = Parse([]byte(strings.Replace(src, "  - { path: /calendar/*.ics, methods: [GET], who: public }\n", "", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "GET /calendar/*: the app registers it") {
+		t.Fatalf("got %v", err)
+	}
+}

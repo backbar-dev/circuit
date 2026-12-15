@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -36,17 +37,26 @@ func methodRank(m string) int {
 //	access.Webhook       who: webhook
 //	access.Role(r)       who: r
 //	access.UserOrNetwork who: user, readers: [person, network]
-//	access.CardRole(r)   who: r
+//	access.CardRole(r)   who: r, readers: [person, card]
 //
 // A card page also admits card readers and carries its label.
 //
 // The router's own GET /healthz is left out: the container's health check
 // calls it directly and never through the proxy (A3), so it need not be
-// declared. Routes that come out with the same pattern, who and readers are
-// written as one, with their methods together.
+// declared. CompareRoutes accepts a file that declares it, for public.
+// Routes that come out with the same pattern, who and readers are written
+// as one, with their methods together. Two registrations that come out as
+// the same pattern and method with different rules, such as GET /a for a
+// role and GET /a/{$} for public, are refused, because A3 cannot tell them
+// apart.
 func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, error) {
 	type key struct{ path, who, readers, card string }
+	type at struct{ path, method string }
 	merged := map[key]map[string]bool{}
+	seen := map[at]struct {
+		k       key
+		pattern string
+	}{}
 	var problems []string
 	for _, r := range routes {
 		if r.Method == "GET" && r.Path == "/healthz" && r.Level.Anonymous() && !r.Level.IsWebhook() {
@@ -73,13 +83,23 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 				problems = append(problems, fmt.Sprintf("%s: a card page must be an exact GET route", r.Pattern))
 				continue
 			}
-			readers = append(readers, ReaderCard)
+			if !slices.Contains(readers, ReaderCard) {
+				readers = append(readers, ReaderCard)
+			}
 		}
 		k := key{p, who, strings.Join(readers, ","), label}
 		if merged[k] == nil {
 			merged[k] = map[string]bool{}
 		}
 		for _, m := range methods {
+			if prev, ok := seen[at{p, m}]; ok && prev.k != k {
+				problems = append(problems, fmt.Sprintf("%s and %s both become %s %s in A3's form, with different rules (who %s and who %s); register one of them", prev.pattern, r.Pattern, m, p, prev.k.who, who))
+				continue
+			}
+			seen[at{p, m}] = struct {
+				k       key
+				pattern string
+			}{k, r.Pattern}
 			merged[k][m] = true
 		}
 	}
@@ -119,6 +139,9 @@ func whoOf(l access.Level) (who string, readers []string) {
 		return WhoPublic, []string{ReaderPerson}
 	case l.AdmitsCards() && !l.IsCardRole(): // access.UserOrNetwork
 		return WhoUser, []string{ReaderPerson, ReaderNetwork}
+	case l.IsCardRole():
+		// The app admits the card role's cards, so the file must too.
+		return l.RoleName(), []string{ReaderPerson, ReaderCard}
 	}
 	return l.RoleName(), []string{ReaderPerson}
 }
@@ -191,10 +214,24 @@ func (f *File) CardPages() map[string]string {
 	return out
 }
 
+// HealthPath is the router's own health check, which it serves to anyone.
+const HealthPath = "/healthz"
+
+// suffixRoute matches a pattern whose final segment is *.ext.
+var suffixRoute = regexp.MustCompile(`^(.*/)\*(\.[a-z0-9_~-]+)+$`)
+
 // CompareRoutes lists every difference between the routes backbar.yaml
 // declares and the routes the app registers, one line each, by pattern and
 // method. It compares who, readers and the card page; max_body, download
 // and websocket are the proxy's, and the router does not know them.
+//
+// Two declarations have no ServeMux form, and are compared as follows:
+//   - A declared final *.ext, such as /c/*.ics, agrees with a registered
+//     final {name}, /c/*, with the same rules, when the file does not
+//     declare /c/* for that method. The proxy sends the app only the paths
+//     the file declares, so the wider registration serves no more.
+//   - A declared GET /healthz agrees with the router's own health check
+//     when it is for public.
 func CompareRoutes(declared, registered []Route) []string {
 	type at struct{ path, method string }
 	type rule struct{ who, readers, card string }
@@ -213,6 +250,34 @@ func CompareRoutes(declared, registered []Route) []string {
 		return m
 	}
 	d, g := index(declared), index(registered)
+	if _, ok := g[at{HealthPath, "GET"}]; !ok {
+		if _, ok := d[at{HealthPath, "GET"}]; ok {
+			g[at{HealthPath, "GET"}] = rule{WhoPublic, ReaderPerson, ""}
+		}
+	}
+	// A declared suffix route takes its rule from the registered wildcard
+	// it narrows; that wildcard is then not reported as undeclared.
+	narrowed := map[at]bool{}
+	for k := range d {
+		m := suffixRoute.FindStringSubmatch(k.path)
+		if m == nil {
+			continue
+		}
+		if _, ok := g[k]; ok {
+			continue
+		}
+		w := at{m[1] + "*", k.method}
+		if _, declaredWide := d[w]; declaredWide {
+			continue
+		}
+		if gr, ok := g[w]; ok {
+			g[k] = gr
+			narrowed[w] = true
+		}
+	}
+	for w := range narrowed {
+		delete(g, w)
+	}
 	var keys []at
 	for k := range d {
 		keys = append(keys, k)
