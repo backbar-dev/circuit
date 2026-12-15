@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"runtime"
+	"runtime/metrics"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -127,7 +130,12 @@ func TestStemsAndClasses(t *testing.T) {
 			t.Errorf("%s is not in the class of /exports/*.csv", x)
 		}
 	}
-	w := strings.Join(witnesses("/report.json", "/report", []string{".", ".json", ".xml"}, "q0z"), " ")
+	var probes []string
+	planProbes("/report.json", "/report", []string{".", ".json", ".xml"}, "q0z").eachProbe(func(x string) bool {
+		probes = append(probes, x)
+		return true
+	})
+	w := strings.Join(probes, " ")
 	for _, want := range []string{"/report", "/report.json", "/report.", "/report/", "/REPORT.XML", "/REPORT/"} {
 		if !strings.Contains(" "+w+" ", " "+want+" ") {
 			t.Errorf("the probes for /report.json against /report lack %s: %s", want, w)
@@ -160,6 +168,116 @@ func TestAddendum2Files(t *testing.T) {
 	dot := []Route{rt("/exports/.all.csv", get, "admin"), rt("/**", get, "public")}
 	if probs := checkClasses(dot, admitsEvery); len(probs) == 0 || !strings.Contains(probs[0], "/exports/.all") {
 		t.Errorf("dot stem: %v", probs)
+	}
+}
+
+// measured runs f and returns how long it took and the most heap it held
+// at any sample, taken every millisecond and once at the end.
+func measured(f func()) (time.Duration, uint64) {
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	read := func() uint64 {
+		metrics.Read(sample)
+		return sample[0].Value.Uint64()
+	}
+	runtime.GC()
+	base := read()
+	var peak atomic.Uint64
+	note := func() {
+		if v := read(); v > base && v-base > peak.Load() {
+			peak.Store(v - base)
+		}
+	}
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				note()
+			}
+		}
+	}()
+	start := time.Now()
+	f()
+	d := time.Since(start)
+	close(done)
+	<-stopped
+	note()
+	return d, peak.Load()
+}
+
+// Addendum 3: mixcase is refused through a whole-segment case spelling
+// (G-1), and widepair by the budget before any probe is built (G-2). Each
+// is refused in under 2 s while holding under 100 MB.
+func TestAddendum3Files(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"mixcase", "POST /notes/INBOX/Q0Z is in its class and is answered by /notes/*/* (who public)"},
+		{"widepair", ClassBudgetMessage},
+	} {
+		b, err := os.ReadFile("testdata/review/" + tc.name + ".backbar.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var perr error
+		d, bytes := measured(func() { _, perr = Parse(b) })
+		if perr == nil || !strings.Contains(perr.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.name, perr, tc.want)
+		}
+		if d > 2*time.Second || bytes > 100<<20 {
+			t.Errorf("%s took %v and held %d bytes", tc.name, d, bytes)
+		}
+		t.Logf("%s: %v, held %d bytes", tc.name, d, bytes)
+	}
+}
+
+// The review's depth test (C14-1): a wildcard pattern n deep for admin
+// beside a literal pattern n deep for user, each literal with a dot. Before
+// addendum 3 the probes were built before any work was counted, and n=14
+// held 7.6 GB. From n=13 the pair's probes pass the budget, so the file is
+// refused before any probe is built, in under 2 s while holding under
+// 100 MB. Below that the work stays inside the budget, as in render13.py;
+// those depths hold under 100 MB and finish inside the reviewer's 10 s, or
+// a minute under the race detector.
+func TestReviewDepth(t *testing.T) {
+	for _, n := range []int{8, 10, 12, 13, 14, 15} {
+		rs := []Route{
+			{Path: strings.Repeat("/*", n) + "/x", Methods: []string{"GET"}, Who: "admin", Readers: []string{"person"}},
+			{Path: strings.Repeat("/a.b", n) + "/x", Methods: []string{"GET"}, Who: "user", Readers: []string{"person"}},
+		}
+		var probs []string
+		var work int
+		d, bytes := measured(func() { probs, work = classWork(rs, admitsEvery, ClassBudget) })
+		t.Logf("n=%d: %v, held %d bytes, work %d, %d problems", n, d, bytes, work, len(probs))
+		limit := 10 * time.Second
+		switch {
+		case n >= 13:
+			limit = 2 * time.Second
+		case raceDetector:
+			limit = 60 * time.Second
+		}
+		if d > limit || bytes > 100<<20 {
+			t.Errorf("n=%d took %v and held %d bytes", n, d, bytes)
+		}
+		if refused := len(probs) > 0 && probs[len(probs)-1] == ClassBudgetMessage; refused != (n >= 13) {
+			t.Errorf("n=%d: refused by the budget is %v, want %v", n, refused, n >= 13)
+		}
+	}
+}
+
+// A pattern has at most 16 segments (addendum 3, G-2).
+func TestSegmentLimit(t *testing.T) {
+	ok := []Route{rt(strings.Repeat("/a", 16), get, "user")}
+	if probs := checkClasses(ok, admitsEvery); len(probs) != 0 {
+		t.Errorf("16 segments: %v", probs)
+	}
+	long := []Route{rt(strings.Repeat("/a", 17), get, "user")}
+	if probs := checkClasses(long, admitsEvery); len(probs) != 1 || !strings.Contains(probs[0], "at most 16 are allowed") {
+		t.Errorf("17 segments: %v", probs)
 	}
 }
 

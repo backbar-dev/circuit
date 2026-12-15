@@ -2,6 +2,7 @@ package backbar
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,8 +22,9 @@ import (
 // and the pairwise check. The check takes the routes two at a time, builds
 // probe paths from the two patterns' own literals, with no cap, in lower
 // and upper case, and asks which route the proxy's order gives each probe.
-// Its work is counted, and a file whose count passes ClassBudget is
-// refused.
+// Its work is counted, each pair's probes before any is built, and a file
+// whose count passes ClassBudget is refused. Addendum 3 adds three whole-
+// segment spellings of case and a limit of 16 segments to a pattern.
 
 // unreserved is the set of characters an open pattern's wildcards cover.
 const unreserved = `A-Za-z0-9._~-`
@@ -363,24 +365,37 @@ func mayMeet(r, c string) bool {
 	return len(rs) == len(cs) || (len(rs) > 0 && rs[len(rs)-1] == "**") || (len(cs) > 0 && cs[len(cs)-1] == "**")
 }
 
-// witnesses are the paths of r's class that pattern c can reach, built from
-// the two patterns' own literals, with no cap (addendum 2). A wildcard of
-// r's stem pattern takes c's literal at that index, that literal's stem, or
-// fresh, a value no pattern names; a final ** takes c's remaining segments.
-// Each path is tried with no suffix and with each of exts, with and without
-// one final slash, and in lower and upper case.
-func witnesses(r, c string, exts []string, fresh string) []string {
-	rs, cs := segsOf(stemPattern(r)), segsOf(c)
-	if len(rs) == 0 {
-		return []string{"/"}
+// MaxSegments is the most segments a pattern may have (addendum 3, G-2).
+const MaxSegments = 16
+
+// probePlan holds the choices that make up a pair's probes, and their
+// count, without building any.
+type probePlan struct {
+	rs, cs []string
+	heads  [][]string
+	lasts  [][]string // nil stands for no last segment, under a final **
+	exts   []string
+	n      int
+}
+
+// planProbes is render13.py's _plan: a wildcard of r's stem pattern takes
+// c's literal at that index, that literal's stem, or fresh, a value no
+// pattern names; a final ** takes each prefix of c's remaining segments,
+// and fresh. The count is the product of the choices, times the tails, the
+// suffixes plus one, the two slash forms and the three case spellings.
+func planProbes(r, c string, exts []string, fresh string) probePlan {
+	pl := probePlan{rs: segsOf(stemPattern(r)), cs: segsOf(c), exts: exts}
+	if len(pl.rs) == 0 {
+		pl.n = 1
+		return pl
 	}
 	at := func(i int, s string) []string {
 		if s != "*" {
 			return []string{s}
 		}
 		vals := map[string]bool{fresh: true}
-		if i < len(cs) {
-			o := cs[i]
+		if i < len(pl.cs) {
+			o := pl.cs[i]
 			switch {
 			case !strings.Contains(o, "*"):
 				vals[o] = true
@@ -391,69 +406,121 @@ func witnesses(r, c string, exts []string, fresh string) []string {
 		}
 		return sortedKeys(vals)
 	}
-	heads := [][]string{{}}
-	for i, s := range rs[:len(rs)-1] {
-		var next [][]string
-		for _, h := range heads {
-			for _, v := range at(i, s) {
-				next = append(next, append(append([]string{}, h...), v))
-			}
-		}
-		heads = next
+	for i, s := range pl.rs[:len(pl.rs)-1] {
+		pl.heads = append(pl.heads, at(i, s))
 	}
-	last := rs[len(rs)-1]
-	out := map[string]bool{}
-	for _, h := range heads {
-		base := "/" + strings.Join(h, "/")
-		if base == "/" {
-			base = ""
-		}
-		var names []string
-		if last == "**" {
-			var tail []string
-			for i := len(rs) - 1; i < len(cs); i++ {
-				o := cs[i]
-				switch {
-				case strings.HasPrefix(o, "*."):
-					tail = append(tail, fresh+o[1:])
-				case strings.Contains(o, "*"):
-					tail = append(tail, fresh)
-				default:
-					tail = append(tail, o)
-				}
-			}
-			root := base
-			if root == "" {
-				root = "/"
-			}
-			names = append(names, root)
-			for k := 1; k <= len(tail); k++ {
-				names = append(names, base+"/"+strings.Join(tail[:k], "/"))
-			}
-			names = append(names, base+"/"+fresh)
-		} else {
-			for _, n := range at(len(rs)-1, last) {
-				names = append(names, base+"/"+n)
+	last := pl.rs[len(pl.rs)-1]
+	if last == "**" {
+		var tail []string
+		for i := len(pl.rs) - 1; i < len(pl.cs); i++ {
+			o := pl.cs[i]
+			switch {
+			case strings.HasPrefix(o, "*."):
+				tail = append(tail, fresh+o[1:])
+			case strings.Contains(o, "*"):
+				tail = append(tail, fresh)
+			default:
+				tail = append(tail, o)
 			}
 		}
-		for _, n := range names {
-			ts := []string{n}
-			if n != "/" {
-				for _, e := range exts {
-					ts = append(ts, n+e)
+		pl.lasts = append(pl.lasts, nil)
+		for k := 1; k <= len(tail); k++ {
+			pl.lasts = append(pl.lasts, tail[:k])
+		}
+		pl.lasts = append(pl.lasts, []string{fresh})
+	} else {
+		for _, n := range at(len(pl.rs)-1, last) {
+			pl.lasts = append(pl.lasts, []string{n})
+		}
+	}
+	pl.n = len(pl.lasts) * (1 + len(exts)) * 2 * 3
+	for _, h := range pl.heads {
+		pl.n = satMul(pl.n, len(h))
+	}
+	return pl
+}
+
+// satAdd adds without passing the largest int.
+func satAdd(a, b int) int {
+	if b > math.MaxInt-a {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+// satMul multiplies without passing the largest int.
+func satMul(a, b int) int {
+	if a != 0 && b > math.MaxInt/a {
+		return math.MaxInt
+	}
+	return a * b
+}
+
+// eachProbe yields a plan's probes one at a time, in render13.py's order,
+// and stops when yield returns false. Case is applied by whole segments in
+// three spellings (addendum 3, G-1): as written; every segment in upper
+// case; and upper case wherever c has a bare wildcard, or lies beyond c's
+// final **, and as written elsewhere.
+func (pl probePlan) eachProbe(yield func(string) bool) {
+	if len(pl.rs) == 0 {
+		yield("/")
+		return
+	}
+	cWild := func(i int) bool {
+		if i < len(pl.cs) {
+			return pl.cs[i] == "*" || pl.cs[i] == "**"
+		}
+		return len(pl.cs) > 0 && pl.cs[len(pl.cs)-1] == "**"
+	}
+	idx := make([]int, len(pl.heads))
+	for {
+		h := make([]string, len(pl.heads))
+		for i := range pl.heads {
+			h[i] = pl.heads[i][idx[i]]
+		}
+		for _, t := range pl.lasts {
+			parts := append(append([]string{}, h...), t...)
+			if len(parts) == 0 {
+				if !yield("/") {
+					return
 				}
+				continue
 			}
-			for _, x := range ts {
-				for _, v := range []string{x, strings.ToUpper(x)} {
-					out[v] = true
-					if v != "/" {
-						out[v+"/"] = true
+			for _, e := range append([]string{""}, pl.exts...) {
+				for _, shape := range []byte{'w', 'U', 'C'} {
+					q := make([]string, len(parts))
+					for i, x := range parts {
+						if shape == 'U' || (shape == 'C' && cWild(i)) {
+							q[i] = strings.ToUpper(x)
+						} else {
+							q[i] = x
+						}
+					}
+					suffix := e
+					if shape == 'U' {
+						suffix = strings.ToUpper(e)
+					}
+					v := "/" + strings.Join(q, "/") + suffix
+					if !yield(v) || !yield(v+"/") {
+						return
 					}
 				}
 			}
 		}
+		// The next combination, the last head varying fastest, as
+		// itertools.product does.
+		i := len(idx) - 1
+		for ; i >= 0; i-- {
+			idx[i]++
+			if idx[i] < len(pl.heads[i]) {
+				break
+			}
+			idx[i] = 0
+		}
+		if i < 0 {
+			return
+		}
 	}
-	return sortedKeys(out)
 }
 
 // lastSeg is a pattern's final segment, "" for /.
@@ -469,6 +536,11 @@ func checkClasses(routes []Route, admits func(a, b *Route) bool) []string {
 
 // classWork is checkClasses with its budget given, returning the work done.
 func classWork(routes []Route, admits func(a, b *Route) bool, budget int) ([]string, int) {
+	for _, r := range routes {
+		if n := len(segsOf(r.Path)); n > MaxSegments {
+			return []string{fmt.Sprintf("%s: a pattern has %d segments, and at most %d are allowed (A3)", r.Path, n, MaxSegments)}, 0
+		}
+	}
 	t, err := newClassTable(routes)
 	if err != nil {
 		return []string{err.Error()}, 0
@@ -527,13 +599,20 @@ func classWork(routes []Route, admits func(a, b *Route) bool, budget int) ([]str
 				}
 			}
 			cf := forms[c.Path]
-			for _, x := range witnesses(r.Path, c.Path, sortedKeys(pex), fresh) {
-				work += 2
+			plan := planProbes(r.Path, c.Path, sortedKeys(pex), fresh)
+			// Counted before any probe is built (addendum 3, G-2).
+			work = satAdd(work, plan.n)
+			if work > budget {
+				return append(probs, ClassBudgetMessage), work
+			}
+			over := false
+			plan.eachProbe(func(x string) bool {
 				if work > budget {
-					return append(probs, ClassBudgetMessage), work
+					over = true
+					return false
 				}
 				if !cf.MatchString(x) || !rcls.MatchString(x) {
-					continue
+					return true
 				}
 				own := writtenPath(r.Path, x)
 				for _, m := range ms {
@@ -556,6 +635,10 @@ func classWork(routes []Route, admits func(a, b *Route) bool, budget int) ([]str
 					probs = append(probs, fmt.Sprintf("%s (who %s): %s %s is in its class and is answered by %s (who %s), which admits requests that %s does not; a path a framework routes to the same action, with a format suffix or a final slash, or a POST that names another method, must not reach a route that admits more (A3, the class rule)",
 						r.Path, r.Who, m, x, c.Path, c.Who, r.Path))
 				}
+				return true
+			})
+			if over {
+				return append(probs, ClassBudgetMessage), work
 			}
 		}
 	}
