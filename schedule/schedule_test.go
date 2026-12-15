@@ -147,6 +147,15 @@ func (r *rig) work(d time.Duration) {
 	time.Sleep(d)
 }
 
+// runs returns a copy of the runs the handler has recorded. The queue's
+// workers keep running after work returns, so a test reads the runs only
+// through this, under the rig's lock.
+func (r *rig) runs() []Run {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Run(nil), r.ran...)
+}
+
 func (r *rig) sum(where string, args ...any) int {
 	var n int
 	if err := r.db.QueryRow(`SELECT coalesce(sum(occurrences), 0) FROM sched_run WHERE `+where, args...).Scan(&n); err != nil {
@@ -183,8 +192,8 @@ func TestCoalesceRunsTheNewestMissedOccurrenceOnce(t *testing.T) {
 		t.Fatalf("%d coalesced in %d rows, want 2 in 1", n, r.count(`reason = 'coalesced'`))
 	}
 	r.work(300 * time.Millisecond)
-	if len(r.ran) != 1 {
-		t.Fatalf("handler ran %d times, want 1", len(r.ran))
+	if ran := r.runs(); len(ran) != 1 {
+		t.Fatalf("handler ran %d times, want 1", len(ran))
 	}
 	if n := r.count(`status = 'succeeded'`); n != 1 {
 		t.Fatalf("%d succeeded", n)
@@ -217,11 +226,12 @@ func TestAllRunsEveryMissedOccurrenceOldestFirst(t *testing.T) {
 	r.setNow(r.now.Add(64 * time.Hour))
 	r.plan()
 	r.work(500 * time.Millisecond)
-	if len(r.ran) != 3 {
-		t.Fatalf("ran %d, want 3", len(r.ran))
+	ran := r.runs()
+	if len(ran) != 3 {
+		t.Fatalf("ran %d, want 3", len(ran))
 	}
-	for i := 1; i < len(r.ran); i++ {
-		if !r.ran[i].Due.After(r.ran[i-1].Due) {
+	for i := 1; i < len(ran); i++ {
+		if !ran[i].Due.After(ran[i-1].Due) {
 			t.Error("not oldest first")
 		}
 	}
@@ -268,10 +278,11 @@ func TestRestoreFromOlderBackupRunsOnceWithTheSameKey(t *testing.T) {
 	r.setNow(r.now.Add(25 * time.Hour))
 	r.plan()
 	r.work(300 * time.Millisecond)
-	if len(r.ran) != 1 {
-		t.Fatalf("ran %d", len(r.ran))
+	ran := r.runs()
+	if len(ran) != 1 {
+		t.Fatalf("ran %d", len(ran))
 	}
-	first := r.ran[0]
+	first := ran[0]
 	// "Restore": the watermark and the occurrence go back, the job row is
 	// pruned as it would be from an older file.
 	for _, q := range []string{`DELETE FROM sched_run`, `DELETE FROM kit_jobs`, `UPDATE sched_state SET watermark = '2026-12-01T00:00:00Z'`} {
@@ -282,11 +293,12 @@ func TestRestoreFromOlderBackupRunsOnceWithTheSameKey(t *testing.T) {
 	r.plan()
 	r.plan()
 	r.work(300 * time.Millisecond)
-	if len(r.ran) != 2 {
-		t.Fatalf("ran %d times in all, want 2", len(r.ran))
+	ran = r.runs()
+	if len(ran) != 2 {
+		t.Fatalf("ran %d times in all, want 2", len(ran))
 	}
-	if r.ran[1].Key != first.Key {
-		t.Fatalf("the key changed across the restore: %s then %s", first.Key, r.ran[1].Key)
+	if ran[1].Key != first.Key {
+		t.Fatalf("the key changed across the restore: %s then %s", first.Key, ran[1].Key)
 	}
 }
 
@@ -363,8 +375,8 @@ func TestSmallClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
 	r.setNow(r.now.Add(30 * time.Minute))
 	r.plan()
 	r.work(200 * time.Millisecond)
-	if len(r.ran) != 1 {
-		t.Fatalf("ran %d times, want 1", len(r.ran))
+	if ran := r.runs(); len(ran) != 1 {
+		t.Fatalf("ran %d times, want 1", len(ran))
 	}
 }
 
@@ -382,8 +394,8 @@ func TestLargeClockStepBackwardsRunsNothingTwice(t *testing.T) {
 	r.setNow(r.now.Add(30 * time.Hour))
 	r.plan()
 	r.work(200 * time.Millisecond)
-	if len(r.ran) != 1 {
-		t.Fatalf("ran %d times, want 1", len(r.ran))
+	if ran := r.runs(); len(ran) != 1 {
+		t.Fatalf("ran %d times, want 1", len(ran))
 	}
 }
 
@@ -569,8 +581,8 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	if w, _ := wallclock.ParseStamp(wm); w.After(r.now.Add(time.Hour)) {
 		t.Fatalf("the watermark is still ahead of the clock: %s", wm)
 	}
-	if len(r.ran) != 3 {
-		t.Fatalf("ran %d times, want the first, the jump's and the corrected day's", len(r.ran))
+	if ran := r.runs(); len(ran) != 3 {
+		t.Fatalf("ran %d times, want the first, the jump's and the corrected day's", len(ran))
 	}
 	// The occurrence that ran under the wrong clock counts as having run: its
 	// row stays, and the real date does not plan it again.
@@ -580,8 +592,8 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	r.setNow(start.Add(10*365*24*time.Hour + time.Hour))
 	r.plan()
 	r.work(300 * time.Millisecond)
-	if len(r.ran) != 3 {
-		t.Fatalf("ran %d times; an occurrence that ran under the wrong clock ran again", len(r.ran))
+	if ran := r.runs(); len(ran) != 3 {
+		t.Fatalf("ran %d times; an occurrence that ran under the wrong clock ran again", len(ran))
 	}
 }
 
@@ -613,13 +625,13 @@ func TestAnOccurrencePlannedUnderAFutureClockThatNeverRanIsPlannedAgain(t *testi
 	r.plan()
 	r.work(500 * time.Millisecond)
 	found := false
-	for _, run := range r.ran {
+	for _, run := range r.runs() {
 		if strings.Contains(run.Key, "@2036-") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("the occurrence that never ran was not planned when its date came: %+v", r.ran)
+		t.Fatalf("the occurrence that never ran was not planned when its date came: %+v", r.runs())
 	}
 }
 
