@@ -36,20 +36,15 @@ func marking(t *testing.T, b []byte) string {
 // machineOnly are the invalid examples marked "tool" whose rule needs the
 // decisions file, the server or the image, so Circuit accepts them and
 // Machine refuses them.
-// supersededByR12 names the examples of revision 11 that revision 12's one
-// method rule allows. Remove each entry when Machine #30 carries revision 12.
-var supersededByR12 = map[string]bool{
-	"method-override-who": true, // PUT for user beside POST for admin: user admits what admin does
-}
-
 var machineOnly = map[string]bool{
-	"pair-card-without-grant":    true,
-	"pair-memory-above-default":  true,
-	"pair-public-method-widened": true,
-	"pair-public-without-grant":  true,
-	"pair-service-without-pin":   true,
-	"pair-stale-grant":           true,
-	"storage-names-a-file":       true, // needs the image
+	"pair-card-without-grant":         true,
+	"pair-memory-above-default":       true,
+	"pair-public-method-widened":      true,
+	"pair-public-without-grant":       true,
+	"pair-service-without-pin":        true,
+	"pair-stale-grant":                true,
+	"pair-webhook-check-app-override": true, // the grant says the webhook's check is the app's
+	"storage-names-a-file":            true, // needs the image
 	// pair-outbound-any-without-grant, pair-any-without-third-party and
 	// pair-site-max-body-without-grant are refused here too, because an app built on Circuit is never a
 	// third-party product.
@@ -88,12 +83,6 @@ func TestSharedExamples(t *testing.T) {
 			}
 			check := marking(t, b)
 			_, err = Parse(b)
-			if supersededByR12[name] {
-				if err != nil {
-					t.Fatalf("refused an example that revision 12 allows: %v", err)
-				}
-				return
-			}
 			if check == "schema" || !machineOnly[name] {
 				if err == nil {
 					t.Fatalf("accepted an example marked %q", check)
