@@ -37,14 +37,13 @@ func marking(t *testing.T, b []byte) string {
 // decisions file, the server or the image, so Circuit accepts them and
 // Machine refuses them.
 var machineOnly = map[string]bool{
-	"pair-card-without-grant":            true,
-	"pair-memory-above-default":          true,
-	"pair-public-method-widened":         true,
-	"pair-public-without-grant":          true,
-	"pair-service-without-pin":           true,
-	"pair-stale-grant":                   true,
-	"postgres-backup-without-postgresql": true, // needs the service's image
-	"storage-names-a-file":               true, // needs the image
+	"pair-card-without-grant":    true,
+	"pair-memory-above-default":  true,
+	"pair-public-method-widened": true,
+	"pair-public-without-grant":  true,
+	"pair-service-without-pin":   true,
+	"pair-stale-grant":           true,
+	"storage-names-a-file":       true, // needs the image
 	// pair-outbound-any-without-grant, pair-any-without-third-party and
 	// pair-site-max-body-without-grant are refused here too, because an app built on Circuit is never a
 	// third-party product.
@@ -60,7 +59,7 @@ func TestSharedExamples(t *testing.T) {
 		name := strings.TrimSuffix(filepath.Base(p), ".backbar.yaml")
 		t.Run("valid/"+name, func(t *testing.T) {
 			f, err := Load(p)
-			if name == "third-party" || name == "third-party-public" {
+			if strings.HasPrefix(name, "third-party") {
 				if err == nil {
 					t.Fatal("a third-party product's coarse forms were accepted")
 				}
@@ -117,7 +116,7 @@ func TestSchemaVerdictIsTheSchemas(t *testing.T) {
 const base = `backbar: 1
 name: notices
 title: Notices
-site: { subdomain: notices, port: 8080 }
+site: { subdomain: notices, port: 8080, health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 `
 
@@ -214,12 +213,16 @@ func TestPatternOverlap(t *testing.T) {
 		{"/a/*", "/a/**", true, true, true},
 		{"/**", "/static/**", true, false, true},
 		{"/", "/static/**", true, false, true},
-		{"/maps/*/edits", "/maps/*/*.geojson", true, false, false},
+		// These meet only through the role's suffix, which the open-pattern
+		// rule refuses (TestRefusals), not the overlap rule.
+		{"/maps/*/edits", "/maps/*/*.geojson", true, false, true},
 		{"/maps/*/edits", "/maps/*/*.geojson", false, false, true},
 		{"/calendar/*.ics", "/calendar/team.ics", false, false, true},
-		// Containment is judged as written (revision 11), so two role
-		// patterns that meet only through a format suffix are refused.
-		{"/x/a", "/x/a.json", true, true, false},
+		// Patterns meet only as written (revision 11, addendum 1), so two
+		// role patterns that share a path only through a format suffix are
+		// allowed.
+		{"/x/a", "/x/a.json", true, true, true},
+		{"/report", "/report.json", true, true, true},
 		{"/calendar/team.ics", "/calendar/*.ics", true, true, true},
 		{"/x/*.gz", "/x/*.tar.gz", false, false, true},
 		{"/x/*.gz", "/x/*.zip", false, false, true},
@@ -227,8 +230,8 @@ func TestPatternOverlap(t *testing.T) {
 		{"/a/**", "/b/**", true, true, true},
 		{"/a/*/x", "/a/b/**", true, true, false},
 		// A role ** covers its base with a format suffix (revision 10).
-		{"/a/b/**", "/a/*.json", true, true, false},
-		{"/a/b/**", "/a/b.json", true, true, false},
+		{"/a/b/**", "/a/*.json", true, true, true},
+		{"/a/b/**", "/a/b.json", true, true, true},
 		{"/a/b/**", "/a/*", true, true, false},
 		{"/a/b/**", "/a/*", false, true, false},
 	} {
@@ -259,6 +262,8 @@ func manyRoutes(n int) string {
 // open pattern beside a role pattern ending in a wildcard, are allowed.
 func TestSuffixCoverAllows(t *testing.T) {
 	for name, rest := range map[string]string{
+		"a role /report beside a role /report.json": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /report, methods: [GET], who: admin }\n  - { path: /report.json, methods: [GET], who: user }\n",
 		"a role literal within a role suffix": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /calendar/team.ics, methods: [GET], who: admin }\n  - { path: /calendar/*.ics, methods: [GET], who: user }\n",
 		"public /** beside a role /admin/**": "roles: [{ name: admin, label: A }]\nroutes:\n" +
@@ -332,16 +337,23 @@ func TestRevision11FileRules(t *testing.T) {
 		f    File
 		want string
 	}{
-		"-- in the name":       {File{Name: "a--b", Routes: route}, "holds --"},
-		"a secret's default":   {File{Name: "a", Routes: route, Settings: []Setting{{Name: "K", Secret: true, Default: &v}}}, "only a setting with secret: false"},
-		"run names no setting": {File{Name: "a", Routes: route, Run: &Run{Environment: map[string]string{"X": "${NOPE}"}}}, "run: environment X names ${NOPE}"},
-		"a ceiling below 16m":  {File{Name: "a", Routes: route, Resources: Resources{Memory: "15m"}}, "below 16m"},
-		"a service below 16m":  {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Memory: "16000k"}}}, "below 16m"},
+		"-- in the name":             {File{Name: "a--b", Routes: route}, "holds --"},
+		"a secret's default":         {File{Name: "a", Routes: route, Settings: []Setting{{Name: "K", Secret: true, Default: &v}}}, "only a setting with secret: false"},
+		"run names no setting":       {File{Name: "a", Routes: route, Run: &Run{Environment: map[string]string{"X": "${NOPE}"}}}, "run: environment X names ${NOPE}"},
+		"a ceiling below 16m":        {File{Name: "a", Routes: route, Resources: Resources{Memory: "15m"}}, "below 16m"},
+		"a service below 16m":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Memory: "16000k", Environment: map[string]string{"POSTGRES_DB": "a"}}}}, "below 16m"},
+		"POSTGRES_DB template1":      {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "template1"}}}}, "must be a plain name"},
+		"POSTGRES_DB with a capital": {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "Notes"}}}}, "must be a plain name"},
+		"a redis data folder":        {File{Name: "a", Routes: route, Services: []Service{{Name: "c", Image: "redis:7", Health: &ServiceHealth{Command: []string{"CMD", "redis-cli", "ping"}}, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files"}}}}}, "data folder of redis"},
 	} {
 		probs := c.f.check()
 		if !strings.Contains(strings.Join(probs, "\n"), c.want) {
 			t.Errorf("%s: %v, want %q", name, probs, c.want)
 		}
+	}
+	// 16384k is 16m in binary units.
+	if probs := (&File{Name: "a", Routes: route, Resources: Resources{Memory: "16384k"}}).check(); len(probs) != 0 {
+		t.Errorf("a 16384k ceiling: %v", probs)
 	}
 	ok := File{Name: "a", Routes: route, Settings: []Setting{{Name: "REDIS", Default: &v}},
 		Run:       &Run{Environment: map[string]string{"X": "${REDIS}"}},

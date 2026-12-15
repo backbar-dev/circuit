@@ -53,8 +53,8 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "779dd28c7c9ce3ca04bdd939e336d3de98d3994d"
-	SchemaSHA256 = "06896746dc1e270b8d006c969250ee26d503f08c5dc3afd96b2cc2ea943a7a4a"
+	SchemaCommit = "173dc67a2b53eb03e753635e4994d4740d5529a4"
+	SchemaSHA256 = "a2a79cd99703912ae78fea53c0aa9e4c67ac974f40f7ea8a8a936de12603b88a"
 )
 
 // MaxFileBytes caps the file. A declaration is a few kilobytes.
@@ -526,10 +526,26 @@ func memoryProblem(v string) string {
 	return ""
 }
 
-// postgresImage reports whether an image's repository is postgres, such
-// as postgres:16-alpine or docker.io/library/postgres@sha256:..., for which
-// Machine writes the health check (A5).
-func postgresImage(image string) bool {
+var postgresDBRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+// otherDatabase names the database an image runs when it is one whose
+// files cannot be copied consistently while it runs, as Machine's own
+// markers name them, or "".
+func otherDatabase(image string) string {
+	repo := imageRepo(image)
+	if i := strings.LastIndex(repo, "/"); i >= 0 {
+		repo = repo[i+1:]
+	}
+	for _, db := range []string{"mysql", "mariadb", "mongo", "redis", "valkey"} {
+		if strings.Contains(repo, db) {
+			return db
+		}
+	}
+	return ""
+}
+
+// imageRepo is an image reference without its tag or digest.
+func imageRepo(image string) string {
 	repo := image
 	if i := strings.IndexAny(repo, "@"); i >= 0 {
 		repo = repo[:i]
@@ -537,6 +553,14 @@ func postgresImage(image string) bool {
 	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
 		repo = repo[:i]
 	}
+	return repo
+}
+
+// postgresImage reports whether an image's repository is postgres, such
+// as postgres:16-alpine or docker.io/library/postgres@sha256:..., for which
+// Machine writes the health check (A5).
+func postgresImage(image string) bool {
+	repo := imageRepo(image)
 	for _, p := range []string{"docker.io/library/", "library/", "docker.io/"} {
 		repo = strings.TrimPrefix(repo, p)
 	}
@@ -615,6 +639,52 @@ func (f *File) check() []string {
 		if requireServiceHealth && s.Health == nil && !postgresImage(s.Image) {
 			bad("%s: health is required for every service whose image is not postgres (A5)", where)
 		}
+		if postgresImage(s.Image) {
+			db, ok := s.Environment["POSTGRES_DB"]
+			switch {
+			case !ok:
+				bad("%s: a PostgreSQL service sets POSTGRES_DB, because a restore into the default database fails while the server holds it (A5)", where)
+			case !postgresDBRe.MatchString(db) || db == "postgres" || db == "template0" || db == "template1":
+				bad("%s: POSTGRES_DB %q must be a plain name, and not postgres, template0 or template1 (A5)", where, db)
+			}
+		}
+		if other := otherDatabase(s.Image); other != "" {
+			for _, st := range s.Storage {
+				if st.Kind == "data" {
+					bad("%s: %s is a data folder of %s, and version 1 backs up a database consistently only as SQLite or PostgreSQL; use a cache folder (A2.2)", where, st.Path, other)
+				}
+			}
+		}
+	}
+	if requireServiceHealth { // revision 11's schema names each service's image
+		for _, st := range f.Storage {
+			if st.Backup == "postgres" {
+				bad("storage %s: backup: postgres is for a PostgreSQL service's data folder, not the app's own (A2.2)", st.Path)
+			}
+		}
+		for _, sv := range f.Services {
+			for _, st := range sv.Storage {
+				if st.Backup == "postgres" && !postgresImage(sv.Image) {
+					bad("services %s: %s has backup: postgres, but the service's image is not postgres (A2.2)", sv.Name, st.Path)
+				}
+			}
+		}
+	}
+	dumps := 0
+	for _, st := range f.Storage {
+		if st.Backup == "postgres" {
+			dumps++
+		}
+	}
+	for _, s := range f.Services {
+		for _, st := range s.Storage {
+			if st.Backup == "postgres" {
+				dumps++
+			}
+		}
+	}
+	if dumps > 1 {
+		bad("storage: %d folders have backup: postgres, and a copy may have one, because the backup takes one dump for each copy (A2.2)", dumps)
 	}
 	return probs
 }
@@ -628,7 +698,8 @@ const MaxRoutes = 512
 
 // checkPatterns applies A3's overlap rules, which compare routes with each
 // other (revision 11, "Overlap"):
-//   - containment is judged on the patterns as written;
+//   - two patterns meet, and one contains the other, only as written,
+//     with no case folding and no format suffix (addendum 1);
 //   - two patterns that one path could match are allowed only when one
 //     contains the other;
 //   - a public or webhook pattern is refused when a role pattern matches

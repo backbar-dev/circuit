@@ -181,17 +181,11 @@ func formWithin(a, b form) bool {
 	return true
 }
 
-// meets reports whether one path could match both patterns.
-func meets(a, b pattern) bool {
-	for _, x := range a.forms {
-		for _, y := range b.forms {
-			if formsMeet(x, y) {
-				return true
-			}
-		}
-	}
-	return false
-}
+// meets reports whether one request path matches both patterns as written:
+// lower-case literals, *, ** and *.ext, with no case folding and no format
+// suffix (revision 11, addendum 1). Format suffixes count only in the
+// open-pattern rule (coveredBySuffix).
+func meets(a, b pattern) bool { return formsMeet(a.plain, b.plain) }
 
 // within reports whether a's pattern, as written, lies within b's.
 // Revision 11 judges containment on the patterns as written, before case

@@ -6,7 +6,8 @@ title: Notices
 site:
   subdomain: notices
   port: 8080
+  health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /**, methods: [GET], who: user }
+  - { path: /**, methods: [any], who: user }
 max_body: 50m
