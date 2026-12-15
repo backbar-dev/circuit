@@ -166,6 +166,11 @@ func TestRefusals(t *testing.T) {
 		"put who differs from post": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /sync/*, methods: [POST], who: admin }\n  - { path: /sync/*, methods: [PUT], who: user }\n",
 		"too many routes": "routes:\n" + manyRoutes(MaxRoutes+1),
+		// F1: a POST on a pattern within a DELETE's pattern must match it.
+		"delete across patterns": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /notes/*, methods: [GET, POST], who: user }\n  - { path: /notes/**, methods: [DELETE], who: admin }\n",
+		"delete readers across patterns": "routes:\n" +
+			"  - { path: /n/*, methods: [POST], who: user, readers: [person, network] }\n  - { path: /n/**, methods: [DELETE], who: user }\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parse(t, rest)
@@ -212,7 +217,10 @@ func TestPatternOverlap(t *testing.T) {
 		{"/maps/*/edits", "/maps/*/*.geojson", true, false, false},
 		{"/maps/*/edits", "/maps/*/*.geojson", false, false, true},
 		{"/calendar/*.ics", "/calendar/team.ics", false, false, true},
-		{"/x/a", "/x/a.json", true, true, true},
+		// Containment is judged as written (revision 11), so two role
+		// patterns that meet only through a format suffix are refused.
+		{"/x/a", "/x/a.json", true, true, false},
+		{"/calendar/team.ics", "/calendar/*.ics", true, true, true},
 		{"/x/*.gz", "/x/*.tar.gz", false, false, true},
 		{"/x/*.gz", "/x/*.zip", false, false, true},
 		{"/a/b", "/a/c", true, true, true},
@@ -220,7 +228,7 @@ func TestPatternOverlap(t *testing.T) {
 		{"/a/*/x", "/a/b/**", true, true, false},
 		// A role ** covers its base with a format suffix (revision 10).
 		{"/a/b/**", "/a/*.json", true, true, false},
-		{"/a/b/**", "/a/b.json", true, true, true},
+		{"/a/b/**", "/a/b.json", true, true, false},
 		{"/a/b/**", "/a/*", true, true, false},
 		{"/a/b/**", "/a/*", false, true, false},
 	} {
@@ -251,8 +259,12 @@ func manyRoutes(n int) string {
 // open pattern beside a role pattern ending in a wildcard, are allowed.
 func TestSuffixCoverAllows(t *testing.T) {
 	for name, rest := range map[string]string{
-		"two roles": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /report, methods: [GET], who: admin }\n  - { path: /report.json, methods: [GET], who: user }\n",
+		"a role literal within a role suffix": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /calendar/team.ics, methods: [GET], who: admin }\n  - { path: /calendar/*.ics, methods: [GET], who: user }\n",
+		"public /** beside a role /admin/**": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /**, methods: [GET], who: public }\n  - { path: /admin/**, methods: [GET], who: admin }\n",
+		"public /** beside a role /report": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /**, methods: [GET], who: public }\n  - { path: /report, methods: [GET], who: admin }\n",
 		"role ends in *":                  "routes:\n  - { path: /files/*, methods: [GET], who: user }\n  - { path: /files/*.ics, methods: [GET], who: public }\n",
 		"public and role share a pattern": "routes:\n  - { path: /feed, methods: [GET], who: public }\n  - { path: /feed, methods: [POST], who: user }\n",
 		"another base":                    "routes:\n  - { path: /a/b/**, methods: [GET], who: user }\n  - { path: /a/bc.json, methods: [GET], who: public }\n",
@@ -308,4 +320,43 @@ func FuzzParse(f *testing.F) {
 		_ = file.Document()
 		_, _ = file.Manifest()
 	})
+}
+
+// Revision 11's rules on settings, services and names. The vendored schema
+// is revision 10's until Machine #30 carries revision 11, so these build
+// the File directly and run the checks one file can show.
+func TestRevision11FileRules(t *testing.T) {
+	route := []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson}}}
+	v := "redis:6379"
+	for name, c := range map[string]struct {
+		f    File
+		want string
+	}{
+		"-- in the name":       {File{Name: "a--b", Routes: route}, "holds --"},
+		"a secret's default":   {File{Name: "a", Routes: route, Settings: []Setting{{Name: "K", Secret: true, Default: &v}}}, "only a setting with secret: false"},
+		"run names no setting": {File{Name: "a", Routes: route, Run: &Run{Environment: map[string]string{"X": "${NOPE}"}}}, "run: environment X names ${NOPE}"},
+		"a ceiling below 16m":  {File{Name: "a", Routes: route, Resources: Resources{Memory: "15m"}}, "below 16m"},
+		"a service below 16m":  {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Memory: "16000k"}}}, "below 16m"},
+	} {
+		probs := c.f.check()
+		if !strings.Contains(strings.Join(probs, "\n"), c.want) {
+			t.Errorf("%s: %v, want %q", name, probs, c.want)
+		}
+	}
+	ok := File{Name: "a", Routes: route, Settings: []Setting{{Name: "REDIS", Default: &v}},
+		Run:       &Run{Environment: map[string]string{"X": "${REDIS}"}},
+		Resources: Resources{Memory: "16m"}}
+	if probs := ok.check(); len(probs) != 0 {
+		t.Errorf("a plain setting's default, a ${NAME} in run and a 16m ceiling: %v", probs)
+	}
+	// A service's health is required, except for postgres, once the schema
+	// lets a service declare one.
+	defer func(v bool) { requireServiceHealth = v }(requireServiceHealth)
+	requireServiceHealth = true
+	for image, want := range map[string]bool{"postgres:16-alpine": false, "docker.io/library/postgres@sha256:00": false, "redis:7": true, "app": true, "example.org/postgres-tools:1": true} {
+		f := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: image}}}
+		if got := strings.Contains(strings.Join(f.check(), "\n"), "health is required"); got != want {
+			t.Errorf("image %s: health required %v, want %v", image, got, want)
+		}
+	}
 }

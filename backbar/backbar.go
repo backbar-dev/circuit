@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/backbar-dev/circuit/internal/jsonschema"
@@ -82,6 +83,22 @@ var schemas = func() (s struct {
 	}
 	s.circuit, s.err = jsonschema.New(circuitSchemaJSON)
 	return s
+}()
+
+// requireServiceHealth is true when the vendored schema lets a service
+// declare health, as revision 11's does (A5). Until the copy from Machine
+// carries revision 11, no service can declare one, so none is required.
+var requireServiceHealth = func() bool {
+	var doc struct {
+		Defs struct {
+			Service struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"service"`
+		} `json:"$defs"`
+	}
+	_ = json.Unmarshal(schemaJSON, &doc)
+	_, ok := doc.Defs.Service.Properties["health"]
+	return ok
 }()
 
 // Who values that are not role names (A2.3).
@@ -226,6 +243,9 @@ type Setting struct {
 	Secret   bool   `json:"secret"`
 	Required bool   `json:"required"`
 	Purpose  string `json:"purpose,omitempty"`
+	// Default is the value when the administrator sets none, allowed
+	// only with secret: false (revision 11, A2.1).
+	Default *string `json:"default,omitempty"`
 }
 
 // Service is one extra container (A5).
@@ -236,6 +256,15 @@ type Service struct {
 	Storage     []Storage         `json:"storage,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
 	Memory      string            `json:"memory,omitempty"`
+	// Health is the service's own check, required except for an image
+	// whose repository is postgres (revision 11, A5).
+	Health *ServiceHealth `json:"health,omitempty"`
+}
+
+// ServiceHealth is a service's health check, in the form of
+// site.health.command.
+type ServiceHealth struct {
+	Command []string `json:"command"`
 }
 
 // Resources is the memory ceiling.
@@ -473,6 +502,47 @@ var plainInt = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
 
 var yaml11Plain = regexp.MustCompile(`^(?:yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?)$`)
 
+// memoryProblem checks a memory ceiling (A2.6): binary units, and at
+// least 16m. The schema checks the form.
+func memoryProblem(v string) string {
+	if v == "" || len(v) < 2 {
+		return ""
+	}
+	n, err := strconv.ParseInt(v[:len(v)-1], 10, 64)
+	if err != nil {
+		return ""
+	}
+	switch v[len(v)-1] {
+	case 'k':
+		n <<= 10
+	case 'm':
+		n <<= 20
+	case 'g':
+		n <<= 30
+	}
+	if n < 16<<20 {
+		return fmt.Sprintf("%s is below 16m, the smallest ceiling", v)
+	}
+	return ""
+}
+
+// postgresImage reports whether an image's repository is postgres, such
+// as postgres:16-alpine or docker.io/library/postgres@sha256:..., for which
+// Machine writes the health check (A5).
+func postgresImage(image string) bool {
+	repo := image
+	if i := strings.IndexAny(repo, "@"); i >= 0 {
+		repo = repo[:i]
+	}
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	for _, p := range []string{"docker.io/library/", "library/", "docker.io/"} {
+		repo = strings.TrimPrefix(repo, p)
+	}
+	return repo == "postgres"
+}
+
 var settingRef = regexp.MustCompile(`\$\{([^}]*)\}`)
 
 func (f *File) check() []string {
@@ -509,19 +579,41 @@ func (f *File) check() []string {
 			bad("settings: %s is declared twice", s.Name)
 		}
 		settings[s.Name] = true
+		if s.Default != nil && s.Secret {
+			bad("settings: %s has a default, which only a setting with secret: false may have", s.Name)
+		}
 	}
-	for _, s := range f.Services {
-		keys := make([]string, 0, len(s.Environment))
-		for k := range s.Environment {
+	refs := func(where string, env map[string]string) {
+		keys := make([]string, 0, len(env))
+		for k := range env {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			for _, m := range settingRef.FindAllStringSubmatch(s.Environment[k], -1) {
+			for _, m := range settingRef.FindAllStringSubmatch(env[k], -1) {
 				if !settings[m[1]] {
-					bad("services %s: environment %s names ${%s}, which settings does not declare", s.Name, k, m[1])
+					bad("%s: environment %s names ${%s}, which settings does not declare", where, k, m[1])
 				}
 			}
+		}
+	}
+	if f.Run != nil {
+		refs("run", f.Run.Environment)
+	}
+	if strings.Contains(f.Name, "--") {
+		bad("name: %s holds --, which Machine keeps to join a copy's name to a service's", f.Name)
+	}
+	if p := memoryProblem(f.Resources.Memory); p != "" {
+		bad("resources.memory: %s", p)
+	}
+	for _, s := range f.Services {
+		where := "services " + s.Name
+		refs(where, s.Environment)
+		if p := memoryProblem(s.Memory); p != "" {
+			bad("%s: memory %s", where, p)
+		}
+		if requireServiceHealth && s.Health == nil && !postgresImage(s.Image) {
+			bad("%s: health is required for every service whose image is not postgres (A5)", where)
 		}
 	}
 	return probs
@@ -535,17 +627,19 @@ var allMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 const MaxRoutes = 512
 
 // checkPatterns applies A3's overlap rules, which compare routes with each
-// other (revision 10, "Overlap"):
+// other (revision 11, "Overlap"):
+//   - containment is judged on the patterns as written;
 //   - two patterns that one path could match are allowed only when one
 //     contains the other;
 //   - a public or webhook pattern is refused when a role pattern matches
-//     any of its paths only through a format suffix, whatever the
-//     containment;
+//     any of its paths only through a format suffix, and the open pattern
+//     is tried first (revision 11, F4);
 //   - no method is allowed by two routes on one pattern, where [any]
 //     includes every method (GET includes HEAD, which is not declared);
-//   - on one pattern, a PUT, PATCH or DELETE route has the same who and
-//     readers as the POST route. The grant's webhook check is in the
-//     decisions file, so Machine compares it.
+//   - a PUT, PATCH or DELETE route has the same who and readers as every
+//     POST on its pattern and on the patterns it contains (revision 11,
+//     F1). The grant's webhook check is in the decisions file, so Machine
+//     compares it.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }
@@ -585,25 +679,6 @@ func checkPatterns(routes []Route) []string {
 			g.methods[m] = r
 		}
 	}
-	for _, p := range order {
-		g := groups[p]
-		post, ok := g.methods["POST"]
-		if !ok {
-			continue
-		}
-		for _, m := range []string{"PUT", "PATCH", "DELETE"} {
-			r, ok := g.methods[m]
-			if !ok || r == post {
-				continue
-			}
-			if r.Who != post.Who {
-				bad("%s: %s is for %s, but POST is for %s; a PUT, PATCH or DELETE must have the same who as the pattern's POST, because a POST body can name another method", p, m, r.Who, post.Who)
-			}
-			if !sameSet(r.Readers, post.Readers) {
-				bad("%s: %s admits %s, but POST admits %s; a PUT, PATCH or DELETE must admit the same readers as the pattern's POST, because a POST body can name another method", p, m, strings.Join(r.Readers, ", "), strings.Join(post.Readers, ", "))
-			}
-		}
-	}
 	type parsed struct {
 		pattern
 		role, open bool
@@ -618,6 +693,38 @@ func checkPatterns(routes []Route) []string {
 		}
 		ps = append(ps, parsed{pp, g.role, g.open})
 	}
+	// A PUT, PATCH or DELETE has the same who and readers as every POST on
+	// its own pattern and on every pattern its pattern contains, as
+	// written (revision 11, F1): a POST that resolves to the narrower
+	// pattern could otherwise name the broader pattern's method.
+	for _, wide := range ps {
+		gw := groups[wide.text]
+		for _, m := range []string{"PUT", "PATCH", "DELETE"} {
+			r, ok := gw.methods[m]
+			if !ok {
+				continue
+			}
+			for _, narrow := range ps {
+				if narrow.text != wide.text && !within(narrow.pattern, wide.pattern) {
+					continue
+				}
+				post, ok := groups[narrow.text].methods["POST"]
+				if !ok || post == r {
+					continue
+				}
+				at := wide.text
+				if narrow.text != wide.text {
+					at = fmt.Sprintf("%s (within %s)", narrow.text, wide.text)
+				}
+				if r.Who != post.Who {
+					bad("%s %s is for %s, but POST %s is for %s; a PUT, PATCH or DELETE must have the same who as every POST on its pattern and on the patterns it contains, because a POST body can name another method", m, wide.text, r.Who, at, post.Who)
+				}
+				if !sameSet(r.Readers, post.Readers) {
+					bad("%s %s admits %s, but POST %s admits %s; a PUT, PATCH or DELETE must admit the same readers as every POST on its pattern and on the patterns it contains, because a POST body can name another method", m, wide.text, strings.Join(r.Readers, ", "), at, strings.Join(post.Readers, ", "))
+				}
+			}
+		}
+	}
 	for i := range ps {
 		for j := i + 1; j < len(ps); j++ {
 			a, b := ps[i], ps[j]
@@ -631,7 +738,7 @@ func checkPatterns(routes []Route) []string {
 			continue
 		}
 		for _, r := range ps {
-			if r.role && coveredBySuffix(o.pattern, r.pattern) {
+			if r.role && coveredBySuffix(o.pattern, r.pattern) && triedBefore(o.pattern, r.pattern) {
 				bad("%s and %s: the role pattern %s also covers a format suffix, such as .json, and so reaches a path of the open pattern %s; an open pattern may not lie in a role pattern's suffix cover", o.text, r.text, r.text, o.text)
 			}
 		}

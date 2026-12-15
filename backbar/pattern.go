@@ -193,28 +193,35 @@ func meets(a, b pattern) bool {
 	return false
 }
 
-// within reports whether every path a covers, b covers too: each of a's
-// forms lies within one of b's.
-func within(a, b pattern) bool {
-	for _, x := range a.forms {
-		ok := false
-		for _, y := range b.forms {
-			if formWithin(x, y) {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return false
-		}
+// within reports whether a's pattern, as written, lies within b's.
+// Revision 11 judges containment on the patterns as written, before case
+// folding and format suffixes (A3, "Overlap"), so a role /calendar/team.ics
+// lies within a role /calendar/*.ics.
+func within(a, b pattern) bool { return formWithin(a.plain, b.plain) }
+
+// literalChars counts a pattern's characters other than its wildcards,
+// which A3's order compares.
+func literalChars(p string) int { return len(strings.ReplaceAll(p, "*", "")) }
+
+// triedBefore reports whether the proxy tries a before b (A3, "Order"):
+// exact paths first, then the pattern with more literal characters, and on
+// a tie the pattern the other contains.
+func triedBefore(a, b pattern) bool {
+	ae, be := !strings.Contains(a.text, "*"), !strings.Contains(b.text, "*")
+	if ae != be {
+		return ae
 	}
-	return true
+	if la, lb := literalChars(a.text), literalChars(b.text); la != lb {
+		return la > lb
+	}
+	return within(a, b) && !within(b, a)
 }
 
 // coveredBySuffix reports whether a path of the public or webhook pattern
 // p is matched by the role pattern r only through one of r's format-suffix
 // forms (A3, "Overlap"). The format forms never share a path with r's
-// written form, so meeting one is enough.
+// written form, so meeting one is enough. Revision 11 refuses the pair only
+// when p is also tried before r; the caller checks that.
 func coveredBySuffix(p, r pattern) bool {
 	for _, f := range r.forms[1:] {
 		if formsMeet(p.plain, f) {
