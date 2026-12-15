@@ -1520,6 +1520,17 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
+## Upgrading from v0.33
+
+This section describes v0.34.0. That release adds nothing an app must change.
+
+An app can set `DEMO_SWITCH_URL` to show a link in its header that leads to
+the demonstration switch, and `DEMO_SWITCH_ADMIN_ROLE` to name the role that
+sees it. Both are optional, and an app that sets neither shows no link.
+
+The capture accepts `example.com`, `example.net` and `example.org` as email
+domains, so an app's demonstration data can use them without a refusal.
+
 ## Upgrading from v0.32
 
 This section describes v0.33.0. In that release teams, the file-per-team layout,
