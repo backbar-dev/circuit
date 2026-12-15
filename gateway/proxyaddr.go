@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 )
 
 // EnvProxyAddress names the setting that holds the proxy's fixed address on
@@ -41,3 +43,42 @@ func FromProxy(r *http.Request) bool {
 	}
 	return from.Addr().Unmap() == proxy.Unmap()
 }
+
+// sourceWarned makes WarnSourceCheck log at most once in a process.
+var sourceWarned sync.Once
+
+// WarnSourceCheck logs, once in a process, when the app will read identity
+// other than from the proxy's address alone. The router calls it at start.
+//   - In Authelia's profile without BACKBAR_PROXY_ADDRESS, identity is read
+//     from any source: a known gap that closes when the server moves to the
+//     fixed address.
+//   - In Backbar's profile without the setting, or with a setting that is
+//     not an address, the app reads no identity at all, and every gated
+//     route sends its readers to sign in.
+func WarnSourceCheck(log *slog.Logger) {
+	if log == nil {
+		log = slog.Default()
+	}
+	want := strings.TrimSpace(os.Getenv(EnvProxyAddress))
+	_, err := netip.ParseAddr(want)
+	switch {
+	case want == "" && readerOptional:
+		sourceWarned.Do(func() {
+			log.Warn("gateway: BACKBAR_PROXY_ADDRESS is not set, so in Authelia's profile the app reads identity from any source. " +
+				"Any container that can reach the app can sign in as anyone until the server gives the proxy a fixed address.")
+		})
+	case want == "":
+		sourceWarned.Do(func() {
+			log.Error("gateway: BACKBAR_PROXY_ADDRESS is not set, so the app reads no identity, and every gated route sends its readers to sign in.")
+		})
+	case err != nil:
+		sourceWarned.Do(func() {
+			log.Error("gateway: BACKBAR_PROXY_ADDRESS is not an address, so the app reads no identity, and every gated route sends its readers to sign in.",
+				"value", want)
+		})
+	}
+}
+
+// resetSourceWarning lets a test see the warning again. Only this
+// package's tests call it.
+func resetSourceWarning() { sourceWarned = sync.Once{} }

@@ -150,6 +150,7 @@ func New(opts Options) *Router {
 			http.Error(w, http.StatusText(status), status)
 		}
 	}
+	gateway.WarnSourceCheck(opts.Log)
 	if opts.Assertion == nil {
 		v, err := gateway.VerifierFromEnv(opts.App, opts.Log)
 		if err != nil {

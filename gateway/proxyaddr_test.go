@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -66,4 +69,34 @@ func TestAutheliaProfileWithoutTheSetting(t *testing.T) {
 	if FromProxy(r) {
 		t.Fatal("Authelia's profile with the setting accepted another address")
 	}
+}
+
+// The router warns once at start when identity is read without a source
+// check, or when no identity can be read at all.
+func TestWarnSourceCheck(t *testing.T) {
+	for _, c := range []struct {
+		proxy    string
+		authelia bool
+		want     string
+	}{
+		{"", true, "reads identity from any source"},
+		{"", false, "reads no identity"},
+		{"10.231.1.2/24", false, "is not an address"},
+		{"10.231.1.2", true, ""},
+		{"10.231.1.2", false, ""},
+	} {
+		restore := setReaderOptional(c.authelia)
+		t.Setenv(EnvProxyAddress, c.proxy)
+		resetSourceWarning()
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, nil))
+		WarnSourceCheck(log)
+		WarnSourceCheck(log)
+		restore()
+		got := buf.String()
+		if c.want == "" && got != "" || c.want != "" && (!strings.Contains(got, c.want) || strings.Count(got, "\n") != 1) {
+			t.Errorf("proxy %q, Authelia %v: logged %q, want one line with %q", c.proxy, c.authelia, got, c.want)
+		}
+	}
+	resetSourceWarning()
 }

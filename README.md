@@ -1608,7 +1608,10 @@ the sign-in service of the same matched release.
   never by a forwarded header. Any other request is a stranger's, so another
   container of the copy cannot sign in as anyone. Without the setting, the
   app reads no identity, except in Authelia's profile, whose servers do not
-  supply it. `testkit.Run` sets the setting when a test has not, and
+  supply it. That exception is a known gap: on such a server, any container
+  that can reach the app can sign in as anyone, and the router logs a
+  warning once at start to say so. The gap closes when the server moves to
+  the fixed address and supplies the setting. `testkit.Run` sets the setting when a test has not, and
   `Identity.Sign` sends each request from it. `Remote-Assertion` is still
   verified as an extra check when `GATEWAY_ASSERTION` asks for it.
 - **`access.CardRole` refuses a network reader**, because A3 admits one only
