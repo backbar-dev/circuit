@@ -37,13 +37,13 @@ var ErrRefused = errors.New("egress: refused")
 var allowPrivate = false
 
 // ProxyEnv names the setting through which the platform names the egress
-// proxy (backbar.yaml version 1, A6). When the server enforces outbound
+// proxy (backbar.yaml version 1, A6, which keeps the name VPS_EGRESS_PROXY). When the server enforces outbound
 // access, the app's networks are internal and each declared host resolves, through the app's
 // /etc/hosts, to the proxy's address on the app's own network. That one
 // private address may then be dialled on port 443; the proxy forwards only
 // to the hosts the server grants the app (vps-base-template, docs/04
 // "Outbound access").
-const ProxyEnv = "EGRESS_PROXY_ADDRESS"
+const ProxyEnv = "VPS_EGRESS_PROXY"
 
 // proxyAddr is the egress proxy's address, or the zero Addr.
 var proxyAddr = parseProxy(os.Getenv(ProxyEnv))

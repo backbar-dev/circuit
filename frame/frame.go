@@ -3,6 +3,12 @@
 // nothing set, nothing changes: the app refuses to be framed at all, as
 // every app does.
 //
+// Behind Backbar's proxy, framing is the copy's grant: the proxy replaces
+// the app's own policy, frame-ancestors included (backbar.yaml version 1,
+// A2.5), so FRAME_ANCESTOR does not decide who may frame the app there, and
+// the platform supplies no such setting. It serves a deployment without
+// Backbar, such as the demonstration's Front desk.
+//
 // FRAME_ANCESTOR names the one origin that may frame the app. With it set:
 //
 //   - the CSP's frame-ancestors names that origin instead of 'none';

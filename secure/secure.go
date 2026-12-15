@@ -28,9 +28,15 @@ func newNonce() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
-// CSP is the policy for a response with the given nonce. There is no
-// 'unsafe-eval' (Alpine's CSP build needs none) and no 'unsafe-inline' for
-// styles: templates style through classes and custom properties, and script
+// CSP is the policy for a response with the given nonce. Behind Backbar's
+// proxy it does not reach the browser: the proxy deletes an app's own
+// policy and sends the one backbar.yaml's browser key and its grants give
+// (revision 11, A2.5), so framing there is the copy's grant, never this
+// policy's frame-ancestors. This policy, and FRAME_ANCESTOR in package
+// frame, apply where the app runs without Backbar.
+//
+// There is no 'unsafe-eval' (Alpine's CSP build needs none) and no
+// 'unsafe-inline' for styles: templates style through classes and custom properties, and script
 // sets element.style through the CSSOM, which the policy allows.
 func CSP(nonce string) string {
 	return "default-src 'self'; script-src 'self' 'nonce-" + nonce + "'; style-src 'self'; " +

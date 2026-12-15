@@ -22,6 +22,7 @@ func TestFromRequest(t *testing.T) {
 		}, Identity{Email: "ann@example.org", Name: "ann@example.org", Roles: []string{"user"}}, nil},
 		{"several roles, tidied", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {" Admin ,user,admin,"}},
 			Identity{Email: "a@x.org", Roles: []string{"admin", "user"}}, nil},
+		{"person with Remote-Reader and no Remote-User", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderUser: {""}, HeaderRoles: {"user"}, HeaderReader: {"person"}}, Identity{}, ErrBadReader},
 		{"person with Remote-Reader", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderUser: {"a@x.org"}, HeaderRoles: {"user"}, HeaderReader: {"person"}},
 			Identity{Email: "a@x.org", Name: "a@x.org", Roles: []string{"user"}, Reader: "person"}, nil},
 		{"network reader", map[string][]string{HeaderEmail: {""}, HeaderUser: {""}, HeaderRoles: {""}, HeaderReader: {"network"}},
@@ -62,7 +63,7 @@ func TestFromRequest(t *testing.T) {
 		{"card label with a comma", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:a,b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
 		{"card without Remote-Reader", map[string][]string{HeaderUser: {"card:ED"}, HeaderRoles: {"user"}}, Identity{}, ErrBadReader},
 		{"card with an address", map[string][]string{HeaderUser: {"card:ED"}, HeaderEmail: {"a@x.org"}, HeaderRoles: {"user"}, HeaderReader: {"card"}}, Identity{}, ErrBadReader},
-		{"the card form before A3", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"the card form before A3", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderUser: {"breakglass:ED"}, HeaderRoles: {"user"}}, Identity{}, ErrBadReader},
 		{"card without roles", map[string][]string{HeaderReader: {"card"}, HeaderUser: {"card:ED"}}, Identity{}, ErrNoIdentity},
 	}
 	for _, c := range cases {
@@ -81,6 +82,10 @@ func TestFromRequest(t *testing.T) {
 				r.Header.Set(HeaderReader, ReaderPerson)
 				if c.err == nil {
 					want.Reader = ReaderPerson
+				}
+				if _, ok := c.headers[HeaderUser]; !ok {
+					r.Header.Set(HeaderUser, r.Header.Get(HeaderEmail))
+					want.Name = r.Header.Get(HeaderEmail)
 				}
 			}
 			got, err := FromRequest(r)
@@ -243,6 +248,7 @@ func TestTeamHeadersIgnoredAndStripped(t *testing.T) {
 	req := func(header string, teams ...string) *http.Request {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set(HeaderEmail, "a@example.org")
+		r.Header.Set(HeaderUser, "a@example.org")
 		r.Header.Set(HeaderRoles, "user")
 		r.Header.Set(HeaderReader, ReaderPerson)
 		for _, v := range teams {
@@ -273,5 +279,38 @@ func TestTeamHeadersIgnoredAndStripped(t *testing.T) {
 	StripHeaders(r)
 	if len(r.Header.Values(HeaderTeam)) != 0 || len(r.Header.Values("remote-team")) != 0 {
 		t.Fatal("StripHeaders left Remote-Team")
+	}
+}
+
+// The record key is Remote-User from Backbar's sign-in service, and the
+// address in Authelia's profile, whose Remote-User is a user name (A3,
+// revision 11). A card names no key.
+func TestKeyIsRemoteUser(t *testing.T) {
+	req := func(h map[string]string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		for k, v := range h {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	id, err := FromRequest(req(map[string]string{HeaderUser: "Ann@Example.org", HeaderEmail: "ann@example.org", HeaderRoles: "user", HeaderReader: "person"}))
+	if err != nil || id.Key() != "ann@example.org" {
+		t.Fatalf("Interlock's form: key %q, %v", id.Key(), err)
+	}
+	id, err = FromRequest(req(map[string]string{HeaderUser: "u-7f3a", HeaderEmail: "ann@example.org", HeaderRoles: "user", HeaderReader: "person"}))
+	if err != nil || id.Key() != "u-7f3a" || id.Email != "ann@example.org" {
+		t.Fatalf("an opaque Remote-User: key %q, address %q, %v", id.Key(), id.Email, err)
+	}
+	defer setReaderOptional(true)()
+	id, err = FromRequest(req(map[string]string{HeaderUser: "ann", HeaderEmail: "ann@example.org", HeaderRoles: "user"}))
+	if err != nil || id.Key() != "ann@example.org" {
+		t.Fatalf("Authelia's profile: key %q, %v", id.Key(), err)
+	}
+	card, err := FromRequest(req(map[string]string{HeaderUser: "card:1001", HeaderRoles: "user", HeaderReader: "card"}))
+	if err != nil || card.Key() != "" || card.Display() != "Card 1001" {
+		t.Fatalf("a card: key %q, display %q, %v", card.Key(), card.Display(), err)
+	}
+	if k := (Identity{Email: "b@example.org"}).Key(); k != "b@example.org" {
+		t.Fatalf("an identity built in code: key %q", k)
 	}
 }

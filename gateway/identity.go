@@ -85,6 +85,10 @@ type Identity struct {
 	Email string
 	// Name is Remote-User for a person.
 	Name string
+	// key is the record key FromRequest read: Remote-User, lower-cased,
+	// from Backbar's sign-in service, or the address in Authelia's
+	// profile. See Key.
+	key string
 	// Card is the number of the break-glass card that made the request, from
 	// Remote-User after "card:", or "". A card names no person: it holds
 	// exactly one role, the user role or a card role, Named is false, and
@@ -198,12 +202,23 @@ func FromRequest(r *http.Request) (Identity, error) {
 		// Only Authelia's profile sends a person without Remote-Reader.
 		return Identity{}, ErrBadReader
 	}
+	if reader != "" && user == "" {
+		// From Backbar's sign-in service, Remote-User is the person's key
+		// (A3), so a person always has one.
+		return Identity{}, ErrBadReader
+	}
 	if strings.Contains(user, ":") {
 		// A value that contains a colon is never a person (A3).
 		return Identity{}, ErrBadReader
 	}
 	id, err := parse(strings.ToLower(raw), user, roles)
 	id.Reader = ReaderPerson
+	if err == nil {
+		id.key = id.Email
+		if reader != "" {
+			id.key = strings.ToLower(user)
+		}
+	}
 	return id, err
 }
 
@@ -213,7 +228,8 @@ func FromRequest(r *http.Request) (Identity, error) {
 //
 // The card's number (Remote-User after "card:") is accepted on the gateway's
 // own rule for a card's name: no @, comma or control character, and at most
-// 200 characters.
+// 200 characters. Circuit reads it as a number and never as a label, which
+// the sign-in service does not send (A3).
 func parseCard(label, roles string) (Identity, error) {
 	if label == "" || utf8.RuneCountInString(label) > 200 || !utf8.ValidString(label) {
 		return Identity{}, ErrBadEmail
@@ -306,14 +322,30 @@ func (id Identity) AtDomain(domains ...string) bool {
 	return false
 }
 
+// Key is the value an app stores with a person's records (A3): Remote-User,
+// lower-cased, which the sign-in service never changes for an account and
+// never gives to another (A10.2). Interlock and oauth2-proxy with
+// --user-id-claim=email send the address in Remote-User, so records keyed
+// by the address before revision 11 need no migration. In Authelia's
+// profile, whose Remote-User is a user name, the key stays the address. An
+// identity built in code, as in a test, has the address as its key. A card
+// and a network reader have no key.
+func (id Identity) Key() string {
+	if id.key != "" {
+		return id.key
+	}
+	return id.Email
+}
+
 // IsCard reports whether a break-glass card's session made the request.
 func (id Identity) IsCard() bool { return id.Card != "" }
 
-// Display is the name to show, falling back to the address, or the card's
-// label for a break-glass card.
+// Display is the name to show, falling back to the address. A break-glass
+// card is shown as "Card" and its number: the card's own label stays at the
+// sign-in service and is never sent (A3).
 func (id Identity) Display() string {
 	if id.Card != "" {
-		return id.Card
+		return "Card " + id.Card
 	}
 	if id.Name != "" && !strings.Contains(id.Name, "@") {
 		return id.Name

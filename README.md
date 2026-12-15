@@ -57,7 +57,7 @@ app should be built some other way.
 | `lifecycle` | Tracks the app from starting through ready, active and draining to stopped, and starts background work only once the app is active. |
 | `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, how often a transaction was retried, the longest and slow transactions, the statements run and the WAL's size (`Counters`, `LogEvery`), runs numbered migrations and refuses an edited one, reports whether every migration has run, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. Every transaction begins `IMMEDIATE`, so a check and a write inside one transaction cannot be split, even by a second container on the same file; `RetryBusy` runs a transaction again when that container held the lock past the busy timeout. |
 | `seed` | Builds deterministic synthetic data for performance tests: a `Plan` gives each record's owner, time and text from its index alone, skewed so that a few owners hold most records; `ViaStore` seeds through the app's own store up to 10,000 records, `Bulk` writes larger sets and `Verify` reads a sample back through the store, and `Checksum` proves two datasets are the same. `seed.As(ctx, identity)` makes a context act as a verified person, for an offline seeding command (an app's `cmd/seed`). It exists only in a binary built with `-tags kitseed` (`go run -tags kitseed ./cmd/seed`) or `-tags kittest`, so a build without them cannot refer to it, and `kitlint` refuses the tag in a Dockerfile, a build input or beside `GOFLAGS`, and a call outside `cmd/seed` or a test file, and the server itself refuses to serve (`serve.RunWith`) when the binary carries `kittest` or `kitseed`, or `dev` on anything but a loopback address. A command that must act as a person in production, such as an admin tool or a back-fill, is deliberately not offered. |
-| `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address other than the server's egress proxy (`EGRESS_PROXY_ADDRESS`, which the platform supplies). |
+| `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address other than the server's egress proxy (`VPS_EGRESS_PROXY`, which the platform supplies). |
 | `wallclock` | Loads the app's time zone from the embedded zone database, reads a date and time a person typed as an instant and refuses a time the clocks skip or repeat unless the app chooses one, gives a day's start and end (23 or 25 hours when the clocks change), and writes UTC stamps that sort as text and UTC times for calendar files. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
 | `lease` | Lets one process at a time run work that must not run twice, such as a scheduled job, when two versions of the app share one database during a deploy. |
@@ -1603,10 +1603,23 @@ the sign-in service of the same matched release.
   needs an explicit `Remote-Reader`.
 - **`access.CardRole` refuses a network reader**, because A3 admits one only
   on a route for `user`.
+- **Records are keyed by `Remote-User`** (A3), lower-cased, which the
+  router passes to package ownership as the person's key
+  (`Identity.Key()`). Interlock and oauth2-proxy with
+  `--user-id-claim=email` send the address in `Remote-User`, so records keyed
+  by the address need no migration. In Authelia's profile the key stays the
+  address. A person from Backbar's sign-in service without `Remote-User` is
+  refused.
+- **A card carries no label.** The sign-in service sends only the card's
+  number, `Identity.Display()` shows a card as "Card" and its number, and
+  testkit's `Identity.CardLabel` is now `CardNumber`.
+- **Framing behind Backbar is the copy's grant.** The proxy replaces the
+  app's own content security policy, so Circuit's `frame-ancestors` and
+  `FRAME_ANCESTOR` apply only where the app runs without Backbar. The proxy's
+  policy has no script nonce, so an inline `<script nonce>` does not run
+  behind Backbar unless `browser.inline_scripts` is granted.
 - **A card's prefix is `card:` in lower case.** A `Remote-User` that begins
   with another case of it is refused.
-- **The egress proxy** is named by `EGRESS_PROXY_ADDRESS`, which the
-  platform supplies, in place of `VPS_EGRESS_PROXY`.
 
 ## Upgrading from v0.28
 

@@ -59,9 +59,10 @@ type Identity struct {
 	Email string
 	// Roles are the roles the gateway sends.
 	Roles []string
-	// CardLabel is the break-glass card's number, which the sign-in service
-	// sends after "card:" in Remote-User, for Card.
-	CardLabel string
+	// CardNumber is the break-glass card's number, which the sign-in service
+	// sends after "card:" in Remote-User, for Card. The card's label stays
+	// at the sign-in service and is never sent (A3).
+	CardNumber string
 }
 
 // Named reports whether the identity is a signed-in person, who can own
@@ -77,8 +78,8 @@ func (i Identity) Sign(r *http.Request) {
 	switch {
 	case i.Key == Anonymous:
 		return
-	case i.CardLabel != "":
-		r.Header.Set(gateway.HeaderUser, "card:"+i.CardLabel)
+	case i.CardNumber != "":
+		r.Header.Set(gateway.HeaderUser, "card:"+i.CardNumber)
 		r.Header.Set(gateway.HeaderReader, gateway.ReaderCard)
 	case i.Email != "":
 		r.Header.Set(gateway.HeaderEmail, i.Email)
@@ -95,9 +96,9 @@ func (i Identity) Sign(r *http.Request) {
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	g := gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...)}
+	g := gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardNumber, Roles: append([]string(nil), i.Roles...)}
 	switch {
-	case i.CardLabel != "":
+	case i.CardNumber != "":
 		g.Reader = gateway.ReaderCard
 	case i.Email != "":
 		g.Reader = gateway.ReaderPerson
@@ -137,6 +138,6 @@ func Identities(userRoles []string, adminRole, cardRole string) map[string]Ident
 		Admin:     {Key: Admin, Email: "admin@example.org", Roles: adminRoles},
 		Anonymous: {Key: Anonymous},
 		Network:   {Key: Network},
-		Card:      {Key: Card, CardLabel: "Test card", Roles: []string{cardRole}},
+		Card:      {Key: Card, CardNumber: "1001", Roles: []string{cardRole}},
 	}
 }

@@ -330,7 +330,7 @@ func roleIdentity(o Options, key string) (Identity, error) {
 		}
 		id := Identity{Key: key}
 		if role.Card {
-			id.CardLabel = "Test card " + role.Name
+			id.CardNumber = "test-" + role.Name
 			id.Roles = []string{role.Name}
 			return id, nil
 		}
@@ -618,7 +618,7 @@ func ownable(m *manifest.Manifest, a Action) bool {
 // holds mirrors package ownership: a person must be signed in, and a card
 // holds only its one role.
 func holds(who Identity, role string) bool {
-	if who.CardLabel != "" {
+	if who.CardNumber != "" {
 		return len(who.Roles) == 1 && who.Roles[0] == role
 	}
 	if !who.Named() {
