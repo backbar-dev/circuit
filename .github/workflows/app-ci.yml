@@ -410,9 +410,17 @@ jobs:
       # this job runs only after the checks and container jobs have passed:
       # the app's tests against its access matrix, kitlint all, circuit
       # routes -check and kitgate. The predicate (backbar.Predicate) holds
-      # the sha256 of the label's exact value, so a server checks the
-      # signature, the signer and the predicate type, then compares the
-      # digest with the label it read.
+      # the sha256 of the label's exact value. A server that verifies it
+      # must check all of the following, because any public repository can
+      # call this workflow, and a commit pushed to a fork can be named as
+      # backbar-dev/circuit/...@<sha>:
+      #   - the signature and the predicate type;
+      #   - the signer workflow, pinned to a released Circuit: the
+      #     certificate's workflow ref is refs/tags/v* and its workflow
+      #     commit is that tag's commit in backbar-dev/circuit;
+      #   - the source repository in the certificate is the repository
+      #     the copy's decisions name for the app;
+      #   - the label_sha256 equals the digest of the label it read.
       - name: Attest the image's backbar.yaml label
         if: steps.backbar.outputs.label != '' && github.event.repository.visibility == 'public'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

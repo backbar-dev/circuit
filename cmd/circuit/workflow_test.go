@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -136,5 +138,97 @@ func TestLabelAndPredicate(t *testing.T) {
 	want := backbar.NewPredicate([]byte(l), "v9.9.9").LabelSHA256
 	if !strings.Contains(out.String(), `"label_sha256":"`+want+`"`) || !strings.Contains(out.String(), `"circuit":"v9.9.9"`) {
 		t.Fatalf("predicate %s", out.String())
+	}
+}
+
+// Only the publish job may mint an OIDC token or write an attestation. A
+// job that runs the app's own code with either could sign under this
+// workflow's identity, so the publish job's permissions are exact, and no
+// other job, nor the workflow as a whole, holds id-token or attestations.
+func TestOnlyPublishCanAttest(t *testing.T) {
+	for _, name := range []string{"app-ci.yml", "app-mutation.yml"} {
+		b, err := os.ReadFile("../../.github/workflows/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf struct {
+			Permissions yaml.Node `yaml:"permissions"`
+			Jobs        map[string]struct {
+				Permissions yaml.Node `yaml:"permissions"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(b, &wf); err != nil {
+			t.Fatal(err)
+		}
+		perms := func(where string, n yaml.Node) map[string]string {
+			m := map[string]string{}
+			if n.Kind == 0 {
+				return m
+			}
+			if n.Kind != yaml.MappingNode {
+				t.Errorf("%s: %s sets permissions to %q, not a list of scopes", name, where, n.Value)
+				return m
+			}
+			if err := n.Decode(&m); err != nil {
+				t.Fatalf("%s: %s: %v", name, where, err)
+			}
+			return m
+		}
+		if top := perms("the workflow", wf.Permissions); len(top) != 0 {
+			t.Errorf("%s grants %v to every job", name, top)
+		}
+		for job, j := range wf.Jobs {
+			p := perms("job "+job, j.Permissions)
+			if name == "app-ci.yml" && job == "publish" {
+				want := map[string]string{"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"}
+				if len(p) != len(want) {
+					t.Errorf("publish permissions %v, want exactly %v", p, want)
+				}
+				for k, v := range want {
+					if p[k] != v {
+						t.Errorf("publish permission %s is %q, want %q", k, p[k], v)
+					}
+				}
+				continue
+			}
+			for _, k := range []string{"id-token", "attestations"} {
+				if v, ok := p[k]; ok && v != "none" {
+					t.Errorf("%s: job %s holds %s: %s; only publish may", name, job, k, v)
+				}
+			}
+		}
+	}
+}
+
+// circuitSince is the first Circuit release that carries cmd/circuit,
+// which the checks and publish jobs run at KIT_TOOLS. The release guard
+// makes KIT_TOOLS equal the tag being cut, so a release older than this
+// would run a cmd/circuit that does not exist and fail every app that has
+// backbar.yaml.
+const circuitSince = "v0.35.0"
+
+func TestKitToolsCarriesCmdCircuit(t *testing.T) {
+	for _, name := range []string{"app-ci.yml", "app-mutation.yml"} {
+		b, err := os.ReadFile("../../.github/workflows/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`(?m)^\s*KIT_TOOLS:\s*v(\d+)\.(\d+)\.(\d+)\s*$`).FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("%s does not set KIT_TOOLS to a release", name)
+		}
+		var got, want [3]int
+		for i := range 3 {
+			got[i], _ = strconv.Atoi(string(m[i+1]))
+		}
+		fmt.Sscanf(circuitSince, "v%d.%d.%d", &want[0], &want[1], &want[2])
+		for i := range 3 {
+			if got[i] != want[i] {
+				if got[i] < want[i] {
+					t.Errorf("%s: KIT_TOOLS is v%d.%d.%d, older than %s, the first release with cmd/circuit", name, got[0], got[1], got[2], circuitSince)
+				}
+				break
+			}
+		}
 	}
 }
