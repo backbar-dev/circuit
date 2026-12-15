@@ -247,13 +247,21 @@ routes:
 }
 
 // The routes the code registers are held to A3's rules as a file is, so
-// `circuit routes` reports F1 even before a file is written.
+// `circuit routes` reports the method rule (revision 12) even before a file
+// is written.
 func TestFromRouterAppliesTheRules(t *testing.T) {
 	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
 	rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
 	rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
 	_, err := FromRouter(rt.Routes(), nil)
-	if err == nil || !strings.Contains(err.Error(), "DELETE /notes/** is for admin, but POST /notes/* (within /notes/**) is for user") {
+	if err == nil || !strings.Contains(err.Error(), "DELETE /notes/**, which covers /notes/* is for admin") {
+		t.Fatalf("got %v", err)
+	}
+	// Through a format suffix: a POST to /report.json can name /report's DELETE.
+	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("POST /report.json", access.Role("user"), ok)
+	rt.HandleFunc("DELETE /report", access.Role("admin"), ok)
+	if _, err := FromRouter(rt.Routes(), nil); err == nil || !strings.Contains(err.Error(), "DELETE /report, which covers /report.json is for admin") {
 		t.Fatalf("got %v", err)
 	}
 	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
