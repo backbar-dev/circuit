@@ -155,6 +155,9 @@ func TestDefaultDenyLinksToSignIn(t *testing.T) {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("%s: the page does not hold %s:\n%s", target, want, body)
 		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control %q, want no-store", target, got)
+		}
 		if strings.Contains(string(body), "//evil") || len(resp.Header.Values("Set-Cookie")) != 0 {
 			t.Errorf("%s: the page could leave the address, or set a cookie:\n%s", target, body)
 		}
