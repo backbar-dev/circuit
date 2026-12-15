@@ -94,6 +94,18 @@ func TestClassRuleDirection(t *testing.T) {
 	if probs := checkClasses(a24, admitsEvery); len(probs) != 0 {
 		t.Errorf("A2.4: %v", probs)
 	}
+	// The same verdicts through checkPatterns, the path Parse and FromRouter
+	// take, so that reversing the function checkPatterns passes, or the
+	// comparison inside checkClasses, fails here too.
+	for _, name := range []string{"sfxstem", "sfxovr", "g1", "f1"} {
+		routes := append([]Route(nil), refusedByClass[name]...)
+		if probs := checkPatterns(routes); !strings.Contains(strings.Join(probs, "\n"), "the class rule") {
+			t.Errorf("%s: checkPatterns gives %v, want the class rule", name, probs)
+		}
+	}
+	if probs := checkPatterns(append([]Route(nil), a24...)); len(probs) != 0 {
+		t.Errorf("A2.4 through checkPatterns: %v", probs)
+	}
 }
 
 // The class of a pattern holds its stem, each format suffix and one final
