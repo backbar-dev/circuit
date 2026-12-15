@@ -415,14 +415,36 @@ jobs:
       # call this workflow, and a commit pushed to a fork can be named as
       # backbar-dev/circuit/...@<sha>:
       #   - the signature and the predicate type;
-      #   - the signer workflow, pinned to a released Circuit: the
-      #     certificate's workflow ref is refs/tags/v* and its workflow
-      #     commit is that tag's commit in backbar-dev/circuit;
+      #   - the signer workflow's ref is refs/heads/main or a release tag
+      #     refs/tags/v* of backbar-dev/circuit (A7, revision 11);
       #   - the source repository in the certificate is the repository
       #     the copy's decisions name for the app;
       #   - the label_sha256 equals the digest of the label it read.
-      - name: Attest the image's backbar.yaml label
+      # The workflow itself signs only from main or a release tag: the
+      # signer step reads the ref this run of the workflow was called at
+      # from the job's own OIDC token.
+      - name: Check that Circuit's workflow runs from main or a release tag
+        id: signer
         if: steps.backbar.outputs.label != '' && github.event.repository.visibility == 'public'
+        run: |
+          set -euo pipefail
+          token="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=backbar-signer-check" | jq -r .value)"
+          echo "::add-mask::${token}"
+          ref="$(printf '%s' "$token" | python3 -c 'import base64, json, sys
+          p = sys.stdin.read().split(".")[1]
+          p += "=" * (-len(p) % 4)
+          print(json.loads(base64.urlsafe_b64decode(p))["job_workflow_ref"])')"
+          case "$ref" in
+            backbar-dev/circuit/.github/workflows/app-ci.yml@refs/heads/main | \
+            backbar-dev/circuit/.github/workflows/app-ci.yml@refs/tags/v*)
+              echo "ok=true" >>"$GITHUB_OUTPUT" ;;
+            *)
+              echo "::notice title=Attestation::Circuit's workflow is running from ${ref}, not from main or a release tag, so the image is not attested. A server treats the app as connected rather than verified."
+              echo "ok=false" >>"$GITHUB_OUTPUT" ;;
+          esac
+      - name: Attest the image's backbar.yaml label
+        if: steps.signer.outputs.ok == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.name.outputs.image }}

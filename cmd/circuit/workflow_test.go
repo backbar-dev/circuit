@@ -69,7 +69,7 @@ func TestPublishAttestsTheLabelAfterTheChecks(t *testing.T) {
 		t.Errorf("the publish job cannot sign an attestation: permissions %v", perms)
 	}
 	index := map[string]int{}
-	var attest step
+	var attest, signer step
 	for i, s := range steps {
 		switch {
 		case s.ID == "backbar":
@@ -88,17 +88,28 @@ func TestPublishAttestsTheLabelAfterTheChecks(t *testing.T) {
 			if !strings.Contains(s.Run, `Labels["`+backbar.LabelName+`"]`) {
 				t.Errorf("the read-back step does not read %s", backbar.LabelName)
 			}
+		case s.ID == "signer":
+			index["signer"] = i
+			signer = s
+			if !strings.Contains(s.Run, "job_workflow_ref") ||
+				!strings.Contains(s.Run, "backbar-dev/circuit/.github/workflows/app-ci.yml@refs/heads/main |") ||
+				!strings.Contains(s.Run, "backbar-dev/circuit/.github/workflows/app-ci.yml@refs/tags/v*)") {
+				t.Errorf("the signer step does not hold the workflow to main or a release tag:\n%s", s.Run)
+			}
 		case strings.HasPrefix(s.Uses, "actions/attest@"):
 			index["attest"] = i
 			attest = s
+			if s.If != "steps.signer.outputs.ok == 'true'" {
+				t.Errorf("the attest step runs on %q, not only when the signer step passed", s.If)
+			}
 		}
 	}
-	for _, k := range []string{"read", "build", "readback", "attest"} {
+	for _, k := range []string{"read", "build", "readback", "signer", "attest"} {
 		if _, ok := index[k]; !ok {
 			t.Fatalf("the publish job has no %s step", k)
 		}
 	}
-	if !(index["read"] < index["build"] && index["build"] < index["readback"] && index["readback"] < index["attest"]) {
+	if !(index["read"] < index["build"] && index["build"] < index["readback"] && index["readback"] < index["signer"] && index["signer"] < index["attest"]) {
 		t.Errorf("the steps are out of order: %v", index)
 	}
 	if !regexp.MustCompile(`^actions/attest@[0-9a-f]{40}$`).MatchString(strings.Fields(attest.Uses)[0]) {
@@ -110,8 +121,8 @@ func TestPublishAttestsTheLabelAfterTheChecks(t *testing.T) {
 	if attest.With["subject-digest"] != "${{ steps.build.outputs.digest }}" || attest.With["push-to-registry"] != "true" {
 		t.Errorf("the attestation's subject or registry push is wrong: %v", attest.With)
 	}
-	if !strings.Contains(attest.If, "steps.backbar.outputs.label != ''") {
-		t.Errorf("the attestation runs without a label: if %q", attest.If)
+	if !strings.Contains(signer.If, "steps.backbar.outputs.label != ''") || !strings.Contains(signer.If, "visibility == 'public'") {
+		t.Errorf("the signer step, which the attestation waits for, runs without a label or for a private repository: if %q", signer.If)
 	}
 }
 
