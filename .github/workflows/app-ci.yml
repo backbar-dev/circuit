@@ -283,16 +283,28 @@ jobs:
       # writes it as one line of JSON, and its predicate is what the
       # attestation below signs. Both run at KIT_TOOLS, never at the version
       # the app's go.mod names.
+      #
+      # This job can sign and push, so it never restores a Go cache. The
+      # checks job runs the app's own tests, which could write to the
+      # module or build cache before setup-go saves it, and go run trusts a
+      # module it finds there. So setup-go keeps no cache here, and the tool
+      # runs with a fresh, empty module and build cache, -mod=readonly, and
+      # every checksum database setting at its default.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: hashFiles('backbar.yaml') != ''
         with:
           go-version-file: go.mod
+          cache: false
       - id: backbar
         name: Read the app's backbar.yaml
         if: hashFiles('backbar.yaml') != ''
         shell: bash
         run: |
           set -euo pipefail
+          unset GONOSUMDB GONOSUMCHECK GOPRIVATE GOINSECURE GOSUMDB GOPROXY
+          GOMODCACHE="$(mktemp -d)"
+          GOCACHE="$(mktemp -d)"
+          export GOENV=off GOFLAGS=-mod=readonly GOMODCACHE GOCACHE
           tool="github.com/backbar-dev/circuit/cmd/circuit@${KIT_TOOLS}"
           go run "$tool" label . > "$RUNNER_TEMP/backbar-label"
           go run "$tool" label -predicate -circuit "$KIT_TOOLS" . > "$RUNNER_TEMP/backbar-predicate.json"

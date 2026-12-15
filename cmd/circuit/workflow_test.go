@@ -243,3 +243,59 @@ func TestKitToolsCarriesCmdCircuit(t *testing.T) {
 		}
 	}
 }
+
+// A job that can sign or push never restores a Go cache, because an earlier
+// job ran the app's own code and could have written to it. Its Go tools
+// run with a fresh, empty module and build cache, -mod=readonly and the
+// checksum database at its defaults.
+func TestPublishUsesNoSharedGoCache(t *testing.T) {
+	b, err := os.ReadFile("../../.github/workflows/app-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []step            `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(b, &wf); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for name, j := range wf.Jobs {
+		p := j.Permissions
+		if p["id-token"] != "write" && p["attestations"] != "write" && p["packages"] != "write" {
+			continue
+		}
+		for _, s := range j.Steps {
+			if strings.Contains(s.Uses, "actions/cache") {
+				t.Errorf("job %s restores a cache with %s", name, s.Uses)
+			}
+			if strings.Contains(s.Uses, "actions/setup-go") && s.With["cache"] != "false" {
+				t.Errorf("job %s: setup-go has cache %q, want false", name, s.With["cache"])
+			}
+			if strings.Contains(s.With["cache-from"], "type=gha") {
+				t.Errorf("job %s: %s restores a build cache", name, s.Uses)
+			}
+			if !regexp.MustCompile(`(?m)^\s*go (run|build|install|test)\b`).MatchString(s.Run) {
+				continue
+			}
+			checked++
+			for _, want := range []string{
+				"unset GONOSUMDB GONOSUMCHECK GOPRIVATE GOINSECURE GOSUMDB GOPROXY",
+				`GOMODCACHE="$(mktemp -d)"`,
+				`GOCACHE="$(mktemp -d)"`,
+				"export GOENV=off GOFLAGS=-mod=readonly GOMODCACHE GOCACHE",
+			} {
+				i := strings.Index(s.Run, want)
+				if i < 0 || i > regexp.MustCompile(`(?m)^\s*go `).FindStringIndex(s.Run)[0] {
+					t.Errorf("job %s, step %s: %q is missing before the first go command", name, s.Name, want)
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("found no go command in a job that can sign or push")
+	}
+}
