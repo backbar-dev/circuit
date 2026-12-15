@@ -11,23 +11,35 @@ import (
 	"net/mail"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"syscall"
 	"time"
 )
 
-// The gateway's members endpoint lets an app ask who is in a group when
-// nobody is signed in, as a weekly email to the group needs. Membership
-// stays in the gateway: the app reads it at the moment it needs it and keeps
-// no copy. The gateway serves it on its internal port (http://auth-members:8081),
-// reachable only over the app's own <app>_members network, which the
-// server's route renderer creates for apps whose app.yaml lists members.
+// The directory lets an app ask who is in a group when nobody is signed in,
+// as a weekly email to the group needs. Membership stays in the sign-in
+// service: the app reads it at the moment it needs it and keeps no copy.
+//
+// The directory is an optional extension of the sign-in service
+// (backbar.yaml version 1, A3 and A10.5). The platform supplies
+// DIRECTORY_URL and DIRECTORY_TOKEN only when the copy's directory groups
+// are granted and the service offers the extension (A6). Without them the
+// app still runs: DirectoryFromEnv returns a client whose every call returns
+// ErrMembersNotConfigured, and the platform's report says that the app is
+// running without a feature it depends on.
+
+// The settings the platform supplies for the directory (A6).
+const (
+	EnvDirectoryURL   = "DIRECTORY_URL"
+	EnvDirectoryToken = "DIRECTORY_TOKEN"
+)
 
 // Errors from Members. ErrMembersRefused means the configuration is wrong,
 // not that the group is empty: the app may not read that group, or the
 // group does not exist yet. Never treat it as "nobody".
 var (
-	ErrMembersNotConfigured = errors.New("gateway: the members endpoint is not configured (GATEWAY_MEMBERS_URL and GATEWAY_MEMBERS_TOKEN)")
+	ErrMembersNotConfigured = errors.New("gateway: the directory is not configured (DIRECTORY_URL and DIRECTORY_TOKEN): the sign-in service does not offer it, or the copy's directory groups are not granted")
 	ErrMembersUnauthorized  = errors.New("gateway: the members endpoint refused the token")
 	ErrMembersRefused       = errors.New("gateway: this app may not read that group, or the group does not exist")
 	ErrMembersUnavailable   = errors.New("gateway: the members endpoint is unavailable")
@@ -42,10 +54,11 @@ type MembersClient struct {
 	sleep func(context.Context, time.Duration) error
 }
 
-// NewMembersClient returns a client for the gateway at baseURL, such as
-// http://auth-members:8081, using the app's token. Both come from the app's .env.
-// With either empty, it returns a client whose every call returns
-// ErrMembersNotConfigured, so an app can start without the feature.
+// NewMembersClient returns a client for the directory at baseURL, such as
+// http://auth-members:8081, using the app's token. With both empty, it
+// returns a client whose every call returns ErrMembersNotConfigured, so an
+// app can start without the feature. DirectoryFromEnv reads both from the
+// settings the platform supplies.
 func NewMembersClient(baseURL, token string) (*MembersClient, error) {
 	c := &MembersClient{sleep: sleepCtx}
 	if baseURL == "" && token == "" {
@@ -53,10 +66,10 @@ func NewMembersClient(baseURL, token string) (*MembersClient, error) {
 	}
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
-		return nil, fmt.Errorf("gateway: GATEWAY_MEMBERS_URL must be the gateway's internal address, such as http://auth-members:8081")
+		return nil, fmt.Errorf("gateway: DIRECTORY_URL must be the sign-in service's internal address, such as http://auth-members:8081")
 	}
 	if len(token) < 32 {
-		return nil, errors.New("gateway: GATEWAY_MEMBERS_TOKEN must be at least 32 characters")
+		return nil, errors.New("gateway: DIRECTORY_TOKEN must be at least 32 characters")
 	}
 	c.base, c.token = u, token
 	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: internalOnly}
@@ -70,6 +83,24 @@ func NewMembersClient(baseURL, token string) (*MembersClient, error) {
 	}
 	return c, nil
 }
+
+// DirectoryFromEnv returns a client for the directory named by
+// DIRECTORY_URL and DIRECTORY_TOKEN. With neither set, as on a server whose
+// sign-in service does not offer the directory, it returns a client whose
+// every call returns ErrMembersNotConfigured, and the app runs without the
+// feature. One without the other, or a malformed value, is an error.
+func DirectoryFromEnv() (*MembersClient, error) {
+	u, t := strings.TrimSpace(os.Getenv(EnvDirectoryURL)), os.Getenv(EnvDirectoryToken)
+	if (u == "") != (t == "") {
+		return nil, errors.New("gateway: DIRECTORY_URL and DIRECTORY_TOKEN must be set together or not at all")
+	}
+	return NewMembersClient(u, t)
+}
+
+// Configured reports whether the client can reach a directory. An app that
+// depends on the directory checks it at start-up and logs plainly that it
+// is running without it, rather than failing.
+func (c *MembersClient) Configured() bool { return c != nil && c.base != nil }
 
 // internalOnly refuses to dial anything but a private or loopback address:
 // the members endpoint lives inside the server, never on the internet.

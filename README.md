@@ -47,7 +47,7 @@ app should be built some other way.
 
 | Package | What it does |
 |---|---|
-| `gateway` | Reads `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` into an `Identity`, in the forms `backbar.yaml` version 1 gives them (A3): a person, a network reader with no user, address or role, and a card as `card:` and its number in `Remote-User`. Reads them only on a connection from `BACKBAR_PROXY_ADDRESS`, the proxy's fixed address. Refuses a repeated or malformed header, headers that disagree with `Remote-Reader`, and a request without `Remote-Reader` unless `GATEWAY_PROFILE=authelia`. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
+| `gateway` | Reads the directory, an optional extension of the sign-in service, from `DIRECTORY_URL` and `DIRECTORY_TOKEN` (`DirectoryFromEnv`). Reads `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` into an `Identity`, in the forms `backbar.yaml` version 1 gives them (A3): a person, a network reader with no user, address or role, and a card as `card:` and its number in `Remote-User`. Reads them only on a connection from `BACKBAR_PROXY_ADDRESS`, the proxy's fixed address. Refuses a repeated or malformed header, headers that disagree with `Remote-Reader`, and a request without `Remote-Reader` unless `GATEWAY_PROFILE=authelia`. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
 | `access` | The five access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, caps the requests answered at once with a fast 503 beyond it, and generates the app's `.caddy` snippet from the route list. |
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, and `Limiter` with `AddrKey` limits a public form by it. |
@@ -1633,6 +1633,18 @@ the sign-in service of the same matched release.
   behind Backbar unless `browser.inline_scripts` is granted.
 - **A card's prefix is `card:` in lower case.** A `Remote-User` that begins
   with another case of it is refused.
+- **The directory** is read with `gateway.DirectoryFromEnv()`, from
+  `DIRECTORY_URL` and `DIRECTORY_TOKEN`, which the platform supplies (A6), in
+  place of `GATEWAY_MEMBERS_URL` and `GATEWAY_MEMBERS_TOKEN`. Without them
+  the app runs, and each call returns `gateway.ErrMembersNotConfigured`;
+  `Configured()` says whether the directory is there, so the app can log that
+  it is running without it.
+- **Network readers, cards and the directory are optional extensions** of
+  the sign-in service (A10.5). An app whose routes admit network readers or
+  cards runs on a server whose service offers neither: people are served as
+  before, and the proxy sends a network reader or a card to the sign-in
+  page. An app's refusal page for a 401 links to `router.SignInPath(r)`,
+  `/_backbar/start?rd=<the path>`.
 
 ## Upgrading from v0.28
 

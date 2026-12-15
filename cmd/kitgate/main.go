@@ -913,7 +913,7 @@ func (t *tester) writeStack(snippet, service string) error {
 		envName := strings.ToUpper(strings.NewReplacer("-", "_").Replace(service))
 		readers = fmt.Sprintf("      - MEMBER_READERS=%s=%s\n      - MEMBER_READER_TOKEN_%s=%s\n",
 			service, strings.Join(t.memberGroups, ","), envName, readerToken)
-		appMembers = "      - GATEWAY_MEMBERS_URL=http://auth-members:8081\n      - GATEWAY_MEMBERS_TOKEN=" + readerToken + "\n"
+		appMembers = "      - DIRECTORY_URL=http://auth-members:8081\n      - DIRECTORY_TOKEN=" + readerToken + "\n"
 		authNets = "    networks:\n      default:\n      members:\n        aliases: [auth-members]\n"
 		appNets = "    networks: [default, members]\n"
 		nets = "  members:\n    internal: true\n"
