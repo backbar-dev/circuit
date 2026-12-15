@@ -268,12 +268,12 @@ func TestFromRouterAppliesTheRules(t *testing.T) {
 		}
 	}
 	// A POST on a narrower pattern names a broader pattern's DELETE (F1).
-	refused("F1", "/notes/** (who admin): POST /notes/x is in its class and is answered by /notes/* (who user)", func(rt *router.Router) {
+	refused("F1", "is answered by /notes/* (who user), which admits requests that /notes/** does not", func(rt *router.Router) {
 		rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
 		rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
 	})
 	// A POST through the stem names the suffixed route's DELETE (H2c).
-	refused("H2c", "/report.json (who admin): POST /report is in its class and is answered by /report (who user)", func(rt *router.Router) {
+	refused("H2c", "is answered by /report (who user), which admits requests that /report.json does not", func(rt *router.Router) {
 		rt.HandleFunc("POST /report", access.Role("user"), ok)
 		rt.HandleFunc("DELETE /report.json", access.Role("admin"), ok)
 	})
