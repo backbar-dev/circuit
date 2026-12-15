@@ -116,12 +116,75 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 		out = append(out, r)
 	}
 	sortRoutes(out)
-	// The routes the code registers are held to the same rules as a file:
-	// revision 11's overlap, suffix and method rules (F1, F4).
+	if probs := wildcardsAcrossFolders(out); len(probs) > 0 {
+		return nil, fmt.Errorf("the routes cannot be written in A3's form:\n  %s", strings.Join(probs, "\n  "))
+	}
+	// The routes the code registers are held to the same rules as a file
+	// (A3, revision 15).
 	if probs := checkPatterns(out); len(probs) > 0 {
 		return nil, fmt.Errorf("the routes the app registers break A3's rules:\n  %s", strings.Join(probs, "\n  "))
 	}
 	return out, nil
+}
+
+// wildcardsAcrossFolders refuses a registered wildcard route whose who or
+// readers differ from a route on the folder around it (B15). A role changes
+// only at a folder or an address, so the message names the folder to
+// register instead: the wildcard's literal segments as a folder of their
+// own, or, when those are the enclosing folder's own, the same segments
+// under the role's name.
+func wildcardsAcrossFolders(rs []Route) []string {
+	var out []string
+	seen := map[string]bool{}
+	for i := range rs {
+		w := &rs[i]
+		if shapeOf(w.Path) != shapeWildcard {
+			continue
+		}
+		folder, depth := "", -1
+		for j := range rs {
+			f := rs[j].Path
+			if shapeOf(f) == shapeFolder && f != w.Path && containsWritten(f, w.Path) && len(segsOf(f)) > depth {
+				folder, depth = f, len(segsOf(f))
+			}
+		}
+		if folder == "" {
+			continue
+		}
+		for j := range rs {
+			f := &rs[j]
+			if f.Path != folder || f.Who == w.Who && superset(f.Readers, w.Readers) && superset(w.Readers, f.Readers) {
+				continue
+			}
+			if seen[w.Path+"\x00"+folder] {
+				continue
+			}
+			seen[w.Path+"\x00"+folder] = true
+			out = append(out, fmt.Sprintf("%s (who %s) is a wildcard route inside %s (who %s), and a role may change only at a folder or an address (A3, rule 1). %s",
+				w.Path, w.Who, folder, f.Who, folderAdvice(w, folder)))
+		}
+	}
+	return out
+}
+
+// folderAdvice names the folder to register in place of wildcard route w
+// inside folder.
+func folderAdvice(w *Route, folder string) string {
+	var lits []string
+	for _, s := range segsOf(w.Path) {
+		if strings.Contains(s, "*") {
+			break
+		}
+		lits = append(lits, s)
+	}
+	if len(lits) > len(segsOf(folder))-1 {
+		return fmt.Sprintf("Register the routes for who %s under the folder /%s/ instead, which A3 writes as /%s/**.", w.Who, strings.Join(lits, "/"), strings.Join(lits, "/"))
+	}
+	if w.Who != WhoPublic && w.Who != WhoWebhook && w.Who != WhoUser {
+		p := strings.Join(append([]string{w.Who}, lits...), "/")
+		return fmt.Sprintf("Register the routes for who %s under a folder of their own instead, such as /%s/, which A3 writes as /%s/**.", w.Who, p, p)
+	}
+	return fmt.Sprintf("Register the routes for who %s under a folder of their own instead, or register %s's routes as addresses in place of the folder.", w.Who, folder)
 }
 
 func sortRoutes(rs []Route) {
