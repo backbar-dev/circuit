@@ -82,6 +82,15 @@ func TestSharedExamples(t *testing.T) {
 			}
 			check := marking(t, b)
 			_, err = Parse(b)
+			// An example marked author breaks a rule no tool can see, such
+			// as an alias the app's router adds (addendum 1, J2), so every
+			// tool accepts it.
+			if check == "author" {
+				if err != nil {
+					t.Fatalf("refused an example marked author: %v", err)
+				}
+				return
+			}
 			if check == "schema" || !machineOnly[name] {
 				if err == nil {
 					t.Fatalf("accepted an example marked %q", check)
@@ -391,5 +400,14 @@ func TestRevision11FileRules(t *testing.T) {
 		if got := strings.Contains(strings.Join(f.check(), "\n"), "health is required"); got != want {
 			t.Errorf("image %s: health required %v, want %v", image, got, want)
 		}
+	}
+}
+
+// The schema refuses readers without person; the Go check is a second line
+// for a File built in code (addendum 1, J4).
+func TestReadersNeedPersonWithoutTheSchema(t *testing.T) {
+	f := File{Name: "a", Routes: []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderNetwork}}}}
+	if probs := f.check(); len(probs) == 0 || !strings.Contains(strings.Join(probs, "\n"), "readers must include person") {
+		t.Fatalf("got %v", probs)
 	}
 }
