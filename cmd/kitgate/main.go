@@ -24,6 +24,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -271,6 +272,10 @@ func (p *person) admitted(l level) bool {
 // --- the stack --------------------------------------------------------------
 
 type tester struct {
+	// features is what the sign-in service declared at GET /features, or
+	// nil when it does not answer there, as a gateway older than A10.4
+	// does; then every extension is tested.
+	features     *gateway.Features
 	service      string
 	app          string // the app's name in the gateway's role manifest
 	roles        []string
@@ -451,6 +456,7 @@ func (t *tester) run() error {
 	}
 	t.started = time.Now()
 	t.checkSigning()
+	t.readFeatures()
 
 	t.testAnonymous()
 	if len(t.roles) > 0 || len(t.memberGroups) > 0 {
@@ -466,6 +472,35 @@ func (t *tester) run() error {
 	t.testMembers()
 	t.testBypass()
 	return nil
+}
+
+// readFeatures asks the sign-in service for its features, on the address
+// where it answers /verify, from inside the stack (A10.4).
+func (t *tester) readFeatures() {
+	out, err := exec.Command("docker", "compose", "-p", project, "-f", filepath.Join(t.dir, "compose.yml"),
+		"exec", "-T", "caddy", "wget", "-qO-", "http://auth:8080/features").Output()
+	if err != nil {
+		fmt.Println("kitgate: the sign-in service does not answer GET /features, so every extension the routes use is tested")
+		return
+	}
+	f, err := gateway.ParseFeatures(bytes.NewReader(out))
+	if err != nil {
+		t.failf("the sign-in service's GET /features answer is malformed: %v", err)
+		return
+	}
+	t.features = &f
+}
+
+// offers reports whether the sign-in service offers the extension. When
+// it declared its features without this one, the test is skipped with a
+// line that says so: the app runs without the extension, and the proxy
+// sends such a reader to sign in (A10.5).
+func (t *tester) offers(feature, what string) bool {
+	if t.features == nil || t.features.Has(feature) {
+		return true
+	}
+	fmt.Printf("kitgate: the sign-in service does not offer %s, so the routes that use them are not tested with them\n", what)
+	return false
 }
 
 // administer signs the gateway's administrator in and makes the changes an
@@ -620,7 +655,7 @@ func (t *tester) levelOf(path string) (level, bool) {
 // the app itself refuses it, because nobody is named; and the gateway
 // refuses it on any other role, which a network never holds.
 func (t *tester) testNetwork() {
-	if !t.network {
+	if !t.network || !t.offers(gateway.FeatureNetworkReaders, "network readers") {
 		return
 	}
 	fmt.Println("kitgate: testing from inside the network, with nobody signed in")
@@ -672,7 +707,7 @@ func (t *tester) testNetwork() {
 // because it names nobody, and card-role and UserOrNetwork paths; neither
 // reaches any other role's path.
 func (t *tester) testCards() {
-	if len(t.cards) == 0 {
+	if len(t.cards) == 0 || !t.offers(gateway.FeatureCards, "break-glass cards") {
 		return
 	}
 	labels := make([]string, 0, len(t.cards))
@@ -780,7 +815,7 @@ func (t *tester) cardTokens(labels []string) (map[string]string, error) {
 // gateway's members endpoint with the app's token. A group the app has not
 // declared must be refused.
 func (t *tester) testMembers() {
-	if len(t.memberGroups) == 0 {
+	if len(t.memberGroups) == 0 || !t.offers(gateway.FeatureDirectory, "the directory") {
 		return
 	}
 	fmt.Println("kitgate: reading group members through the gateway's members endpoint")

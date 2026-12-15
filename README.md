@@ -1641,6 +1641,14 @@ the sign-in service of the same matched release.
   it is running without it. The platform supplies both settings or neither,
   so `DirectoryFromEnv` returns an error when only one is set, and an app
   that stops on that error does not start at all.
+- **A sign-in service declares its features** at `GET /features`, on the
+  address where it answers `/verify`, as
+  `{"backbar-sign-in": 1, "features": [...]}` naming any of
+  `network-readers`, `cards`, `directory` and `second-factor` (A10.4).
+  `gateway.FetchFeatures` and `gateway.ParseFeatures` read it. kitgate asks
+  before its tests, and skips the network, card and directory tests for an
+  extension the service does not declare; a service that does not answer is
+  tested for every extension the routes use.
 - **Network readers, cards and the directory are optional extensions** of
   the sign-in service (A10.5). An app whose routes admit network readers or
   cards runs on a server whose service offers neither: people are served as
