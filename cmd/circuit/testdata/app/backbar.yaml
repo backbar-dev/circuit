@@ -1,7 +1,7 @@
 backbar: 1
 name: notices
 title: Notices
-site: { subdomain: notices, port: 8080, health: { path: /healthz } }
+site: { subdomain: notices, port: 8080, health: { path: /healthz, command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 roles:
   - { name: editor, label: Editor }

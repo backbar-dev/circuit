@@ -31,7 +31,7 @@ func fixtureRouter() *router.Router {
 const fixtureFile = `backbar: 1
 name: requests
 title: Equipment requests
-site: { subdomain: requests, port: 8080, health: { path: /healthz } }
+site: { subdomain: requests, port: 8080, health: { path: /healthz, command: [CMD, /app, -healthcheck] } }
 data: { class: personal }
 roles:
   - { name: admin, label: Approver }
@@ -174,7 +174,7 @@ func TestCardRoleNeedsCardReaders(t *testing.T) {
 	src := `backbar: 1
 name: x
 title: X
-site: { subdomain: x, port: 8080 }
+site: { subdomain: x, port: 8080, health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 roles: [{ name: oncall, label: On call, card: true }]
 routes:
@@ -205,7 +205,7 @@ func TestSuffixAndHealthDeclarations(t *testing.T) {
 	src := `backbar: 1
 name: x
 title: X
-site: { subdomain: x, port: 8080 }
+site: { subdomain: x, port: 8080, health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 routes:
   - { path: /calendar/*.ics, methods: [GET], who: public }
@@ -261,6 +261,14 @@ func TestFromRouterAppliesTheRules(t *testing.T) {
 	rt.HandleFunc("GET /report.json", access.Public("the open figures"), ok)
 	if _, err := FromRouter(rt.Routes(), nil); err == nil || !strings.Contains(err.Error(), "format suffix") {
 		t.Fatalf("got %v", err)
+	}
+	// Two role patterns meet only as written (revision 11, addendum 1), so
+	// a role /report beside a role /report.json is allowed.
+	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /report", access.Role("admin"), ok)
+	rt.HandleFunc("GET /report.json", access.Role("user"), ok)
+	if _, err := FromRouter(rt.Routes(), nil); err != nil {
+		t.Fatalf("a role /report beside a role /report.json: %v", err)
 	}
 	rt = router.New(router.Options{PublicOrigin: "https://x.example.org"})
 	rt.HandleFunc("GET /", access.Public("the site"), ok)
