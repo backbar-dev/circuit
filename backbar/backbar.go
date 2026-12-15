@@ -53,8 +53,8 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "30c515333b4f37b7182bfdf1d6c611a74a1e971b"
-	SchemaSHA256 = "86a063330fa380c68c258be11122d15a82551d71384d0fa48faf4af1d7f4c955"
+	SchemaCommit = "57491977baacdd57488bd9321ff37e946964c620"
+	SchemaSHA256 = "8678673764f8f1da958134d41bbf6487c46c108a3689bc70b04405edd4aa7b3a"
 )
 
 // MaxFileBytes caps the file. A declaration is a few kilobytes.
@@ -259,8 +259,24 @@ type Service struct {
 	Environment map[string]string `json:"environment,omitempty"`
 	Memory      string            `json:"memory,omitempty"`
 	// Health is the service's own check, required except for an image
-	// whose repository is postgres (revision 11, A5).
+	// whose repository is postgres, or a service that relaxes no_health
+	// (A5).
 	Health *ServiceHealth `json:"health,omitempty"`
+	// Relax lists the protections the service goes without, each granted
+	// in the decisions file (A5): a name such as root or no_health, or an
+	// object such as { capabilities: [...] }. Machine checks the grants.
+	Relax []json.RawMessage `json:"relax,omitempty"`
+}
+
+// relaxes reports whether the service relaxes the named protection.
+func (s Service) relaxes(name string) bool {
+	for _, r := range s.Relax {
+		var v string
+		if json.Unmarshal(r, &v) == nil && v == name {
+			return true
+		}
+	}
+	return false
 }
 
 // ServiceHealth is a service's health check, in the form of
@@ -533,17 +549,13 @@ var postgresDBRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 // otherDatabase names the database an image runs when it is one whose
 // files cannot be copied consistently while it runs, as Machine's own
 // markers name them, or "".
-func otherDatabase(image string) string {
+// mariadbImage reports whether an image's repository is MariaDB's.
+func mariadbImage(image string) bool {
 	repo := imageRepo(image)
-	if i := strings.LastIndex(repo, "/"); i >= 0 {
-		repo = repo[i+1:]
+	for _, p := range []string{"docker.io/library/", "library/", "docker.io/"} {
+		repo = strings.TrimPrefix(repo, p)
 	}
-	for _, db := range []string{"mysql", "mariadb", "mongo", "redis", "valkey"} {
-		if strings.Contains(repo, db) {
-			return db
-		}
-	}
-	return ""
+	return repo == "mariadb"
 }
 
 // imageRepo is an image reference without its tag or digest.
@@ -570,6 +582,9 @@ func postgresImage(image string) bool {
 }
 
 var settingRef = regexp.MustCompile(`\$\{([^}]*)\}`)
+
+// settingOnly is a value that is one setting and nothing else.
+var settingOnly = regexp.MustCompile(`^\$\{[A-Z][A-Z0-9_]*\}$`)
 
 func (f *File) check() []string {
 	var probs []string
@@ -641,8 +656,8 @@ func (f *File) check() []string {
 		if p := memoryProblem(s.Memory); p != "" {
 			bad("%s: memory %s", where, p)
 		}
-		if requireServiceHealth && s.Health == nil && !postgresImage(s.Image) {
-			bad("%s: health is required for every service whose image is not postgres (A5)", where)
+		if requireServiceHealth && s.Health == nil && !postgresImage(s.Image) && !s.relaxes("no_health") {
+			bad("%s: health is required for every service whose image is not postgres, unless the service relaxes no_health (A5)", where)
 		}
 		if postgresImage(s.Image) {
 			db, ok := s.Environment["POSTGRES_DB"]
@@ -653,18 +668,28 @@ func (f *File) check() []string {
 				bad("%s: POSTGRES_DB %q must be a plain name, and not postgres, template0 or template1 (A5)", where, db)
 			}
 		}
-		if other := otherDatabase(s.Image); other != "" {
-			for _, st := range s.Storage {
-				if st.Kind == "data" {
-					bad("%s: %s is a data folder of %s, and version 1 backs up a database consistently only as SQLite or PostgreSQL; use a cache folder (A2.2)", where, st.Path, other)
-				}
+		mariadb := false
+		for _, st := range s.Storage {
+			if st.Backup == "mariadb" {
+				mariadb = true
+			}
+		}
+		if mariadb {
+			if !mariadbImage(s.Image) {
+				bad("%s: backup: mariadb is for a MariaDB service's data folder, and the service's image is not mariadb (A5)", where)
+			}
+			if db := s.Environment["MARIADB_DATABASE"]; db == "" {
+				bad("%s: a service with backup: mariadb sets MARIADB_DATABASE, the database the dump takes (A5)", where)
+			}
+			if pw := s.Environment["MARIADB_ROOT_PASSWORD"]; !settingOnly.MatchString(pw) {
+				bad("%s: a service with backup: mariadb sets MARIADB_ROOT_PASSWORD from a declared setting, written as ${NAME} (A5)", where)
 			}
 		}
 	}
 	if requireServiceHealth { // revision 11's schema names each service's image
 		for _, st := range f.Storage {
-			if st.Backup == "postgres" {
-				bad("storage %s: backup: postgres is for a PostgreSQL service's data folder, not the app's own (A2.2)", st.Path)
+			if st.Backup == "postgres" || st.Backup == "mariadb" {
+				bad("storage %s: backup: %s is for a database service's data folder, not the app's own (A2.2)", st.Path, st.Backup)
 			}
 		}
 		for _, sv := range f.Services {
@@ -674,22 +699,6 @@ func (f *File) check() []string {
 				}
 			}
 		}
-	}
-	dumps := 0
-	for _, st := range f.Storage {
-		if st.Backup == "postgres" {
-			dumps++
-		}
-	}
-	for _, s := range f.Services {
-		for _, st := range s.Storage {
-			if st.Backup == "postgres" {
-				dumps++
-			}
-		}
-	}
-	if dumps > 1 {
-		bad("storage: %d folders have backup: postgres, and a copy may have one, because the backup takes one dump for each copy (A2.2)", dumps)
 	}
 	return probs
 }

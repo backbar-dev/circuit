@@ -1,0 +1,24 @@
+# breaks: A3, rule 3: in a third-party product, the webhook's POST and the public POST lie inside the /** for staff, whose [any] allows every other method, and a POST can name them.
+# check: tool
+# The refusal is intended. A POST opening inside a staff product lets the
+# opening's holders reach the product's other actions on that path, through
+# a method override, which is why webhooks lost their exemption (H3). None of
+# the reference products needs an inbound POST opening; Kuma's push is a GET.
+backbar: 1
+name: forge
+title: Code forge
+site:
+  subdomain: forge
+  port: 3000
+  health: { path: /api/healthz, command: [CMD, curl, -fsS, "http://127.0.0.1:3000/api/healthz"] }
+data: { class: personal }
+storage:
+  - { path: /data, kind: data, backup: files }
+roles:
+  - { name: staff, label: Staff }
+routes:
+  - { path: /**, methods: [any], who: staff }
+  - { path: /hooks/mirror, methods: [POST], who: webhook }
+  - { path: /feedback, methods: [GET, POST], who: public }
+login: own
+browser: own

@@ -3,12 +3,15 @@ package backbar
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestVendoredSchemaDigest(t *testing.T) {
@@ -37,27 +40,18 @@ func marking(t *testing.T, b []byte) string {
 // decisions file, the server or the image, so Circuit accepts them and
 // Machine refuses them.
 var machineOnly = map[string]bool{
-	"pair-card-without-grant":    true,
-	"pair-memory-above-default":  true,
-	"pair-public-method-widened": true,
-	"pair-public-without-grant":  true,
-	"pair-service-without-pin":   true,
-	"pair-stale-grant":           true,
-	"storage-names-a-file":       true, // needs the image
+	"pair-card-without-grant":     true,
+	"pair-memory-above-default":   true,
+	"pair-public-method-widened":  true,
+	"pair-public-without-grant":   true,
+	"pair-service-without-pin":    true,
+	"pair-stale-grant":            true,
+	"storage-names-a-file":        true, // needs the image
+	"pair-relax-without-grant":    true,
+	"pair-unbacked-without-grant": true,
 	// pair-outbound-any-without-grant, pair-any-without-third-party and
 	// pair-site-max-body-without-grant are refused here too, because an app built on Circuit is never a
 	// third-party product.
-}
-
-// changedByR15 holds the examples of Machine #30 at the pinned commit,
-// which predates revision 15, whose verdicts revision 15 reverses. complete
-// and optional-segment-declared change a role at a wildcard, which rule 1
-// refuses. dot-stem, patterns-overlap and widepair broke rules that
-// revision 15 withdraws. The list goes when #30's revision 15 head is
-// pinned.
-var changedByR15 = map[string]bool{
-	"complete": true, "optional-segment-declared": true,
-	"dot-stem": true, "patterns-overlap": true, "widepair": true,
 }
 
 func TestSharedExamples(t *testing.T) {
@@ -70,12 +64,6 @@ func TestSharedExamples(t *testing.T) {
 		name := strings.TrimSuffix(filepath.Base(p), ".backbar.yaml")
 		t.Run("valid/"+name, func(t *testing.T) {
 			f, err := Load(p)
-			if changedByR15[name] {
-				if err == nil || !strings.Contains(err.Error(), "(A3, rule 1)") {
-					t.Fatalf("got %v, want rule 1 of revision 15", err)
-				}
-				return
-			}
 			if strings.HasPrefix(name, "third-party") {
 				if err == nil {
 					t.Fatal("a third-party product's coarse forms were accepted")
@@ -99,12 +87,6 @@ func TestSharedExamples(t *testing.T) {
 			}
 			check := marking(t, b)
 			_, err = Parse(b)
-			if changedByR15[name] {
-				if err != nil {
-					t.Fatalf("revision 15 accepts it: %v", err)
-				}
-				return
-			}
 			// An example marked author breaks a rule no tool can see, such
 			// as an alias the app's router adds (addendum 1, J2), so every
 			// tool accepts it.
@@ -338,14 +320,17 @@ func TestRevision11FileRules(t *testing.T) {
 		f    File
 		want string
 	}{
-		"-- in the name":             {File{Name: "a--b", Routes: route}, "holds --"},
-		"a secret's default":         {File{Name: "a", Routes: route, Settings: []Setting{{Name: "K", Secret: true, Default: &v}}}, "only a setting with secret: false"},
-		"run names no setting":       {File{Name: "a", Routes: route, Run: &Run{Environment: map[string]string{"X": "${NOPE}"}}}, "run: environment X names ${NOPE}"},
-		"a ceiling below 16m":        {File{Name: "a", Routes: route, Resources: Resources{Memory: "15m"}}, "below 16m"},
-		"a service below 16m":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Memory: "16000k", Environment: map[string]string{"POSTGRES_DB": "a"}}}}, "below 16m"},
-		"POSTGRES_DB template1":      {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "template1"}}}}, "must be a plain name"},
-		"POSTGRES_DB with a capital": {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "Notes"}}}}, "must be a plain name"},
-		"a redis data folder":        {File{Name: "a", Routes: route, Services: []Service{{Name: "c", Image: "redis:7", Health: &ServiceHealth{Command: []string{"CMD", "redis-cli", "ping"}}, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files"}}}}}, "data folder of redis"},
+		"-- in the name":               {File{Name: "a--b", Routes: route}, "holds --"},
+		"a secret's default":           {File{Name: "a", Routes: route, Settings: []Setting{{Name: "K", Secret: true, Default: &v}}}, "only a setting with secret: false"},
+		"run names no setting":         {File{Name: "a", Routes: route, Run: &Run{Environment: map[string]string{"X": "${NOPE}"}}}, "run: environment X names ${NOPE}"},
+		"a ceiling below 16m":          {File{Name: "a", Routes: route, Resources: Resources{Memory: "15m"}}, "below 16m"},
+		"a service below 16m":          {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Memory: "16000k", Environment: map[string]string{"POSTGRES_DB": "a"}}}}, "below 16m"},
+		"POSTGRES_DB template1":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "template1"}}}}, "must be a plain name"},
+		"POSTGRES_DB with a capital":   {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "Notes"}}}}, "must be a plain name"},
+		"mariadb on another image":     {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mysql:8", Health: &ServiceHealth{Command: []string{"CMD", "healthcheck.sh"}}, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "mariadb"}}, Environment: map[string]string{"MARIADB_DATABASE": "a", "MARIADB_ROOT_PASSWORD": "${PW}"}}}}, "the service's image is not mariadb"},
+		"mariadb without a database":   {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: &ServiceHealth{Command: []string{"CMD", "healthcheck.sh"}}, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "mariadb"}}, Environment: map[string]string{"MARIADB_ROOT_PASSWORD": "${PW}"}}}}, "sets MARIADB_DATABASE"},
+		"mariadb password in plain":    {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: &ServiceHealth{Command: []string{"CMD", "healthcheck.sh"}}, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "mariadb"}}, Environment: map[string]string{"MARIADB_DATABASE": "a", "MARIADB_ROOT_PASSWORD": "hunter2"}}}}, "from a declared setting"},
+		"mariadb in the app's storage": {File{Name: "a", Routes: route, Storage: []Storage{{Path: "/db", Kind: "data", Backup: "mariadb"}}}, "not the app's own"},
 	} {
 		probs := c.f.check()
 		if !strings.Contains(strings.Join(probs, "\n"), c.want) {
@@ -372,6 +357,12 @@ func TestRevision11FileRules(t *testing.T) {
 			t.Errorf("image %s: health required %v, want %v", image, got, want)
 		}
 	}
+	// A service that relaxes no_health needs none (A5); Machine checks the
+	// grant.
+	f := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "redis:7", Relax: []json.RawMessage{json.RawMessage(`"no_health"`)}}}}
+	if probs := f.check(); strings.Contains(strings.Join(probs, "\n"), "health is required") {
+		t.Errorf("relax no_health: %v", probs)
+	}
 }
 
 // The schema refuses readers without person; the Go check is a second line
@@ -380,5 +371,44 @@ func TestReadersNeedPersonWithoutTheSchema(t *testing.T) {
 	f := File{Name: "a", Routes: []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderNetwork}}}}
 	if probs := f.check(); len(probs) == 0 || !strings.Contains(strings.Join(probs, "\n"), "readers must include person") {
 		t.Fatalf("got %v", probs)
+	}
+}
+
+// exampleRules are the invalid examples that #30's README lists under each
+// of A3's three rules, with the rule each must be refused by. An example
+// may break another rule as well, as render15.py also finds.
+var exampleRules = map[int][]string{
+	1: {"wildcard-boundary", "ext-opening", "wildcard-over-wildcard", "suffix-stem-public", "suffix-order-role",
+		"suffix-cover-glob", "headcap", "casehook", "mixcase", "thirdparty-h2a"},
+	2: {"suffix-siblings", "report-pair-differs", "suffix-cover-exact", "suffix-cover-doublestar",
+		"override-through-stem", "override-through-suffix"},
+	3: {"post-through-opening", "method-override-who", "method-override-readers", "method-override-across",
+		"override-to-get", "webhook-override", "pair-webhook-check-app-override", "third-party-webhook-post"},
+}
+
+func TestSharedExamplesBreakTheirRule(t *testing.T) {
+	for rule, names := range exampleRules {
+		want := fmt.Sprintf("(A3, rule %d)", rule)
+		for _, name := range names {
+			b, err := os.ReadFile("testdata/examples/invalid/" + name + ".backbar.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(name, "third-party") {
+				// Circuit refuses a third-party product's forms before the
+				// rules, so the routes are checked on their own.
+				var doc struct{ Routes []Route }
+				if err := yaml.Unmarshal(b, &doc); err != nil {
+					t.Fatal(err)
+				}
+				if probs := checkRules(doc.Routes, admitsEvery); !strings.Contains(strings.Join(probs, "\n"), want) {
+					t.Errorf("%s: the routes give %v, want rule %d", name, probs, rule)
+				}
+				continue
+			}
+			if _, err := Parse(b); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: got %v, want rule %d", name, err, rule)
+			}
+		}
 	}
 }

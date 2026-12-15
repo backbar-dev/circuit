@@ -6,11 +6,8 @@ import (
 	"testing"
 )
 
-// complete-r15 is #30's complete example with revision 15's rewrite (B15),
-// which moves the approve action out of /requests/**. It goes when #30's
-// revision 15 head is pinned.
 func TestManifestFromComplete(t *testing.T) {
-	f, err := Load("testdata/complete-r15.backbar.yaml")
+	f, err := Load("testdata/examples/valid/complete.backbar.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

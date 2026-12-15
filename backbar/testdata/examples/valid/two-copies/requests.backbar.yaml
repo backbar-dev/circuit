@@ -1,5 +1,6 @@
-# The complete example in A2.4. Its setting's default text is a neutral
-# stand-in. complete.backbar-decisions.yaml is
+# One backbar.yaml for two copies (A1). Each copy's folder holds this file
+# unchanged: north.backbar-decisions.yaml and south.backbar-decisions.yaml
+# are the two copies' decisions files. complete.backbar-decisions.yaml is
 # the decisions file for this app.
 backbar: 1
 name: requests
