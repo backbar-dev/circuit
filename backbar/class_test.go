@@ -236,3 +236,44 @@ func TestLargeFiles(t *testing.T) {
 		t.Logf("shape a, %s: %v", name, time.Since(start))
 	}
 }
+
+// The lead's ruling on webhook checks (16 December 2026): a header check is
+// compared together with its path, and check: app alone, as render15.py's
+// req does, while admitsEvery compares the checks themselves. Each case
+// runs with the checks the decisions file would give, and with the checks
+// unknown, as Parse reads a backbar.yaml alone: every webhook then has
+// check: app, so Circuit refuses only what every grant would refuse.
+func TestWebhookChecks(t *testing.T) {
+	hook := func(path string, methods []string, check string) Route {
+		r := rt(path, methods, WhoWebhook)
+		r.check = check
+		return r
+	}
+	gp := []string{"GET", "POST"}
+	const header = "header:X-Hook-Token\x00S"
+	for _, c := range []struct {
+		name           string
+		routes         []Route
+		given, unknown []int
+	}{
+		// An address inside a webhook folder is an opening when the two
+		// share a check, so the POST names nothing the folder's GET keeps.
+		{"L1 case 1, header checks", []Route{hook("/hooks/**", gp, header), hook("/hooks/mail", post, header)}, nil, nil},
+		{"L1 case 2, check: app", []Route{hook("/hooks", post, "app"), hook("/hooks.json", post, "app")}, nil, nil},
+		{"stem siblings, header checks", []Route{hook("/hooks", post, header), hook("/hooks.json", post, header)}, []int{2}, nil},
+		{"folder and address, check: app", []Route{hook("/hooks/**", gp, "app"), hook("/hooks/mail", post, "app")}, nil, nil},
+		// Different headers on a folder and an address inside it.
+		{"folder and address, two headers", []Route{hook("/hooks/**", gp, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, []int{3}, nil},
+	} {
+		if got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.given) {
+			t.Errorf("%s, checks given: rules %v, want %v", c.name, got, c.given)
+		}
+		unknown := append([]Route(nil), c.routes...)
+		for i := range unknown {
+			unknown[i].check = ""
+		}
+		if got := rulesOf(checkRules(unknown, admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.unknown) {
+			t.Errorf("%s, checks unknown: rules %v, want %v", c.name, got, c.unknown)
+		}
+	}
+}

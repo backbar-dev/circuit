@@ -67,6 +67,13 @@ var schemaJSON []byte
 var circuitSchemaJSON []byte
 
 // CircuitSchema returns Circuit's published schema for the circuit key.
+
+// ProxyAddressSetting is the platform setting that holds the proxy's fixed
+// address on the copy's proxy network. It is the one platform setting a
+// value in run.environment or a service's environment may name, so that a
+// product which reads a trusted header can be told the proxy's address.
+const ProxyAddressSetting = "BACKBAR_PROXY_ADDRESS"
+
 func CircuitSchema() []byte { return bytes.Clone(circuitSchemaJSON) }
 
 var schemas = func() (s struct {
@@ -197,6 +204,11 @@ type Route struct {
 	MaxBody   string   `json:"max_body,omitempty"`
 	Download  bool     `json:"download,omitempty"`
 	WebSocket bool     `json:"websocket,omitempty"`
+	// check is a webhook route's check from the decisions file, when the
+	// caller knows it: "app", or "header:" and the header's name. A
+	// backbar.yaml alone does not say, so Parse leaves it empty, and the
+	// rules then take check: app (see webhookCheck).
+	check string
 }
 
 // Admits reports whether the route lists the reader.
@@ -627,6 +639,8 @@ func (f *File) check() []string {
 			bad("settings: %s has a default, which only a setting with secret: false may have", s.Name)
 		}
 	}
+	// A value may name a declared setting, or the proxy's address, which
+	// Machine supplies to every copy (A5, A6).
 	refs := func(where string, env map[string]string) {
 		keys := make([]string, 0, len(env))
 		for k := range env {
@@ -635,7 +649,7 @@ func (f *File) check() []string {
 		sort.Strings(keys)
 		for _, k := range keys {
 			for _, m := range settingRef.FindAllStringSubmatch(env[k], -1) {
-				if !settings[m[1]] {
+				if !settings[m[1]] && m[1] != ProxyAddressSetting {
 					bad("%s: environment %s names ${%s}, which settings does not declare", where, k, m[1])
 				}
 			}

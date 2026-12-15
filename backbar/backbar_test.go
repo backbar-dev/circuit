@@ -347,6 +347,19 @@ func TestRevision11FileRules(t *testing.T) {
 	if probs := ok.check(); len(probs) != 0 {
 		t.Errorf("a plain setting's default, a ${NAME} in run and a 16m ceiling: %v", probs)
 	}
+	// The proxy's address may be named in run.environment and in a
+	// service's environment without being declared (A5, A6); another
+	// platform setting may not.
+	proxy := File{Name: "a", Routes: route,
+		Run:      &Run{Environment: map[string]string{"TRUSTED": "${BACKBAR_PROXY_ADDRESS}"}},
+		Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "GF_AUTH_PROXY_WHITELIST": "${BACKBAR_PROXY_ADDRESS}"}}}}
+	if probs := proxy.check(); len(probs) != 0 {
+		t.Errorf("${BACKBAR_PROXY_ADDRESS} in run and a service: %v", probs)
+	}
+	other := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "X": "${BACKBAR_MAIL_HOST}"}}}}
+	if probs := other.check(); !strings.Contains(strings.Join(probs, "\n"), "names ${BACKBAR_MAIL_HOST}") {
+		t.Errorf("${BACKBAR_MAIL_HOST} in a service: %v", probs)
+	}
 	// A service's health is required, except for postgres, once the schema
 	// lets a service declare one.
 	defer func(v bool) { requireServiceHealth = v }(requireServiceHealth)

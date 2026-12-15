@@ -181,10 +181,8 @@ func expandMethods(ms []string) map[string]bool {
 // admitsEvery reports whether route a admits every request that route b
 // admits (A3): a is public; or b is platform; or a has b's who, at least
 // b's readers and the same check; or a is for user, b is for a role, and a
-// has at least b's readers. Two webhook routes on different patterns never
-// have the same check, because each holds its own secret. The grant holds
-// the check, so Circuit takes two webhook routes on one pattern to share it,
-// and Machine compares the grant.
+// has at least b's readers. Checks are compared as render15.py's
+// admits_all compares them, raw (see webhookCheck).
 func admitsEvery(a, b *Route) bool {
 	switch {
 	case b.Who == WhoPlatform || a.Who == WhoPublic:
@@ -192,9 +190,27 @@ func admitsEvery(a, b *Route) bool {
 	case a.Who == WhoPlatform:
 		return false
 	case a.Who == b.Who:
-		return superset(a.Readers, b.Readers) && (a.Who != WhoWebhook || a.Path == b.Path)
+		return superset(a.Readers, b.Readers) && webhookCheck(a) == webhookCheck(b)
 	}
 	return a.Who == WhoUser && b.Who != WhoPublic && b.Who != WhoWebhook && b.Who != WhoUser && superset(a.Readers, b.Readers)
+}
+
+// webhookCheck is a route's check as the rules compare it. A route that is
+// not a webhook has none. A webhook whose check the caller gave has that
+// check. A webhook whose check is unknown, as in a backbar.yaml read alone,
+// is taken to have check: app, the grant under which the rules refuse
+// least: the same routes may be valid or refused according to the decisions
+// file alone (Machine's webhook-checks and webhook-header-stems examples), so
+// Circuit refuses only what every grant would refuse, and Machine, which
+// reads the grants, refuses the rest.
+func webhookCheck(r *Route) string {
+	switch {
+	case r.Who != WhoWebhook:
+		return ""
+	case r.check != "":
+		return r.check
+	}
+	return "app"
 }
 
 // superset reports whether a holds every member of b. An empty list stands
@@ -218,17 +234,18 @@ func superset(a, b []string) bool {
 	return true
 }
 
-// ruleOf is a route's who, readers and check, which rules 1 and 2 compare.
-// A webhook's check is its own, as in admitsEvery.
+// ruleOf is a route's who, readers and check, which rules 1 and 2 compare
+// (render15.py's req). A header check is compared together with its path,
+// because each grant holds its own secret; check: app is compared alone.
 func ruleOf(r *Route) string {
 	rd := append([]string(nil), r.Readers...)
 	if len(rd) == 0 {
 		rd = []string{ReaderPerson}
 	}
 	sort.Strings(rd)
-	check := ""
-	if r.Who == WhoWebhook {
-		check = r.Path
+	check := webhookCheck(r)
+	if check != "" && check != "app" {
+		check = r.Path + "\x00" + check
 	}
 	return r.Who + "\x00" + strings.Join(rd, ",") + "\x00" + check
 }
