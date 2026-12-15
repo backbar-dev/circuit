@@ -1638,13 +1638,16 @@ the sign-in service of the same matched release.
   place of `GATEWAY_MEMBERS_URL` and `GATEWAY_MEMBERS_TOKEN`. Without them
   the app runs, and each call returns `gateway.ErrMembersNotConfigured`;
   `Configured()` says whether the directory is there, so the app can log that
-  it is running without it.
+  it is running without it. The platform supplies both settings or neither,
+  so `DirectoryFromEnv` returns an error when only one is set, and an app
+  that stops on that error does not start at all.
 - **Network readers, cards and the directory are optional extensions** of
   the sign-in service (A10.5). An app whose routes admit network readers or
   cards runs on a server whose service offers neither: people are served as
   before, and the proxy sends a network reader or a card to the sign-in
-  page. An app's refusal page for a 401 links to `router.SignInPath(r)`,
-  `/_backbar/start?rd=<the path>`.
+  page. The router's default refusal page for a 401 links to
+  `router.SignInPath(r)`, `/_backbar/start?rd=<the path>`, and an app with
+  its own `Options.Deny` should link there too.
 
 ## Upgrading from v0.28
 

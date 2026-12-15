@@ -724,13 +724,18 @@ func (r *runner) partial(t *testing.T, what string, who Identity, table string, 
 
 var nonceRe = regexp.MustCompile(`'nonce-([^']+)'`)
 
-// normal is the response's status, type and body, with the CSP nonce taken
-// out, for comparing two refusals.
+// signInLinkRe matches the sign-in link on a 401 page, whose return path is
+// the request's own path, which the reader sent and so learns nothing from.
+var signInLinkRe = regexp.MustCompile(`/_backbar/start\?rd=[^"'<>\s]*`)
+
+// normal is the response's status, type and body, with the CSP nonce and
+// the sign-in link's return path taken out, for comparing two refusals.
 func normal(w *httptest.ResponseRecorder) string {
 	body := w.Body.String()
 	if m := nonceRe.FindStringSubmatch(w.Header().Get("Content-Security-Policy")); m != nil {
 		body = strings.ReplaceAll(body, m[1], "NONCE")
 	}
+	body = signInLinkRe.ReplaceAllString(body, "/_backbar/start?rd=RD")
 	return fmt.Sprintf("%d\n%s\n%s", w.Code, w.Header().Get("Content-Type"), body)
 }
 

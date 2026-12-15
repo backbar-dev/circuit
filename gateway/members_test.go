@@ -157,3 +157,18 @@ func TestDirectoryFromEnv(t *testing.T) {
 		t.Fatal("DIRECTORY_URL without DIRECTORY_TOKEN was accepted")
 	}
 }
+
+// A token that is only spaces counts as unset, so the pair is half set.
+func TestDirectoryTokenIsTrimmed(t *testing.T) {
+	t.Setenv(EnvDirectoryURL, "")
+	t.Setenv(EnvDirectoryToken, "   ")
+	c, err := DirectoryFromEnv()
+	if err != nil || c.Configured() {
+		t.Fatalf("a token of spaces alone: %v, configured %v", err, c.Configured())
+	}
+	t.Setenv(EnvDirectoryURL, "http://auth-members:8081")
+	t.Setenv(EnvDirectoryToken, " "+tok+"\n")
+	if c, err := DirectoryFromEnv(); err != nil || !c.Configured() {
+		t.Fatalf("a padded token: %v", err)
+	}
+}

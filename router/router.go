@@ -51,7 +51,9 @@ type Options struct {
 	MaxWebhookBody int64
 	// Deny writes the refusal page. status is 401 (no usable identity),
 	// 403 (identity not admitted, or a cross-site write). The default
-	// writes plain text.
+	// writes, for a 401, a short page that links to SignInPath, and for
+	// any other status, its text alone. An app's own Deny should link to
+	// SignInPath on a 401 too.
 	Deny func(w http.ResponseWriter, r *http.Request, status int)
 
 	// MaxInFlight caps the requests the app answers at once. A request
@@ -146,9 +148,7 @@ func New(opts Options) *Router {
 		opts.MaxWebhookBody = 256 << 10
 	}
 	if opts.Deny == nil {
-		opts.Deny = func(w http.ResponseWriter, r *http.Request, status int) {
-			http.Error(w, http.StatusText(status), status)
-		}
+		opts.Deny = defaultDeny
 	}
 	gateway.WarnSourceCheck(opts.Log)
 	if opts.Assertion == nil {

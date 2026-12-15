@@ -1,6 +1,7 @@
 package router
 
 import (
+	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +16,8 @@ const SignInPrefix = "/_backbar"
 // to this request: /_backbar/start?rd=<the path and query>. The sign-in
 // service starts the hand-off there (A10.3).
 //
-// Options.Deny calls it for a 401: a request with no usable identity. With
+// The default Options.Deny links to it on a 401, a request with no usable
+// identity, and an app's own Deny should do the same. With
 // the proxy in front, a reader of a kind the route admits but the sign-in
 // service does not offer, such as a network reader or a card on a server
 // whose service has neither, is sent to sign in by the proxy and never
@@ -31,4 +33,27 @@ func SignInPath(r *http.Request) string {
 		rd = "/"
 	}
 	return SignInPrefix + "/start?rd=" + url.QueryEscape(rd)
+}
+
+// signInPage is the default refusal page for a 401. Its text is the
+// owner's: a page is never said to open.
+var signInPage = template.Must(template.New("signin").Parse(`<!doctype html>
+<meta charset="utf-8">
+<title>Sign in</title>
+<p>This page will be available only after you have signed in.</p>
+<p><a href="{{.}}">Sign in</a></p>
+`))
+
+// defaultDeny writes the refusal page when Options.Deny is not set: for a
+// 401, a short page with a link to sign in and come back; for any other
+// status, the status text alone.
+func defaultDeny(w http.ResponseWriter, r *http.Request, status int) {
+	if status != http.StatusUnauthorized {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = signInPage.Execute(w, SignInPath(r))
 }

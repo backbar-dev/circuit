@@ -1,6 +1,10 @@
 package router
 
 import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -114,5 +118,63 @@ func TestSignInPathStaysOnTheAddress(t *testing.T) {
 		if got := SignInPath(r); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
+	}
+}
+
+// The default refusal page for a 401 links to sign-in for the request's own
+// path, and the link stays on the app's address however the path is
+// spelt. The requests are sent as raw bytes to a real server, so that the
+// server, not the test, parses each target.
+func TestDefaultDenyLinksToSignIn(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin})
+	rt.HandleFunc("GET /", access.Role("user"), func(http.ResponseWriter, *http.Request) {})
+	srv := httptest.NewServer(rt)
+	defer srv.Close()
+	for target, want := range map[string]string{
+		"/board?x=1": `href="/_backbar/start?rd=%2Fboard%3Fx%3D1"`,
+		// Go's server escapes a raw backslash in the path as %5C.
+		`/\evil.example/x`:             `href="/_backbar/start?rd=%2F%255Cevil.example%2Fx"`,
+		"/%2Fevil.example/x":           `href="/_backbar/start?rd=%2F%252Fevil.example%2Fx"`,
+		"/a?q=%0D%0ASet-Cookie:%20x=1": `href="/_backbar/start?rd=%2Fa%3Fq%3D%250D%250ASet-Cookie%3A%2520x%3D1"`,
+	} {
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: app.example.org\r\nConnection: close\r\n\r\n", target)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		conn.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: status %d, want 401", target, resp.StatusCode)
+			continue
+		}
+		if !strings.Contains(string(body), want) {
+			t.Errorf("%s: the page does not hold %s:\n%s", target, want, body)
+		}
+		if strings.Contains(string(body), "//evil") || len(resp.Header.Values("Set-Cookie")) != 0 {
+			t.Errorf("%s: the page could leave the address, or set a cookie:\n%s", target, body)
+		}
+		if !strings.Contains(string(body), "This page will be available only after you have signed in.") {
+			t.Errorf("%s: the page's text has changed:\n%s", target, body)
+		}
+	}
+	// A target that begins // is cleaned by the server before the route,
+	// and its redirect stays on the address.
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "GET //evil.example/x HTTP/1.1\r\nHost: app.example.org\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "//") || strings.Contains(loc, "://") {
+		t.Errorf("//evil.example/x: redirected to %q", loc)
 	}
 }

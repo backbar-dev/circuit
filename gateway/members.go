@@ -88,9 +88,13 @@ func NewMembersClient(baseURL, token string) (*MembersClient, error) {
 // DIRECTORY_URL and DIRECTORY_TOKEN. With neither set, as on a server whose
 // sign-in service does not offer the directory, it returns a client whose
 // every call returns ErrMembersNotConfigured, and the app runs without the
-// feature. One without the other, or a malformed value, is an error.
+// feature. Both values are trimmed, so one that is only spaces counts as
+// unset. One without the other, or a malformed value, is an error: the
+// platform supplies both or neither (A6), so a half-set pair means the
+// configuration is wrong, and an app that stops on the error does not run
+// without the directory.
 func DirectoryFromEnv() (*MembersClient, error) {
-	u, t := strings.TrimSpace(os.Getenv(EnvDirectoryURL)), os.Getenv(EnvDirectoryToken)
+	u, t := strings.TrimSpace(os.Getenv(EnvDirectoryURL)), strings.TrimSpace(os.Getenv(EnvDirectoryToken))
 	if (u == "") != (t == "") {
 		return nil, errors.New("gateway: DIRECTORY_URL and DIRECTORY_TOKEN must be set together or not at all")
 	}
