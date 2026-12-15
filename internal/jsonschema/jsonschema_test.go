@@ -61,3 +61,19 @@ func TestKeywords(t *testing.T) {
 		}
 	}
 }
+
+// A pattern may use ECMA-262's \uXXXX escapes, as A2.6's text form does.
+func TestPatternTakesUnicodeEscapes(t *testing.T) {
+	s, err := New([]byte(`{"type":"string","pattern":"^[^\\u0000-\\u001f\\u2028]+$"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, ok := range map[string]bool{"Ward 4": true, "a\tb": false, "a b": false} {
+		if err := s.Validate(v); (err == nil) != ok {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	if got := ecmaEscapes(`\\u0041\u0041`); got != `\\u0041\x{0041}` {
+		t.Errorf("ecmaEscapes: %s", got)
+	}
+}

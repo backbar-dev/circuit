@@ -37,14 +37,13 @@ func marking(t *testing.T, b []byte) string {
 // decisions file, the server or the image, so Circuit accepts them and
 // Machine refuses them.
 var machineOnly = map[string]bool{
-	"pair-card-without-grant":         true,
-	"pair-memory-above-default":       true,
-	"pair-public-method-widened":      true,
-	"pair-public-without-grant":       true,
-	"pair-service-without-pin":        true,
-	"pair-stale-grant":                true,
-	"pair-webhook-check-app-override": true, // the grant says the webhook's check is the app's
-	"storage-names-a-file":            true, // needs the image
+	"pair-card-without-grant":    true,
+	"pair-memory-above-default":  true,
+	"pair-public-method-widened": true,
+	"pair-public-without-grant":  true,
+	"pair-service-without-pin":   true,
+	"pair-stale-grant":           true,
+	"storage-names-a-file":       true, // needs the image
 	// pair-outbound-any-without-grant, pair-any-without-third-party and
 	// pair-site-max-body-without-grant are refused here too, because an app built on Circuit is never a
 	// third-party product.
@@ -138,9 +137,14 @@ func TestReadersDefaultToPerson(t *testing.T) {
 
 func TestRefusals(t *testing.T) {
 	for name, rest := range map[string]string{
-		"alias":         "routes:\n  - &r { path: /, methods: [GET], who: user }\n  - *r\n",
-		"tag":           "routes:\n  - { path: !!str /, methods: [GET], who: user }\n",
-		"two documents": "routes:\n  - { path: /, methods: [GET], who: user }\n---\nbackbar: 1\n",
+		"alias": "routes:\n  - &r { path: /, methods: [GET], who: user }\n  - *r\n",
+		// Revision 13: readers include person (J4), and texts keep A2.6's form.
+		"readers without person": "routes:\n  - { path: /, methods: [GET], who: user, readers: [network] }\n",
+		"a label with a tab":     "roles: [{ name: a, label: \"A\\tB\" }]\nroutes:\n  - { path: /, methods: [GET], who: a }\n",
+		"a label with U+2028":    "roles: [{ name: a, label: \"A\\u2028B\" }]\nroutes:\n  - { path: /, methods: [GET], who: a }\n",
+		"a purpose with U+202E":  "settings: [{ name: KEY, secret: true, required: true, purpose: \"for \\u202Email\" }]\nroutes:\n  - { path: /, methods: [GET], who: user }\n",
+		"tag":                    "routes:\n  - { path: !!str /, methods: [GET], who: user }\n",
+		"two documents":          "routes:\n  - { path: /, methods: [GET], who: user }\n---\nbackbar: 1\n",
 		"role twice": "roles: [{ name: a, label: A }, { name: a, label: B }]\n" +
 			"routes:\n  - { path: /, methods: [GET], who: a }\n",
 		"public with card readers": "routes:\n  - { path: /, methods: [GET], who: public, readers: [card] }\n",
@@ -272,8 +276,8 @@ func manyRoutes(n int) string {
 // open pattern beside a role pattern ending in a wildcard, are allowed.
 func TestSuffixCoverAllows(t *testing.T) {
 	for name, rest := range map[string]string{
-		"a role /report beside a role /report.json": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /report, methods: [GET], who: admin }\n  - { path: /report.json, methods: [GET], who: user }\n",
+		"a role /report beside a role /report.json, with the same who": "routes:\n" +
+			"  - { path: /report, methods: [GET], who: user }\n  - { path: /report.json, methods: [GET], who: user }\n",
 		"a role literal within a role suffix": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /calendar/team.ics, methods: [GET], who: admin }\n  - { path: /calendar/*.ics, methods: [GET], who: user }\n",
 		"public /** beside a role /admin/**": "roles: [{ name: admin, label: A }]\nroutes:\n" +

@@ -183,8 +183,8 @@ func formWithin(a, b form) bool {
 
 // meets reports whether one request path matches both patterns as written:
 // lower-case literals, *, ** and *.ext, with no case folding and no format
-// suffix (revision 11, addendum 1). Format suffixes count only in the
-// open-pattern rule (coveredBySuffix) and the method rule (coveredByForms).
+// suffix (revision 11, addendum 1). Format suffixes count only in the class
+// rule (class.go).
 func meets(a, b pattern) bool { return formsMeet(a.plain, b.plain) }
 
 // within reports whether a's pattern, as written, lies within b's.
@@ -193,46 +193,6 @@ func meets(a, b pattern) bool { return formsMeet(a.plain, b.plain) }
 // lies within a role /calendar/*.ics.
 func within(a, b pattern) bool { return formWithin(a.plain, b.plain) }
 
-// coveredByForms reports whether every path of p, as written, lies within
-// one of q's forms, its written form or, for a role pattern, a format-suffix
-// form. The method rule judges coverage this way (revision 12, A3).
-func coveredByForms(p, q pattern) bool {
-	for _, f := range q.forms {
-		if formWithin(p.plain, f) {
-			return true
-		}
-	}
-	return false
-}
-
 // literalChars counts a pattern's characters other than its wildcards,
 // which A3's order compares.
 func literalChars(p string) int { return len(strings.ReplaceAll(p, "*", "")) }
-
-// triedBefore reports whether the proxy tries a before b (A3, "Order"):
-// exact paths first, then the pattern with more literal characters, and on
-// a tie the pattern the other contains.
-func triedBefore(a, b pattern) bool {
-	ae, be := !strings.Contains(a.text, "*"), !strings.Contains(b.text, "*")
-	if ae != be {
-		return ae
-	}
-	if la, lb := literalChars(a.text), literalChars(b.text); la != lb {
-		return la > lb
-	}
-	return within(a, b) && !within(b, a)
-}
-
-// coveredBySuffix reports whether a path of the public or webhook pattern
-// p is matched by the role pattern r only through one of r's format-suffix
-// forms (A3, "Overlap"). The format forms never share a path with r's
-// written form, so meeting one is enough. Revision 11 refuses the pair only
-// when p is also tried before r; the caller checks that.
-func coveredBySuffix(p, r pattern) bool {
-	for _, f := range r.forms[1:] {
-		if formsMeet(p.plain, f) {
-			return true
-		}
-	}
-	return false
-}

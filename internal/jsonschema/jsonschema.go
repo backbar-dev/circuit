@@ -123,7 +123,7 @@ func (s *Schema) check(node any, where string) error {
 			if !ok {
 				return fmt.Errorf("jsonschema: %s/pattern must be text", where)
 			}
-			re, err := regexp.Compile(p)
+			re, err := regexp.Compile(ecmaEscapes(p))
 			if err != nil {
 				return fmt.Errorf("jsonschema: %s/pattern: %w", where, err)
 			}
@@ -397,4 +397,19 @@ func show(v any) string {
 		return fmt.Sprint(v)
 	}
 	return string(b)
+}
+
+// reECMAEscape is an ECMA-262 \uXXXX escape, which a JSON Schema pattern may
+// use and Go's regular expressions spell \x{XXXX}. An escaped backslash
+// before it is kept, so \\u0041 stays a backslash and the letter u.
+var reECMAEscape = regexp.MustCompile(`\\(\\|u[0-9A-Fa-f]{4})`)
+
+// ecmaEscapes rewrites each \uXXXX escape in a pattern as \x{XXXX}.
+func ecmaEscapes(p string) string {
+	return reECMAEscape.ReplaceAllStringFunc(p, func(m string) string {
+		if m == `\\` {
+			return m
+		}
+		return `\x{` + m[2:] + `}`
+	})
 }

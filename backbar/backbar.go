@@ -53,8 +53,8 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "173dc67a2b53eb03e753635e4994d4740d5529a4"
-	SchemaSHA256 = "a2a79cd99703912ae78fea53c0aa9e4c67ac974f40f7ea8a8a936de12603b88a"
+	SchemaCommit = "280e1dd42125755e18ef3cf759a9b2e48c0c70c1"
+	SchemaSHA256 = "08ea3eb0eeb731727313f5f5abf838c8296d4f1030a6a1a6c72c19e7519a6939"
 )
 
 // MaxFileBytes caps the file. A declaration is a few kilobytes.
@@ -590,6 +590,9 @@ func (f *File) check() []string {
 				bad("routes[%d] (%s): who names the role %s, which roles does not declare", i, r.Path, r.Who)
 			}
 		}
+		if !r.Admits(ReaderPerson) {
+			bad("routes[%d] (%s): readers must include person, and network and card add kinds of reader to the people the route admits (A3)", i, r.Path)
+		}
 		if r.Admits(ReaderCard) && r.Who != WhoUser && !roles[r.Who].Card {
 			bad("routes[%d] (%s): a route that admits card readers must be for user or for a role with card: true, not %s", i, r.Path, r.Who)
 		}
@@ -704,16 +707,12 @@ const MaxRoutes = 512
 //     with no case folding and no format suffix (addendum 1);
 //   - two patterns that one path could match are allowed only when one
 //     contains the other;
-//   - a public or webhook pattern is refused when a role pattern matches
-//     any of its paths only through a format suffix, and the open pattern
-//     is tried first (revision 11, F4);
 //   - no method is allowed by two routes on one pattern, where [any]
 //     includes every method (GET includes HEAD, which is not declared);
-//   - every route that allows a method other than POST, on a POST route's
-//     pattern or on a pattern whose role form covers it, admits every
-//     request the POST admits (revision 12, the method rule). A webhook
-//     POST is left to Machine, because the grant says whether a header
-//     checks it.
+//   - the class rule (revision 13, with addendum 1's direction): no path in
+//     a route's class, requested with a method the route allows or with
+//     POST, is answered by a route that admits more (class.go). It is
+//     applied once the other rules pass.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }
@@ -767,35 +766,6 @@ func checkPatterns(routes []Route) []string {
 		}
 		ps = append(ps, parsed{pp, g.role, g.open})
 	}
-	// The method rule (revision 12, A3): a POST body can name another
-	// method, so every route that allows a method other than POST, on a
-	// POST route's own pattern or on a pattern whose role form covers that
-	// pattern's paths, format suffixes included, admits every request the
-	// POST route admits. A webhook POST is left to Machine, because only
-	// the grant says whether a header checks it, which exempts it.
-	for _, narrow := range ps {
-		post, ok := groups[narrow.text].methods["POST"]
-		if !ok || post.Who == WhoWebhook {
-			continue
-		}
-		for _, wide := range ps {
-			if wide.text != narrow.text && !coveredByForms(narrow.pattern, wide.pattern) {
-				continue
-			}
-			gw := groups[wide.text]
-			for _, m := range sortedMethods(gw.methods) {
-				r := gw.methods[m]
-				if m == "POST" || r == post || admitsAll(r, post) {
-					continue
-				}
-				at := wide.text
-				if wide.text != narrow.text {
-					at = fmt.Sprintf("%s, which covers %s", wide.text, narrow.text)
-				}
-				bad("%s %s is for %s with readers %s, and does not admit everything POST %s admits (%s with readers %s); because a POST body can name another method, every other method on the POST's pattern and on a pattern covering it must admit what the POST admits", m, at, r.Who, strings.Join(r.Readers, ", "), narrow.text, post.Who, strings.Join(post.Readers, ", "))
-			}
-		}
-	}
 	for i := range ps {
 		for j := i + 1; j < len(ps); j++ {
 			a, b := ps[i], ps[j]
@@ -804,58 +774,10 @@ func checkPatterns(routes []Route) []string {
 			}
 		}
 	}
-	for _, o := range ps {
-		if !o.open {
-			continue
-		}
-		for _, r := range ps {
-			if r.role && coveredBySuffix(o.pattern, r.pattern) && triedBefore(o.pattern, r.pattern) {
-				bad("%s and %s: the role pattern %s also covers a format suffix, such as .json, and so reaches a path of the open pattern %s; an open pattern may not lie in a role pattern's suffix cover", o.text, r.text, r.text, o.text)
-			}
-		}
+	if len(probs) == 0 {
+		probs = append(probs, checkClasses(routes, admitsEvery)...)
 	}
 	return probs
-}
-
-// admitsAll reports whether route r admits every request route p admits
-// (revision 12, A3): r is public; or r has p's who and at least p's
-// readers; or r is for user, p is for a role, and r has at least p's
-// readers. A webhook's check is the grant's, which Machine compares.
-func admitsAll(r, p *Route) bool {
-	switch {
-	case r.Who == WhoPublic:
-		return true
-	case r.Who == p.Who:
-		return superset(r.Readers, p.Readers)
-	case r.Who == WhoUser && p.Who != WhoPublic && p.Who != WhoWebhook && p.Who != WhoUser && p.Who != WhoPlatform:
-		return superset(r.Readers, p.Readers)
-	}
-	return false
-}
-
-// superset reports whether a holds every member of b.
-func superset(a, b []string) bool {
-	seen := map[string]bool{}
-	for _, x := range a {
-		seen[x] = true
-	}
-	for _, x := range b {
-		if !seen[x] {
-			return false
-		}
-	}
-	return true
-}
-
-// sortedMethods lists a group's methods in a fixed order, so that the
-// problems come out the same on every run.
-func sortedMethods(m map[string]*Route) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // Document returns a copy of the file's contents as JSON values, with every
