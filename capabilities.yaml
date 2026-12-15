@@ -309,6 +309,19 @@ capabilities:
       - backbar/routes_test.go
     docs: [README.md]
 
+  - id: circuit.declaration-attestation
+    name: The attested backbar.yaml label
+    kind: control
+    summary: The app CI writes backbar.yaml into the image as the label run.backbar.declaration, reads it back, and signs an attestation of its digest only after the app's checks pass, which is what makes an app verified.
+    aka: [attestation, run.backbar.declaration, verified app, label, provenance]
+    code:
+      - backbar/label.go
+      - .github/workflows/app-ci.yml
+    tests:
+      - backbar/label_test.go
+      - cmd/circuit/workflow_test.go
+    docs: [README.md]
+
   - id: circuit.lifecycle-header
     name: Lifecycle stages and the release header
     kind: capability

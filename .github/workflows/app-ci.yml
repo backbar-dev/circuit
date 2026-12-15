@@ -276,6 +276,33 @@ jobs:
           fi
       - id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      # An app with backbar.yaml carries the file in its image as the label
+      # run.backbar.declaration (Machine's spec/backbar-yaml/v1, A1). At each
+      # deploy the server compares the label with the copy's file and refuses
+      # an image whose label differs. circuit label checks the file and
+      # writes it as one line of JSON, and its predicate is what the
+      # attestation below signs. Both run at KIT_TOOLS, never at the version
+      # the app's go.mod names.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: hashFiles('backbar.yaml') != ''
+        with:
+          go-version-file: go.mod
+      - id: backbar
+        name: Read the app's backbar.yaml
+        if: hashFiles('backbar.yaml') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="github.com/backbar-dev/circuit/cmd/circuit@${KIT_TOOLS}"
+          go run "$tool" label . > "$RUNNER_TEMP/backbar-label"
+          go run "$tool" label -predicate -circuit "$KIT_TOOLS" . > "$RUNNER_TEMP/backbar-predicate.json"
+          json="$(tr -d '\n' <"$RUNNER_TEMP/backbar-label")"
+          {
+            echo 'label<<BACKBAR_LABEL_EOF'
+            printf '"run.backbar.declaration=%s"\n' "${json//\"/\"\"}"
+            echo 'BACKBAR_LABEL_EOF'
+          } >> "$GITHUB_OUTPUT"
+          echo "predicate=$RUNNER_TEMP/backbar-predicate.json" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -307,6 +334,10 @@ jobs:
         shell: bash
         run: |
           f=deploy/declaration.json
+          if [[ ! -f "$f" && -f backbar.yaml ]]; then
+            echo "The app declares itself in backbar.yaml, which the image carries as run.backbar.declaration."
+            exit 0
+          fi
           if [[ ! -f "$f" ]]; then
             echo "::warning title=Declaration::The app has no deploy/declaration.json, so the image carries no declaration and each server that runs it warns on every deploy. Add -declaration to cmd/server and a line to make generate, as the template does."
             exit 0
@@ -337,6 +368,7 @@ jobs:
           labels: |
             ${{ steps.meta.outputs.labels }}
             ${{ steps.declaration.outputs.label }}
+            ${{ steps.backbar.outputs.label }}
           sbom: true
           provenance: mode=max
       # Read the label back from the registry and compare it with the file,
@@ -357,6 +389,42 @@ jobs:
             exit 1
           fi
           echo "The image carries its declaration: $got"
+      - name: The published image carries backbar.yaml unchanged
+        if: steps.backbar.outputs.label != ''
+        shell: bash
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          got="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}' \
+            | jq -r '[if has("config") then . else .[] end | .config.Labels["run.backbar.declaration"] // ""] | unique
+                     | if length == 1 then .[0] else error("the platforms carry different labels") end')"
+          if [[ "$got" != "$(tr -d '\n' <"$RUNNER_TEMP/backbar-label")" ]]; then
+            echo "::error title=backbar.yaml::The published image's run.backbar.declaration label differs from backbar.yaml." >&2
+            exit 1
+          fi
+          echo "The image carries backbar.yaml as its run.backbar.declaration label."
+      # The attestation makes the app verified (A1). It is signed by this
+      # reusable workflow, so its certificate names
+      # backbar-dev/circuit/.github/workflows/app-ci.yml as the signer, and
+      # this job runs only after the checks and container jobs have passed:
+      # the app's tests against its access matrix, kitlint all, circuit
+      # routes -check and kitgate. The predicate (backbar.Predicate) holds
+      # the sha256 of the label's exact value, so a server checks the
+      # signature, the signer and the predicate type, then compares the
+      # digest with the label it read.
+      - name: Attest the image's backbar.yaml label
+        if: steps.backbar.outputs.label != '' && github.event.repository.visibility == 'public'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          predicate-type: https://backbar.run/attestation/declaration/v1
+          predicate-path: ${{ steps.backbar.outputs.predicate }}
+          push-to-registry: true
+      - name: No attestation for a private repository
+        if: steps.backbar.outputs.label != '' && github.event.repository.visibility != 'public'
+        run: echo "::notice title=Attestation::This repository is private, so GitHub does not sign attestations for it. The image carries backbar.yaml as its label, and a server treats the app as connected rather than verified."
       # GitHub signs build provenance only for public repositories on most
       # plans. A private repository's image still carries the OCI source and
       # revision labels and the SBOM; it skips the signed record.
