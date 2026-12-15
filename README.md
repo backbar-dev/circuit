@@ -912,6 +912,10 @@ and reach a declared table only where a rule is `public` or names a card role.
 
 The router answers 404 for every path under `/_kit` and refuses to register
 one, so that the kit can use the prefix later without breaking an app.
+It does the same for every path under `/_backbar`, in any case, which the
+proxy sends to the sign-in service on every address. If the proxy ever
+fails to take such a request, the app answers 404 rather than answering in
+the sign-in service's place.
 
 For load measurements, sample `policy.LoadCounters()` before and after the
 workload, and subtract only when both readings are available and their
