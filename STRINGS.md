@@ -13,7 +13,7 @@ Approved by the owner on 15 December 2026. It is shown when an app has switched 
 
 ## The demonstration switch link (frame.Config.SwitchLink)
 
-Awaiting the owner's approval. Not to be shipped until approved. One link in
+Approved by the owner, 15 December 2026. One link in
 the page header when an app has set `DEMO_SWITCH_URL`.
 
 - "Switch to administrator", shown to a signed-in person who lacks the administrator role.

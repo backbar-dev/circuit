@@ -61,7 +61,7 @@ const (
 // member.
 const DefaultAdminRole = "admin"
 
-// Link words, awaiting the owner's approval (STRINGS.md).
+// Link words, approved by the owner on 15 December 2026 (STRINGS.md).
 const (
 	toAdminText  = "Switch to administrator"
 	toMemberText = "Switch to member"
