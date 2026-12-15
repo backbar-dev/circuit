@@ -17,6 +17,7 @@ func fromEnv(t *testing.T, v string) (Config, error) {
 	t.Setenv(EnvAncestor, "")
 	t.Setenv(EnvBuiltURL, "")
 	t.Setenv(EnvSwitchURL, v)
+	t.Setenv(EnvSwitchAdminRole, "")
 	return FromEnv("https://app.example.org", "app")
 }
 
@@ -89,6 +90,37 @@ func TestBadSwitchURLRefusesToStart(t *testing.T) {
 	for _, v := range []string{"https://switch.example.org/", "http://localhost:8080/switch", "https://switch.example.org/d?x=1"} {
 		if _, err := fromEnv(t, v); err != nil {
 			t.Errorf("%q was refused: %v", v, err)
+		}
+	}
+}
+
+func TestSwitchLinkWithAnotherAdminRole(t *testing.T) {
+	c, err := fromEnv(t, "https://switch.example.org/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.AdminRole = "committee"
+	chair := gateway.Identity{Email: "c@example.org", Roles: []string{"user", "committee"}}
+	if got := string(c.SwitchLink(chair)); !strings.Contains(got, "as=member") {
+		t.Errorf("committee holder: %q", got)
+	}
+	if got := string(c.SwitchLink(admin)); !strings.Contains(got, "as=admin") {
+		t.Errorf("holder of admin only should be offered administrator: %q", got)
+	}
+	t.Setenv(EnvSwitchURL, "https://switch.example.org/demo")
+	t.Setenv(EnvSwitchAdminRole, "committee")
+	c, err = FromEnv("https://app.example.org", "app")
+	if err != nil || c.AdminRole != "committee" {
+		t.Fatalf("env role: %v %q", err, c.AdminRole)
+	}
+	c.AdminRole = "Bad Role!"
+	if c.SwitchLink(member) != "" {
+		t.Error("an invalid role gave a link")
+	}
+	for _, v := range []string{"Bad Role", "x/y", "-a", strings.Repeat("a", 65)} {
+		t.Setenv(EnvSwitchAdminRole, v)
+		if _, err := FromEnv("https://app.example.org", "app"); err == nil {
+			t.Errorf("role %q accepted", v)
 		}
 	}
 }

@@ -589,7 +589,7 @@ nothing changes.
   only for `localhost`), with no credentials and no fragment.
   `cfg.SwitchLink(id)` gives the layout's header one link to it, "Switch to
   administrator" with `?as=admin` for a signed-in person who lacks the
-  `admin` role and "Switch to member" with `?as=member` for one who holds it.
+  administrator role (`cfg.AdminRole`, set from `DEMO_SWITCH_ADMIN_ROLE` or by the app; default `admin`) and "Switch to member" with `?as=member` for one who holds it.
   Unset, the link is empty.
 
 A value that breaks a rule stops the app at start-up.

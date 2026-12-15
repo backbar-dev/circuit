@@ -51,12 +51,15 @@ const (
 	EnvBuiltURL = "BUILT_URL"
 	// EnvSwitchURL names the demonstration's switch page.
 	EnvSwitchURL = "DEMO_SWITCH_URL"
+	// EnvSwitchAdminRole optionally names the app's administrator role.
+	EnvSwitchAdminRole = "DEMO_SWITCH_ADMIN_ROLE"
 )
 
-// AdminRole is the role the kit calls administrator everywhere else: the
-// README's examples and the testkit's default Administrator column. A person
-// who lacks it is a member.
-const AdminRole = "admin"
+// DefaultAdminRole is the role the kit calls administrator when an app does
+// not say otherwise: the README's examples and the testkit's default
+// Administrator column. A person who lacks the app's administrator role is a
+// member.
+const DefaultAdminRole = "admin"
 
 // Link words, awaiting the owner's approval (STRINGS.md).
 const (
@@ -72,6 +75,19 @@ type Config struct {
 	script   string
 	built    string
 	sw       *url.URL
+
+	// AdminRole is the app's administrator role, which SwitchLink asks about.
+	// An app may set it after FromEnv; FromEnv sets it from
+	// DEMO_SWITCH_ADMIN_ROLE. Empty means DefaultAdminRole.
+	AdminRole string
+}
+
+// adminRole is the role SwitchLink asks about.
+func (c Config) adminRole() string {
+	if c.AdminRole == "" {
+		return DefaultAdminRole
+	}
+	return c.AdminRole
 }
 
 var labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -89,6 +105,12 @@ func FromEnv(publicOrigin, app string) (Config, error) {
 			return Config{}, err
 		}
 		c.sw = u
+	}
+	if v := os.Getenv(EnvSwitchAdminRole); v != "" {
+		if !gateway.RoleNameRe.MatchString(v) {
+			return Config{}, fmt.Errorf("frame: %s must be a role name: lower-case letters, digits, hyphen or underscore, at most 64", EnvSwitchAdminRole)
+		}
+		c.AdminRole = v
 	}
 	return c, nil
 }
@@ -216,14 +238,14 @@ var switchLink = template.Must(template.New("switch").Parse(`<a class="demo-swit
 
 // SwitchLink is the one link for the layout's header, or "" when
 // DEMO_SWITCH_URL is not set or nobody is signed in. A person who lacks
-// AdminRole is offered "Switch to administrator", with ?as=admin added to
+// the administrator role (AdminRole, default "admin") is offered "Switch to administrator", with ?as=admin added to
 // the setting; one who holds it, "Switch to member", with ?as=member.
 func (c Config) SwitchLink(id gateway.Identity) template.HTML {
-	if c.sw == nil || !id.Named() {
+	if c.sw == nil || !id.Named() || !gateway.RoleNameRe.MatchString(c.adminRole()) {
 		return ""
 	}
 	as, text := "admin", toAdminText
-	if id.HasRole(AdminRole) {
+	if id.HasRole(c.adminRole()) {
 		as, text = "member", toMemberText
 	}
 	u := *c.sw
