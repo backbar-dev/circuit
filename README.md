@@ -1656,6 +1656,11 @@ the sign-in service of the same matched release.
   page. The router's default refusal page for a 401 links to
   `router.SignInPath(r)`, `/_backbar/start?rd=<the path>`, and an app with
   its own `Options.Deny` should link there too.
+- **Sign-out is a form.** The platform's only sign-out is a same-origin
+  `POST` to `/_backbar/sign-out` at the app's own address. A layout replaces
+  its sign-out link with `router.SignOutForm()`, which writes a form with
+  the button "Sign out". A link to the sign-in service's own sign-out page
+  no longer ends the session.
 
 ## Upgrading from v0.28
 

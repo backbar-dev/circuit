@@ -35,6 +35,27 @@ func SignInPath(r *http.Request) string {
 	return SignInPrefix + "/start?rd=" + url.QueryEscape(rd)
 }
 
+// SignOutPath is the platform's only sign-out: a same-origin POST to
+// /_backbar/sign-out at the app's own address, which the proxy sends to
+// the sign-in service. It ends the session at every address, whether or
+// not the sign-in host's own cookie has lapsed. A GET, or a POST from
+// another origin, ends nothing (A10.5). Backbar supplies the full address
+// as the setting SIGN_OUT_URL.
+const SignOutPath = SignInPrefix + "/sign-out"
+
+// signOutForm is the control for a layout's header.
+var signOutForm = template.Must(template.New("signout").Parse(
+	`<form class="sign-out" method="post" action="{{.}}"><button type="submit">Sign out</button></form>`))
+
+// SignOutForm is the sign-out control for a layout: a form that posts to
+// SignOutPath at the app's own address. A link cannot sign out, because
+// the sign-in service refuses a GET.
+func SignOutForm() template.HTML {
+	var b strings.Builder
+	_ = signOutForm.Execute(&b, SignOutPath)
+	return template.HTML(b.String())
+}
+
 // signInPage is the default refusal page for a 401. Its text is the
 // owner's: a page is never said to open.
 var signInPage = template.Must(template.New("signin").Parse(`<!doctype html>

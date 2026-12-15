@@ -181,3 +181,11 @@ func TestDefaultDenyLinksToSignIn(t *testing.T) {
 		t.Errorf("//evil.example/x: redirected to %q", loc)
 	}
 }
+
+// The sign-out is a same-origin POST form to /_backbar/sign-out (A10.5).
+func TestSignOutFormPostsToTheApp(t *testing.T) {
+	want := `<form class="sign-out" method="post" action="/_backbar/sign-out"><button type="submit">Sign out</button></form>`
+	if got := string(SignOutForm()); got != want {
+		t.Errorf("SignOutForm:\n got %s\nwant %s", got, want)
+	}
+}
