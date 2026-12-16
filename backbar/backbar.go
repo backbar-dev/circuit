@@ -54,7 +54,7 @@ const FileName = "backbar.yaml"
 // digest differs.
 //
 // The examples in testdata/examples come from Machine #41's head,
-// 8c5c47eb17b983cfce4839decbc984b5e46e6949, whose schema is byte for byte
+// a04616d, whose schema is byte for byte
 // the schema at SchemaCommit. Copy them again from main once #41 merges.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
