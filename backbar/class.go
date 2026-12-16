@@ -7,25 +7,28 @@ import (
 	"strings"
 )
 
-// The route rules of revision 15 (A3, option C).
+// The route rules of revision 16 (A3).
 //
-// A request's owner is the address it names, if a route declares that
-// address; otherwise the deepest folder it falls under; otherwise a
-// wildcard route in no folder. The owner's routes decide its role, so the
+// A pattern is an address, of literal segments, or a folder, of literal
+// segments then /**; version 1 has no wildcard routes. A request's owner is
+// the address it names, if a route declares that address, and otherwise the
+// deepest folder it falls under. The owner's routes decide its role, so the
 // file check needs no probes and no budget. It compares patterns segment by
 // segment, with three rules:
 //
 //  1. A role changes only at a folder or an address. Two routes whose
 //     patterns can name the same path have the same who, readers and check,
-//     unless both are folders, or one is an address that admits no more
-//     than the other route or that the other route contains as written.
+//     unless one lies inside the other and one of the two admits everyone
+//     the other admits, or one is an address that admits no more than the
+//     other. Two nested routes neither of which admits everyone the other
+//     admits are refused.
 //  2. Addresses and folders in one folder whose names have the same stem
 //     share one who, readers and check.
 //  3. A route that allows POST admits no more than any route on its
 //     pattern, or on a folder that contains it, which allows another
 //     method.
 //
-// This file ports the file check of the bench's render15.py, which is the
+// This file ports the file check of the bench's render16.py, which is the
 // reference.
 
 // MaxSegments is the most segments a pattern may have (A3).
@@ -43,14 +46,15 @@ func segsOf(p string) []string {
 	return strings.Split(strings.Trim(p, "/"), "/")
 }
 
-// The three shapes of a pattern.
+// The shapes of a pattern. A pattern of any other shape is refused by
+// checkPatternSyntax before the rules run.
 const (
-	shapeAddress  = "address"  // literal segments, or / itself
-	shapeFolder   = "folder"   // literal segments, then /**
-	shapeWildcard = "wildcard" // any other pattern with * in it
+	shapeAddress = "address" // literal segments, or / itself
+	shapeFolder  = "folder"  // literal segments, then /**
+	shapeOther   = "other"
 )
 
-// shapeOf is a pattern's shape (render15.py's kind).
+// shapeOf is a pattern's shape (render16.py's kind).
 func shapeOf(p string) string {
 	ss := segsOf(p)
 	literal := func(ss []string) bool {
@@ -67,12 +71,11 @@ func shapeOf(p string) string {
 	if literal(ss) {
 		return shapeAddress
 	}
-	return shapeWildcard
+	return shapeOther
 }
 
-// checkPatternSyntax refuses a pattern that is not an address, a folder or
-// a wildcard route: a wildcard is a whole segment *, a final **, or a final
-// *.ext, and every other segment is a literal.
+// checkPatternSyntax refuses a pattern that is neither an address nor a
+// folder: every segment is a literal, and only the final one may be **.
 func checkPatternSyntax(p string) error {
 	if p == "/" {
 		return nil
@@ -89,12 +92,9 @@ func checkPatternSyntax(p string) error {
 		switch {
 		case s == "":
 			return fmt.Errorf("%s: a pattern has no empty segment (A3)", p)
-		case segText.MatchString(s), s == "*", last && s == "**":
-		case last && strings.HasPrefix(s, "*.") && segText.MatchString(s[2:]):
-		case s == "**":
-			return fmt.Errorf("%s: ** may be only the final segment, which makes the pattern a folder (A3)", p)
+		case segText.MatchString(s), last && s == "**":
 		case strings.Contains(s, "*"):
-			return fmt.Errorf("%s: a wildcard is a whole segment *, a final /**, or a final *.ext, so %s is refused (A3)", p, s)
+			return fmt.Errorf("%s: a pattern is an address or a folder, and only a final /** may hold *, so %s is refused; declare a folder in its place (A3)", p, s)
 		default:
 			return fmt.Errorf("%s: the segment %s is not written in lower case from letters, digits and - . _ ~ (A3)", p, s)
 		}
@@ -104,13 +104,10 @@ func checkPatternSyntax(p string) error {
 
 // stemOf is the stem of a final segment: its leading dots, then the text up
 // to the next dot. report.json is report, .all.csv is .all, .well-known is
-// itself, *.csv is *, and * and ** are themselves.
+// itself, and ** is itself.
 func stemOf(seg string) string {
-	switch {
-	case seg == "*" || seg == "**":
+	if seg == "**" {
 		return seg
-	case strings.HasPrefix(seg, "*."):
-		return "*"
 	}
 	rest := strings.TrimLeft(seg, ".")
 	if rest == "" {
@@ -144,14 +141,9 @@ func containsWritten(big, small string) bool {
 		if i >= len(t) || t[i] == "**" {
 			return false
 		}
-		y := t[i]
-		if x == y || x == "*" {
-			continue
+		if x != t[i] {
+			return false
 		}
-		if strings.HasPrefix(x, "*.") && i == len(b)-1 && (strings.HasSuffix(y, x[1:]) && !strings.HasPrefix(y, "*") || y == x) {
-			continue
-		}
-		return false
 	}
 	return len(t) == len(b)
 }
@@ -181,7 +173,7 @@ func expandMethods(ms []string) map[string]bool {
 // admitsEvery reports whether route a admits every request that route b
 // admits (A3): a is public; or b is platform; or a has b's who, at least
 // b's readers and the same check; or a is for user, b is for a role, and a
-// has at least b's readers. Checks are compared as render15.py's
+// has at least b's readers. Checks are compared as render16.py's
 // admits_all compares them, raw (see webhookCheck).
 func admitsEvery(a, b *Route) bool {
 	switch {
@@ -235,7 +227,7 @@ func superset(a, b []string) bool {
 }
 
 // ruleOf is a route's who, readers and check, which rules 1 and 2 compare
-// (render15.py's req). A header check is compared together with its path,
+// (render16.py's req). A header check is compared together with its path,
 // because each grant holds its own secret; check: app is compared alone.
 func ruleOf(r *Route) string {
 	rd := append([]string(nil), r.Readers...)
@@ -252,19 +244,16 @@ func ruleOf(r *Route) string {
 
 // A segMatcher is one segment of a pattern's class, as cexact.py models
 // it: a literal in any ASCII case, with a format suffix when it is the
-// final one; any one segment; or a segment ending in a suffix.
+// final one, or any one segment, beneath a folder.
 type segMatcher struct {
-	kind   byte // 'l' literal, '*' any one segment, 'e' a suffix
+	kind   byte // 'l' literal, '*' any one segment
 	text   string
 	suffix bool
 }
 
 func (m segMatcher) match(v string) bool {
-	switch m.kind {
-	case '*':
+	if m.kind == '*' {
 		return v != "" && !strings.ContainsAny(v, "/?")
-	case 'e':
-		return len(v) >= len(m.text) && asciiFold(v[len(v)-len(m.text):], m.text) && !strings.ContainsAny(v, "/?")
 	}
 	if asciiFold(v, m.text) {
 		return true
@@ -305,24 +294,11 @@ type classAlt struct {
 // everything beneath it.
 func classOf(p string) []classAlt {
 	ss := segsOf(stemPattern(p))
-	one := func(s string, suffix bool) segMatcher {
-		switch {
-		case s == "*":
-			return segMatcher{kind: '*'}
-		case strings.HasPrefix(s, "*."):
-			return segMatcher{kind: 'e', text: s[1:]}
-		}
-		return segMatcher{kind: 'l', text: s, suffix: suffix}
-	}
 	if len(ss) > 0 && ss[len(ss)-1] == "**" {
 		pre := ss[:len(ss)-1]
 		ms := make([]segMatcher, len(pre))
 		for i, s := range pre {
-			if s == "*" {
-				ms[i] = segMatcher{kind: '*'}
-			} else {
-				ms[i] = segMatcher{kind: 'l', text: s}
-			}
+			ms[i] = segMatcher{kind: 'l', text: s}
 		}
 		out := []classAlt{{segs: ms, tail: true}}
 		if n := len(ms); n > 0 && ms[n-1].kind == 'l' {
@@ -334,7 +310,7 @@ func classOf(p string) []classAlt {
 	}
 	ms := make([]segMatcher, len(ss))
 	for i, s := range ss {
-		ms[i] = one(s, i == len(ss)-1)
+		ms[i] = segMatcher{kind: 'l', text: s, suffix: i == len(ss)-1}
 	}
 	return []classAlt{{segs: ms}}
 }
@@ -358,30 +334,15 @@ func (a classAlt) at(n, i int) (segMatcher, bool) {
 }
 
 // candidates are the segment texts that decide whether the matchers at one
-// position meet (cexact.candidates): each literal and suffix, combined, in
-// lower and upper case, and a value no pattern names.
+// position meet (cexact.candidates): each literal, with and without a
+// format suffix, in lower and upper case, and a value no pattern names.
 func candidates(ms []segMatcher) []string {
 	c := map[string]bool{"q0z": true, "Q0Z": true, "q0z%20": true}
-	var lits, exts []string
-	for _, m := range ms {
-		switch m.kind {
-		case 'l':
-			lits = append(lits, m.text)
-		case 'e':
-			exts = append(exts, m.text)
-		}
-	}
 	up := strings.ToUpper
-	for _, s := range lits {
-		c[s], c[up(s)], c[s+".q0z"], c[up(s)+".Q0Z"] = true, true, true, true
-		for _, e := range exts {
-			c[s+e], c[up(s)+up(e)], c[s+".q0z"+e] = true, true, true
-		}
-	}
-	for _, e := range exts {
-		c["q0z"+e], c["Q0Z"+up(e)], c["q0z"+e+".q0z"] = true, true, true
-		for _, f := range exts {
-			c["q0z"+e+f] = true
+	for _, m := range ms {
+		if m.kind == 'l' {
+			s := m.text
+			c[s], c[up(s)], c[s+".q0z"], c[up(s)+".Q0Z"] = true, true, true, true
 		}
 	}
 	out := make([]string, 0, len(c))
@@ -392,9 +353,9 @@ func candidates(ms []segMatcher) []string {
 }
 
 // canNameSamePath reports whether patterns p and q can name the same path
-// (render15.py's overlap): segment by segment, a literal meets an equal
-// literal in any case, * meets any segment, *.ext any segment with that
-// suffix and /** any rest, with final segments compared by stem.
+// (render16.py's overlap): segment by segment, a literal meets an equal
+// literal in any case and /** any rest, with final segments compared by
+// stem.
 func canNameSamePath(p, q string) bool {
 	as, bs := classOf(p), classOf(q)
 	all := append(append([]classAlt(nil), as...), bs...)
@@ -476,11 +437,16 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 	}
 	sort.Strings(pats)
 
-	// Rule 1.
+	// Rule 1. Route a lies inside route b when b's pattern contains a's as
+	// written and the two differ. The pair is allowed when a is an address
+	// or lies inside b, and b admits everyone a admits, so that a is
+	// stricter; or when a lies inside b and admits everyone b admits, so
+	// that a is an opening. Two nested routes neither of which admits
+	// everyone the other admits are refused, because no spelling of the
+	// path can be given safely to either.
 	for i, p := range pats {
 		for _, q := range pats[i+1:] {
-			kp, kq := shapeOf(p), shapeOf(q)
-			if kp == shapeFolder && kq == shapeFolder || !canNameSamePath(p, q) {
+			if !canNameSamePath(p, q) {
 				continue
 			}
 			for _, r := range by[p] {
@@ -488,15 +454,24 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 					if ruleOf(r) == ruleOf(c) {
 						continue
 					}
-					// An address may differ from the route around it if it
-					// admits no more than that route, or if that route
-					// contains it as written, which makes it an opening.
-					if kp == shapeAddress && (admits(c, r) || containsWritten(q, p)) ||
-						kq == shapeAddress && (admits(r, c) || containsWritten(p, q)) {
-						continue
+					ok, nested := false, false
+					for _, ab := range [2][2]*Route{{r, c}, {c, r}} {
+						a, b := ab[0], ab[1]
+						inside := a.Path != b.Path && containsWritten(b.Path, a.Path)
+						nested = nested || inside
+						if (shapeOf(a.Path) == shapeAddress || inside) && admits(b, a) || inside && admits(a, b) {
+							ok = true
+						}
 					}
-					add(fmt.Sprintf("%s (who %s) and %s (who %s) can name the same path, and a role may change only at a folder or an address: declare the stricter routes as a folder of their own, or list the other routes in place of the folder (A3, rule 1)",
-						p, r.Who, q, c.Who))
+					switch {
+					case ok:
+					case nested:
+						add(fmt.Sprintf("%s (who %s) and %s (who %s) lie one inside the other, and neither admits everyone the other admits, so no spelling of the path can be given safely to either: give the inner route the outer route's who, or one that admits everyone the outer route admits (A3, rule 1)",
+							p, r.Who, q, c.Who))
+					default:
+						add(fmt.Sprintf("%s (who %s) and %s (who %s) can name the same path, and a role may change only at a folder or an address: give the two the same who, readers and check, or make the address one that admits no more than the other route (A3, rule 1)",
+							p, r.Who, q, c.Who))
+					}
 				}
 			}
 		}
@@ -508,7 +483,7 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 	for _, p := range pats {
 		ss := segsOf(p)
 		k := shapeOf(p)
-		if k == shapeWildcard || len(ss) == 0 || k == shapeFolder && len(ss) == 1 {
+		if k == shapeOther || len(ss) == 0 || k == shapeFolder && len(ss) == 1 {
 			continue
 		}
 		name, parent := ss[len(ss)-1], ss[:len(ss)-1]

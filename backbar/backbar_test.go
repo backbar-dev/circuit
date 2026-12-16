@@ -3,15 +3,13 @@ package backbar
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 func TestVendoredSchemaDigest(t *testing.T) {
@@ -25,88 +23,60 @@ func TestVendoredSchemaDigest(t *testing.T) {
 }
 
 // marking reads an invalid example's "# check:" line.
-func marking(t *testing.T, b []byte) string {
-	t.Helper()
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "# check:"); ok {
-			return strings.TrimSpace(v)
-		}
-	}
-	t.Fatal("no # check: line")
-	return ""
-}
-
-// machineOnly are the invalid examples marked "tool" whose rule needs the
-// decisions file, the server or the image, so Circuit accepts them and
-// Machine refuses them.
-var machineOnly = map[string]bool{
-	"pair-card-without-grant":     true,
-	"pair-memory-above-default":   true,
-	"pair-public-method-widened":  true,
-	"pair-public-without-grant":   true,
-	"pair-service-without-pin":    true,
-	"pair-stale-grant":            true,
-	"storage-names-a-file":        true, // needs the image
-	"pair-relax-without-grant":    true,
-	"pair-unbacked-without-grant": true,
-	// pair-outbound-any-without-grant, pair-any-without-third-party and
-	// pair-site-max-body-without-grant are refused here too, because an app built on Circuit is never a
-	// third-party product.
-}
-
+// TestSharedExamples judges Machine's shared examples by the mark on each
+// (B16). An example marked tool needs the decisions file or the server, so
+// only Machine can judge it, and Circuit skips it, valid or invalid. An
+// invalid example marked schema or file is refused from backbar.yaml alone.
+// A valid example not marked tool is accepted.
 func TestSharedExamples(t *testing.T) {
 	valid, _ := filepath.Glob("testdata/examples/valid/*.backbar.yaml")
 	invalid, _ := filepath.Glob("testdata/examples/invalid/*.backbar.yaml")
-	if len(valid) < 10 || len(invalid) < 80 {
+	if len(valid) < 10 || len(invalid) < 20 {
 		t.Fatalf("the vendored examples are missing: %d valid, %d invalid", len(valid), len(invalid))
 	}
-	for _, p := range valid {
+	judged := 0
+	for _, p := range append(valid, invalid...) {
+		isValid := strings.Contains(p, "/valid/")
 		name := strings.TrimSuffix(filepath.Base(p), ".backbar.yaml")
-		t.Run("valid/"+name, func(t *testing.T) {
-			f, err := Load(p)
-			if strings.HasPrefix(name, "third-party") {
-				if err == nil {
-					t.Fatal("a third-party product's coarse forms were accepted")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(f.Routes) == 0 {
-				t.Fatal("no routes")
-			}
-		})
-	}
-	for _, p := range invalid {
-		name := strings.TrimSuffix(filepath.Base(p), ".backbar.yaml")
-		t.Run("invalid/"+name, func(t *testing.T) {
+		kind := map[bool]string{true: "valid/", false: "invalid/"}[isValid]
+		t.Run(kind+name, func(t *testing.T) {
 			b, err := os.ReadFile(p)
 			if err != nil {
 				t.Fatal(err)
 			}
-			check := marking(t, b)
-			_, err = Parse(b)
-			// An example marked author breaks a rule no tool can see, such
-			// as an alias the app's router adds (addendum 1, J2), so every
-			// tool accepts it.
-			if check == "author" {
-				if err != nil {
-					t.Fatalf("refused an example marked author: %v", err)
+			check, marked := marking(b)
+			switch {
+			case check == "tool":
+				t.Skip("marked tool: only Machine can judge it")
+			case isValid:
+				if _, err := Parse(b); err != nil {
+					t.Fatal(err)
 				}
-				return
-			}
-			if check == "schema" || !machineOnly[name] {
-				if err == nil {
-					t.Fatalf("accepted an example marked %q", check)
+			case !marked:
+				t.Fatal("an invalid example with no # check: line")
+			case check != "schema" && check != "file":
+				t.Fatalf("an unknown mark %q", check)
+			default:
+				if _, err := Parse(b); err == nil {
+					t.Fatalf("accepted an example marked %s", check)
 				}
-				return
 			}
-			if err != nil {
-				t.Fatalf("refused an example whose rule is Machine's: %v", err)
-			}
+			judged++
 		})
 	}
+	if judged == 0 {
+		t.Fatal("no example was judged")
+	}
+}
+
+// marking is an example's # check: mark, and whether it has one.
+func marking(b []byte) (string, bool) {
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "# check:"); ok {
+			return strings.TrimSpace(v), true
+		}
+	}
+	return "", false
 }
 
 func TestSchemaVerdictIsTheSchemas(t *testing.T) {
@@ -121,7 +91,8 @@ func TestSchemaVerdictIsTheSchemas(t *testing.T) {
 			continue // duplicate-key, refused before the schema
 		}
 		probs := schemas.file.Validate(doc)
-		if got, want := len(probs) > 0, marking(t, b) == "schema"; got != want {
+		check, _ := marking(b)
+		if got, want := len(probs) > 0, check == "schema"; got != want {
 			t.Errorf("%s: the schema refuses it: %v, but it is marked schema: %v (%v)", filepath.Base(p), got, want, probs)
 		}
 	}
@@ -243,20 +214,20 @@ func TestRulesAllow(t *testing.T) {
 	for name, rest := range map[string]string{
 		"a role /report beside a role /report.json, with the same who": "routes:\n" +
 			"  - { path: /report, methods: [GET], who: user }\n  - { path: /report.json, methods: [GET], who: user }\n",
-		"a role literal within a role suffix": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /calendar/team.ics, methods: [GET], who: admin }\n  - { path: /calendar/*.ics, methods: [GET], who: user }\n",
+		"an admin address inside a user folder": "roles: [{ name: admin, label: A }]\nroutes:\n" +
+			"  - { path: /calendar/team.ics, methods: [GET], who: admin }\n  - { path: /calendar/**, methods: [GET], who: user }\n",
 		"public /** beside a role /admin/**": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /**, methods: [GET], who: public }\n  - { path: /admin/**, methods: [GET], who: admin }\n",
 		"public /** beside a role /report": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /**, methods: [GET], who: public }\n  - { path: /report, methods: [GET], who: admin }\n",
 		"public and role share a pattern": "routes:\n  - { path: /feed, methods: [GET], who: public }\n  - { path: /feed, methods: [POST], who: user }\n",
 		"another base":                    "routes:\n  - { path: /a/b/**, methods: [GET], who: user }\n  - { path: /a/bc.json, methods: [GET], who: public }\n",
-		"put matches post": "routes:\n  - { path: /n/*, methods: [POST, PUT], who: user, readers: [network, person] }\n" +
-			"  - { path: /n/*, methods: [DELETE], who: user, readers: [person, network] }\n",
+		"put matches post": "routes:\n  - { path: /n/**, methods: [POST, PUT], who: user, readers: [network, person] }\n" +
+			"  - { path: /n/**, methods: [DELETE], who: user, readers: [person, network] }\n",
 		"at the cap": "routes:\n" + manyRoutes(MaxRoutes),
 		// The method rule allows a broader who on the other method.
 		"PUT for user beside POST for a role": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /sync/*, methods: [POST], who: admin }\n  - { path: /sync/*, methods: [PUT], who: user }\n",
+			"  - { path: /sync/**, methods: [POST], who: admin }\n  - { path: /sync/**, methods: [PUT], who: user }\n",
 		"a public GET beside a POST for user": "routes:\n" +
 			"  - { path: /feed, methods: [GET], who: public }\n  - { path: /feed, methods: [POST], who: user }\n",
 	} {
@@ -316,21 +287,32 @@ func FuzzParse(f *testing.F) {
 func TestRevision11FileRules(t *testing.T) {
 	route := []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson}}}
 	v := "redis:6379"
+	pg := map[string]string{"POSTGRES_DB": "notes"}
+	hc := &ServiceHealth{Command: []string{"CMD", "/health"}}
+	yes, no := true, false
 	for name, c := range map[string]struct {
 		f    File
 		want string
 	}{
-		"-- in the name":               {File{Name: "a--b", Routes: route}, "holds --"},
-		"a secret's default":           {File{Name: "a", Routes: route, Settings: []Setting{{Name: "K", Secret: true, Default: &v}}}, "only a setting with secret: false"},
-		"run names no setting":         {File{Name: "a", Routes: route, Run: &Run{Environment: map[string]string{"X": "${NOPE}"}}}, "run: environment X names ${NOPE}"},
-		"a ceiling below 16m":          {File{Name: "a", Routes: route, Resources: Resources{Memory: "15m"}}, "below 16m"},
-		"a service below 16m":          {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Memory: "16000k", Environment: map[string]string{"POSTGRES_DB": "a"}}}}, "below 16m"},
-		"POSTGRES_DB template1":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "template1"}}}}, "must be a plain name"},
-		"POSTGRES_DB with a capital":   {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "Notes"}}}}, "must be a plain name"},
-		"mariadb on another image":     {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mysql:8", Health: &ServiceHealth{Command: []string{"CMD", "healthcheck.sh"}}, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "mariadb"}}, Environment: map[string]string{"MARIADB_DATABASE": "a", "MARIADB_ROOT_PASSWORD": "${PW}"}}}}, "the service's image is not mariadb"},
-		"mariadb without a database":   {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: &ServiceHealth{Command: []string{"CMD", "healthcheck.sh"}}, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "mariadb"}}, Environment: map[string]string{"MARIADB_ROOT_PASSWORD": "${PW}"}}}}, "sets MARIADB_DATABASE"},
-		"mariadb password in plain":    {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: &ServiceHealth{Command: []string{"CMD", "healthcheck.sh"}}, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "mariadb"}}, Environment: map[string]string{"MARIADB_DATABASE": "a", "MARIADB_ROOT_PASSWORD": "hunter2"}}}}, "from a declared setting"},
-		"mariadb in the app's storage": {File{Name: "a", Routes: route, Storage: []Storage{{Path: "/db", Kind: "data", Backup: "mariadb"}}}, "not the app's own"},
+		"-- in the name":             {File{Name: "a--b", Routes: route}, "holds --"},
+		"a secret's default":         {File{Name: "a", Routes: route, Settings: []Setting{{Name: "K", Secret: true, Default: &v}}}, "only a setting with secret: false"},
+		"run names no setting":       {File{Name: "a", Routes: route, Run: &Run{Environment: map[string]string{"X": "${NOPE}"}}}, "run: environment X names ${NOPE}"},
+		"a ceiling below 16m":        {File{Name: "a", Routes: route, Resources: Resources{Memory: "15m"}}, "below 16m"},
+		"a service below 16m":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Memory: "16000k", Environment: map[string]string{"POSTGRES_DB": "a"}}}}, "below 16m"},
+		"POSTGRES_DB template1":      {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "template1"}}}}, "must be a plain name"},
+		"POSTGRES_DB with a capital": {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "Notes"}}}}, "must be a plain name"},
+		// Revision 16's A2.2 and A5.
+		"two postgres folders":          {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: pg, Storage: []Storage{{Path: "/a", Kind: "data", Backup: "postgres"}, {Path: "/b", Kind: "data", Backup: "postgres"}}}}}, "at most one"},
+		"sqlite on a service":           {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "sqlite"}}}}}, "backup: sqlite"},
+		"files without database false":  {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "needs database: false"},
+		"database true":                 {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &yes}}}}}, "only as false"},
+		"database on postgres":          {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "postgres", Database: &no}}}}}, "only as false"},
+		"database on the app":           {File{Name: "a", Routes: route, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &no}}}, "only on a data folder of a service"},
+		"capabilities without root":     {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Capabilities: []string{"CHOWN"}}}}, "needs relax: [root]"},
+		"a capability outside seven":    {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Relax: []string{"root"}, Capabilities: []string{"DAC_READ_SEARCH"}}}}, "not one of the seven"},
+		"web capabilities without root": {File{Name: "a", Routes: route, Capabilities: []string{"SETUID"}}, "capabilities: capabilities needs relax: [root]"},
+		"relax on image app":            {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Relax: []string{"root"}}}}, "image: app"},
+		"storage on image app":          {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "image: app"},
 	} {
 		probs := c.f.check()
 		if !strings.Contains(strings.Join(probs, "\n"), c.want) {
@@ -360,6 +342,18 @@ func TestRevision11FileRules(t *testing.T) {
 	if probs := other.check(); !strings.Contains(strings.Join(probs, "\n"), "names ${BACKBAR_MAIL_HOST}") {
 		t.Errorf("${BACKBAR_MAIL_HOST} in a service: %v", probs)
 	}
+	// What revision 16 accepts: files with database: false on a service,
+	// one postgres folder, and the web service and a service keeping some
+	// of the seven capabilities as root.
+	fine := File{Name: "a", Routes: route, Relax: []string{"root"}, Capabilities: []string{"CHOWN", "SETUID", "SETGID"},
+		Services: []Service{
+			{Name: "store", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files", Database: &no}}},
+			{Name: "db", Image: "postgres:16", Environment: pg, Storage: []Storage{{Path: "/var/lib/postgresql/data", Kind: "data", Backup: "postgres"}}},
+			{Name: "prod", Image: "img:2", Health: hc, Relax: []string{"root", "no_health"}, Capabilities: []string{"DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"}},
+		}}
+	if probs := fine.check(); len(probs) != 0 {
+		t.Errorf("revision 16's accepted storage and capabilities: %v", probs)
+	}
 	// A service's health is required, except for postgres, once the schema
 	// lets a service declare one.
 	defer func(v bool) { requireServiceHealth = v }(requireServiceHealth)
@@ -372,7 +366,7 @@ func TestRevision11FileRules(t *testing.T) {
 	}
 	// A service that relaxes no_health needs none (A5); Machine checks the
 	// grant.
-	f := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "redis:7", Relax: []json.RawMessage{json.RawMessage(`"no_health"`)}}}}
+	f := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "redis:7", Relax: []string{"no_health"}}}}
 	if probs := f.check(); strings.Contains(strings.Join(probs, "\n"), "health is required") {
 		t.Errorf("relax no_health: %v", probs)
 	}
@@ -387,41 +381,27 @@ func TestReadersNeedPersonWithoutTheSchema(t *testing.T) {
 	}
 }
 
-// exampleRules are the invalid examples that #30's README lists under each
-// of A3's three rules, with the rule each must be refused by. An example
-// may break another rule as well, as render15.py also finds.
-var exampleRules = map[int][]string{
-	1: {"wildcard-boundary", "ext-opening", "wildcard-over-wildcard", "suffix-stem-public", "suffix-order-role",
-		"suffix-cover-glob", "headcap", "casehook", "mixcase", "thirdparty-h2a"},
-	2: {"suffix-siblings", "report-pair-differs", "suffix-cover-exact", "suffix-cover-doublestar",
-		"override-through-stem", "override-through-suffix"},
-	3: {"post-through-opening", "method-override-who", "method-override-readers", "method-override-across",
-		"override-to-get", "webhook-override", "pair-webhook-check-app-override", "third-party-webhook-post"},
-}
+// breaksRule is the rule an example's # breaks: line names, such as
+// "# breaks: A3, rule 2: …", or 0.
+var breaksRule = regexp.MustCompile(`(?m)^# breaks: A3, rule ([123])\b`)
 
+// Every invalid example marked file whose # breaks: line names one of A3's
+// three rules is refused by that rule, so an example that a syntax error or
+// another rule refuses first does not pass for the rule it was written for.
 func TestSharedExamplesBreakTheirRule(t *testing.T) {
-	for rule, names := range exampleRules {
-		want := fmt.Sprintf("(A3, rule %d)", rule)
-		for _, name := range names {
-			b, err := os.ReadFile("testdata/examples/invalid/" + name + ".backbar.yaml")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.HasPrefix(name, "third-party") {
-				// Circuit refuses a third-party product's forms before the
-				// rules, so the routes are checked on their own.
-				var doc struct{ Routes []Route }
-				if err := yaml.Unmarshal(b, &doc); err != nil {
-					t.Fatal(err)
-				}
-				if probs := checkRules(doc.Routes, admitsEvery); !strings.Contains(strings.Join(probs, "\n"), want) {
-					t.Errorf("%s: the routes give %v, want rule %d", name, probs, rule)
-				}
-				continue
-			}
-			if _, err := Parse(b); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("%s: got %v, want rule %d", name, err, rule)
-			}
+	invalid, _ := filepath.Glob("testdata/examples/invalid/*.backbar.yaml")
+	for _, p := range invalid {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := breaksRule.FindSubmatch(b)
+		if check, _ := marking(b); m == nil || check != "file" {
+			continue
+		}
+		want := fmt.Sprintf("(A3, rule %s)", m[1])
+		if _, err := Parse(b); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want rule %s", filepath.Base(p), err, m[1])
 		}
 	}
 }

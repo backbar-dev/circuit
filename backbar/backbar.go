@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,6 +145,10 @@ type File struct {
 	Services  []Service  `json:"services,omitempty"`
 	Resources Resources  `json:"resources"`
 	Deploy    Deploy     `json:"deploy"`
+	// Relax and Capabilities are the protections the web service goes
+	// without, as for a service (A2.3, A5).
+	Relax        []string `json:"relax,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 	// Circuit is the circuit key, whose contents circuit.schema.json
 	// defines.
 	Circuit Circuit `json:"-"`
@@ -183,6 +188,10 @@ type Storage struct {
 	Kind   string `json:"kind"`
 	Backup string `json:"backup,omitempty"`
 	Size   string `json:"size,omitempty"`
+	// Database is accepted only as false, on a data folder of a service
+	// with its own image that uses backup: files, where the author states
+	// that the folder holds no database (A2.2).
+	Database *bool `json:"database,omitempty"`
 }
 
 // Role is one role beyond user.
@@ -274,21 +283,39 @@ type Service struct {
 	// whose repository is postgres, or a service that relaxes no_health
 	// (A5).
 	Health *ServiceHealth `json:"health,omitempty"`
-	// Relax lists the protections the service goes without, each granted
-	// in the decisions file (A5): a name such as root or no_health, or an
-	// object such as { capabilities: [...] }. Machine checks the grants.
-	Relax []json.RawMessage `json:"relax,omitempty"`
+	// Relax lists the protections the service goes without: root,
+	// writable_root and no_health. Capabilities lists the Linux
+	// capabilities it keeps, from seven, and needs root. Each needs a
+	// grant in the decisions file, which Machine checks (A5).
+	Relax        []string `json:"relax,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // relaxes reports whether the service relaxes the named protection.
 func (s Service) relaxes(name string) bool {
-	for _, r := range s.Relax {
-		var v string
-		if json.Unmarshal(r, &v) == nil && v == name {
-			return true
+	return slices.Contains(s.Relax, name)
+}
+
+// ownImage reports whether the service runs an image of its own, rather
+// than the app's image.
+func (s Service) ownImage() bool { return s.Image != "app" }
+
+// keptCapabilities are the seven Linux capabilities a container may keep,
+// each of which acts inside the container (A5).
+var keptCapabilities = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETUID", "SETGID"}
+
+// capabilityProblems checks one container's relax and capabilities (A5).
+func capabilityProblems(where string, relax, caps []string) []string {
+	var out []string
+	for _, c := range caps {
+		if !slices.Contains(keptCapabilities, c) {
+			out = append(out, fmt.Sprintf("%s: capability %s is not one of the seven a container may keep, %s (A5)", where, c, strings.Join(keptCapabilities, ", ")))
 		}
 	}
-	return false
+	if len(caps) > 0 && !slices.Contains(relax, "root") {
+		out = append(out, fmt.Sprintf("%s: capabilities needs relax: [root], because a capability does nothing for a container that runs as its own user (A5)", where))
+	}
+	return out
 }
 
 // ServiceHealth is a service's health check, in the form of
@@ -558,18 +585,6 @@ func memoryProblem(v string) string {
 
 var postgresDBRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
-// otherDatabase names the database an image runs when it is one whose
-// files cannot be copied consistently while it runs, as Machine's own
-// markers name them, or "".
-// mariadbImage reports whether an image's repository is MariaDB's.
-func mariadbImage(image string) bool {
-	repo := imageRepo(image)
-	for _, p := range []string{"docker.io/library/", "library/", "docker.io/"} {
-		repo = strings.TrimPrefix(repo, p)
-	}
-	return repo == "mariadb"
-}
-
 // imageRepo is an image reference without its tag or digest.
 func imageRepo(image string) string {
 	repo := image
@@ -594,9 +609,6 @@ func postgresImage(image string) bool {
 }
 
 var settingRef = regexp.MustCompile(`\$\{([^}]*)\}`)
-
-// settingOnly is a value that is one setting and nothing else.
-var settingOnly = regexp.MustCompile(`^\$\{[A-Z][A-Z0-9_]*\}$`)
 
 func (f *File) check() []string {
 	var probs []string
@@ -682,27 +694,41 @@ func (f *File) check() []string {
 				bad("%s: POSTGRES_DB %q must be a plain name, and not postgres, template0 or template1 (A5)", where, db)
 			}
 		}
-		mariadb := false
+		if !s.ownImage() && (len(s.Storage) > 0 || len(s.Relax) > 0 || len(s.Capabilities) > 0) {
+			bad("%s: a service with image: app shares the app's storage and protections, so it declares no storage, relax or capabilities (A5)", where)
+		}
+		for _, p := range capabilityProblems(where, s.Relax, s.Capabilities) {
+			bad("%s", p)
+		}
+		postgresFolders := 0
 		for _, st := range s.Storage {
-			if st.Backup == "mariadb" {
-				mariadb = true
+			switch {
+			case st.Backup == "postgres":
+				postgresFolders++
+			case st.Backup == "sqlite" && s.ownImage():
+				bad("%s: %s has backup: sqlite, which is for the app's own SQLite files, not a service with its own image (A2.2)", where, st.Path)
+			case st.Backup == "files" && s.ownImage() && (st.Database == nil || *st.Database):
+				bad("%s: %s has backup: files, which on a service with its own image needs database: false, by which the author states that the folder holds no database (A2.2)", where, st.Path)
+			}
+			if st.Database != nil && (*st.Database || !s.ownImage() || st.Kind != "data" || st.Backup != "files") {
+				bad("%s: %s declares database, which is allowed only as false, on a data folder of a service with its own image that uses backup: files (A2.2)", where, st.Path)
 			}
 		}
-		if mariadb {
-			if !mariadbImage(s.Image) {
-				bad("%s: backup: mariadb is for a MariaDB service's data folder, and the service's image is not mariadb (A5)", where)
-			}
-			if db := s.Environment["MARIADB_DATABASE"]; db == "" {
-				bad("%s: a service with backup: mariadb sets MARIADB_DATABASE, the database the dump takes (A5)", where)
-			}
-			if pw := s.Environment["MARIADB_ROOT_PASSWORD"]; !settingOnly.MatchString(pw) {
-				bad("%s: a service with backup: mariadb sets MARIADB_ROOT_PASSWORD from a declared setting, written as ${NAME} (A5)", where)
-			}
+		if postgresFolders > 1 {
+			bad("%s: %d folders have backup: postgres, and a service has at most one (A2.2)", where, postgresFolders)
+		}
+	}
+	for _, p := range capabilityProblems("capabilities", f.Relax, f.Capabilities) {
+		bad("%s", p)
+	}
+	for _, st := range f.Storage {
+		if st.Database != nil {
+			bad("storage %s: database is allowed only on a data folder of a service with its own image (A2.2)", st.Path)
 		}
 	}
 	if requireServiceHealth { // revision 11's schema names each service's image
 		for _, st := range f.Storage {
-			if st.Backup == "postgres" || st.Backup == "mariadb" {
+			if st.Backup == "postgres" {
 				bad("storage %s: backup: %s is for a database service's data folder, not the app's own (A2.2)", st.Path, st.Backup)
 			}
 		}
@@ -725,14 +751,14 @@ var allMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 const MaxRoutes = 512
 
 // checkPatterns applies A3's rules on patterns, which compare routes with
-// each other (revision 15):
-//   - each pattern is an address, a folder or a wildcard route, of at most
-//     16 segments;
+// each other (revision 16):
+//   - each pattern is an address or a folder, of at most 16 segments;
 //   - no method is allowed by two routes on one pattern, where [any]
 //     includes every method (GET includes HEAD, which is not declared);
 //   - once those pass, the three rules of class.go: a role changes only at
-//     a folder or an address, names that differ only in a suffix share one
-//     rule, and a POST is no more open than the route around it.
+//     a folder or an address, and only where one of the two routes admits
+//     everyone the other admits; names that differ only in a suffix share
+//     one rule; and a POST is no more open than the route around it.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }

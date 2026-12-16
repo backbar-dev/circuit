@@ -16,59 +16,50 @@ func rt(path string, methods []string, who string, readers ...string) Route {
 }
 
 var get, post = []string{"GET"}, []string{"POST"}
+var getPost = []string{"GET", "POST"}
 
-// a24 is revision 13's A2.4 example, which r15 refuses, and a24r is
-// revision 15's rewrite of it, which r15 accepts (B15).
-var (
-	a24 = []Route{rt("/", get, "public"), rt("/requests/**", []string{"GET", "POST"}, "user"),
-		rt("/requests/*/approve", post, "admin"), rt("/attachments/**", []string{"GET", "POST"}, "user"),
-		rt("/exports/*.csv", get, "admin"), rt("/board", get, "user", "person", "network"),
-		rt("/live", get, "user"), rt("/hooks/mail", post, "webhook")}
-	a24r = []Route{rt("/", get, "public"), rt("/requests/**", []string{"GET", "POST"}, "user"),
-		rt("/admin/requests/*/approve", post, "admin"), rt("/attachments/**", []string{"GET", "POST"}, "user"),
-		rt("/exports/*.csv", get, "admin"), rt("/board", get, "user", "person", "network"),
-		rt("/live", get, "user"), rt("/hooks/mail", post, "webhook")}
-)
-
-// Every copy the breaking rounds used, and the earlier tests' own files,
-// with the rules revision 15 refuses each by. render15.py gives the same
-// verdicts; an empty list means the copy is accepted.
+// Revision 16's cases, with the rules render16.py refuses each by; an empty
+// list means the file is accepted. The breaking rounds' wildcard copies are
+// refused at their syntax now (TestPatternSyntax, TestReviewFiles), so each
+// shape that still matters is written here with addresses and folders.
 var ruleCases = []struct {
 	name   string
 	routes []Route
 	rules  []int
 }{
-	// Round 12's H1 to H3, and round 11's F1 and G1.
-	{"sforder", []Route{rt("/", get, "public"), rt("/maps/*/edits", get, "admin"), rt("/maps/*/*.geojson", get, "user")}, []int{1}},
-	{"sforder2", []Route{rt("/", get, "public"), rt("/m/edits/**", get, "admin"), rt("/m/*.geojson", get, "user")}, []int{1}},
-	{"sfxstem", []Route{rt("/**", get, "public"), rt("/exports/*.csv", get, "admin")}, []int{1}},
-	{"sfxrep", []Route{rt("/", get, "public"), rt("/report", []string{"GET", "POST"}, "user"), rt("/report.json", get, "admin")}, []int{2}},
+	// Round 12's H1 to H3, and round 11's F1 and G1, as folders.
+	{"sfxrep", []Route{rt("/", get, "public"), rt("/report", getPost, "user"), rt("/report.json", get, "admin")}, []int{2}},
 	{"sfxovr", []Route{rt("/", get, "public"), rt("/report", post, "user"), rt("/report.json", []string{"GET", "DELETE"}, "admin")}, []int{2}},
-	{"hookovr", []Route{rt("/", get, "public"), rt("/notes/*", post, "webhook"), rt("/notes/*", []string{"GET", "DELETE"}, "admin")}, []int{3}},
-	{"g1", []Route{rt("/notes/*", post, "user"), rt("/notes/*", get, "admin")}, []int{3}},
-	{"f1", []Route{rt("/notes/*", post, "user"), rt("/notes/**", []string{"DELETE"}, "admin")}, []int{1, 3}},
-	{"geojson public", []Route{rt("/maps/*/edits", get, "admin"), rt("/maps/*/*.geojson", get, "public")}, []int{1}},
-	// Revision 13's A2.4 example, and revision 15's rewrite of it.
-	{"A2.4", a24, []int{1}},
-	{"A2.4 rewritten", a24r, nil},
-	{"approve inside requests", []Route{rt("/requests/*/approve", post, "admin"), rt("/requests/**", []string{"GET", "POST"}, "user")}, []int{1}},
-	// Openings, which the author vouches for.
+	{"hookovr", []Route{rt("/", get, "public"), rt("/notes/**", post, "webhook"), rt("/notes/**", []string{"GET", "DELETE"}, "admin")}, []int{3}},
+	{"g1", []Route{rt("/notes/**", post, "user"), rt("/notes/**", get, "admin")}, []int{3}},
+	{"f1", []Route{rt("/notes/a", post, "user"), rt("/notes/**", []string{"DELETE"}, "admin")}, []int{3}},
+	// A2.4's example: approval for managers is a folder of its own.
+	{"A2.4", []Route{rt("/", get, "public"), rt("/requests/**", getPost, "user"), rt("/manage/requests/**", post, "admin"),
+		rt("/attachments/**", getPost, "user"), rt("/exports/**", get, "admin"), rt("/board", get, "user", "person", "network"),
+		rt("/live", get, "user"), rt("/hooks/mail", post, "webhook")}, nil},
+	{"approve folder inside requests", []Route{rt("/requests/**", getPost, "user"), rt("/requests/approve/**", post, "admin")}, nil},
+	// Openings, which the author vouches for, and stricter routes inside a
+	// folder.
 	{"public help inside admin", []Route{rt("/admin/**", get, "admin"), rt("/admin/help", get, "public")}, nil},
 	{"public frame script inside user", []Route{rt("/**", get, "user"), rt("/kit-frame.js", get, "public")}, nil},
 	{"public static folder inside user", []Route{rt("/**", get, "user"), rt("/static/**", get, "public")}, nil},
 	{"public /** beside admin", []Route{rt("/**", get, "public"), rt("/admin/**", get, "admin")}, nil},
-	{"admin folder in user", []Route{rt("/**", []string{"GET", "POST"}, "user"), rt("/admin/**", []string{"GET", "POST"}, "admin")}, nil},
-	// A role changes at a wildcard, or through a suffix.
-	{"wildcard admin in folder", []Route{rt("/requests/**", get, "user"), rt("/requests/*/approve", get, "admin")}, []int{1}},
-	{"role ends in *", []Route{rt("/files/*", get, "user"), rt("/files/*.ics", get, "public")}, []int{1}},
-	{"ics public in user folder", []Route{rt("/calendar/**", get, "user"), rt("/calendar/*.ics", get, "public")}, []int{1}},
+	{"admin folder in user", []Route{rt("/**", getPost, "user"), rt("/admin/**", getPost, "admin")}, nil},
+	{"user address inside admin", []Route{rt("/admin/**", get, "admin"), rt("/admin/team", get, "user")}, nil},
+	{"user folder inside admin", []Route{rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user")}, nil},
+	{"public feeds inside user", []Route{rt("/**", get, "user"), rt("/calendar/feeds/**", get, "public")}, nil},
+	{"network readers inside user", []Route{rt("/**", get, "user"), rt("/board/**", get, "user", "person", "network")}, nil},
+	// Two nested routes neither of which admits everyone the other admits.
+	{"user address inside webhook folder", []Route{rt("/hooks/**", post, "webhook"), rt("/hooks/r-1", get, "user")}, []int{1}},
+	{"editor folder inside admin folder", []Route{rt("/admin/**", get, "admin"), rt("/admin/edit/**", get, "editor")}, []int{1}},
+	// A role changes through a suffix.
 	{"admin folder and admin.json", []Route{rt("/admin/**", get, "admin"), rt("/admin.json", get, "user")}, []int{1, 2}},
 	{"report pair, same who", []Route{rt("/report", get, "user"), rt("/report.json", get, "user")}, nil},
 	// A stem keeps its leading dots.
 	{"dot stem", []Route{rt("/exports/.all.csv", get, "admin"), rt("/**", get, "public")}, nil},
 	{"dot stem pair", []Route{rt("/exports/.all", get, "user"), rt("/exports/.all.csv", get, "admin")}, []int{2}},
 	// A public POST is no more open than the folder around it.
-	{"public folder post inside user", []Route{rt("/**", get, "user"), rt("/static/**", []string{"GET", "POST"}, "public")}, []int{3}},
+	{"public folder post inside user", []Route{rt("/**", get, "user"), rt("/static/**", getPost, "public")}, []int{3}},
 }
 
 func rulesOf(probs []string) []int {
@@ -94,51 +85,59 @@ func TestRules(t *testing.T) {
 	}
 }
 
-// Rule 1's address exception lets an address differ from the route around
-// it when the address admits no more than that route. Reversing that one
-// comparison accepts an admin wildcard beside a user address and refuses
-// the opposite, so this test fails if the comparison is reversed, whether
-// in checkRules or in the function checkPatterns passes.
+// Two nested routes neither of which admits everyone the other admits get
+// a message of their own, which says why no spelling can be given to either.
+func TestNeitherAdmitsTheOther(t *testing.T) {
+	probs := checkRules([]Route{rt("/hooks/**", post, "webhook"), rt("/hooks/r-1", get, "user")}, admitsEvery)
+	if len(probs) != 1 || !strings.Contains(probs[0], "neither admits everyone the other admits") {
+		t.Errorf("a user address inside a webhook folder: %v", probs)
+	}
+}
+
+// Rule 1 lets an address that is not inside the other route differ from it
+// when the address admits no more than that route. /notes and the folder
+// /notes.json/** can name the same path, and neither contains the other.
+// Reversing that one comparison accepts the user address beside an admin
+// folder and refuses the admin address beside a user folder, so this test
+// fails if the comparison is reversed, whether in checkRules or in the
+// function checkPatterns passes. Rule 2 refuses both, for the stem.
 func TestRuleOneDirection(t *testing.T) {
-	stricter := []Route{rt("/notes/*.json", get, "user"), rt("/notes/a", get, "admin")}
-	looser := []Route{rt("/notes/*.json", get, "admin"), rt("/notes/a", get, "user")}
+	stricter := []Route{rt("/notes.json/**", get, "user"), rt("/notes", get, "admin")}
+	looser := []Route{rt("/notes.json/**", get, "admin"), rt("/notes", get, "user")}
 	reversed := func(a, b *Route) bool { return admitsEvery(b, a) }
-	if probs := checkRules(stricter, admitsEvery); len(probs) != 0 {
-		t.Errorf("an admin address beside a user wildcard: %v", probs)
+	if got := rulesOf(checkRules(stricter, admitsEvery)); fmt.Sprint(got) != "[2]" {
+		t.Errorf("an admin address beside a user folder: rules %v, want [2]", got)
 	}
-	if probs := checkRules(looser, admitsEvery); fmt.Sprint(rulesOf(probs)) != "[1]" {
-		t.Errorf("a user address beside an admin wildcard: %v", probs)
+	if got := rulesOf(checkRules(looser, admitsEvery)); fmt.Sprint(got) != "[1 2]" {
+		t.Errorf("a user address beside an admin folder: rules %v, want [1 2]", got)
 	}
-	if len(checkRules(stricter, reversed)) == 0 || len(checkRules(looser, reversed)) != 0 {
+	if fmt.Sprint(rulesOf(checkRules(stricter, reversed))) != "[1 2]" || fmt.Sprint(rulesOf(checkRules(looser, reversed))) != "[2]" {
 		t.Error("the reversed comparison gives the same verdicts; the test no longer tells the directions apart")
 	}
-	if probs := checkPatterns(append([]Route(nil), stricter...)); len(probs) != 0 {
-		t.Errorf("through checkPatterns, an admin address beside a user wildcard: %v", probs)
+	if got := rulesOf(checkPatterns(append([]Route(nil), stricter...))); fmt.Sprint(got) != "[2]" {
+		t.Errorf("through checkPatterns, an admin address beside a user folder: rules %v", got)
 	}
-	if probs := checkPatterns(append([]Route(nil), looser...)); fmt.Sprint(rulesOf(probs)) != "[1]" {
-		t.Errorf("through checkPatterns, a user address beside an admin wildcard: %v", probs)
+	if got := rulesOf(checkPatterns(append([]Route(nil), looser...))); fmt.Sprint(got) != "[1 2]" {
+		t.Errorf("through checkPatterns, a user address beside an admin folder: rules %v", got)
 	}
 }
 
 // Two patterns can name the same path when their classes meet: final
-// segments by stem, literals in any case, * one segment, *.ext a segment
-// with that suffix, and /** any rest, including the folder's own address
-// with a format suffix.
+// segments by stem, literals in any case, and /** any rest, including the
+// folder's own address with a format suffix.
 func TestCanNameSamePath(t *testing.T) {
 	for _, c := range []struct {
 		p, q string
 		want bool
 	}{
-		{"/a/*/c", "/a/b/*", true},
-		{"/a/*", "/a/**", true},
+		{"/a/**", "/a/b", true},
+		{"/a/**", "/a/b/**", true},
 		{"/a/**", "/b/**", false},
 		{"/a/b", "/a/c", false},
 		{"/report", "/report.json", true},
 		{"/report/**", "/report.json", true},
-		{"/notes/a", "/notes/*.json", true},
-		{"/x/*.gz", "/x/*.zip", true},
-		{"/maps/*/edits", "/maps/*/*.geojson", true},
-		{"/a/b/c", "/a/*", false},
+		{"/notes", "/notes.json/**", true},
+		{"/a/b/c", "/a/b", false},
 		{"/", "/**", true},
 		{"/", "/a", false},
 		{"/exports/.all", "/exports/.all.csv", true},
@@ -155,43 +154,44 @@ func TestCanNameSamePath(t *testing.T) {
 
 func TestStems(t *testing.T) {
 	for seg, want := range map[string]string{"report.json": "report", ".all.csv": ".all", ".well-known": ".well-known",
-		"*.csv": "*", "*": "*", "**": "**", "plain": "plain", "...": "..."} {
+		"**": "**", "plain": "plain", "...": "..."} {
 		if got := stemOf(seg); got != want {
 			t.Errorf("stemOf(%q) = %q, want %q", seg, got, want)
 		}
 	}
 }
 
+// A pattern is an address or a folder: the wildcard routes of earlier
+// revisions are refused, with a message that says to declare a folder.
 func TestPatternSyntax(t *testing.T) {
 	for p, ok := range map[string]bool{
-		"/": true, "/a": true, "/a/**": true, "/**": true, "/a/*/b": true, "/calendar/*.ics": true,
-		"/.well-known/x": true, strings.Repeat("/a", 16): true,
+		"/": true, "/a": true, "/a/**": true, "/**": true, "/.well-known/x": true, strings.Repeat("/a", 16): true,
+		"/a/*/b": false, "/calendar/*.ics": false, "/*/**": false, "/a/*": false,
 		strings.Repeat("/a", 17): false, "/page*": false, "/a/**/b": false, "/*.ics/a": false,
-		"/Admin": false, "/a//b": false, "a": false, "/a/*.": false, "/a/*.*": false,
+		"/Admin": false, "/a//b": false, "a": false,
 	} {
-		if err := checkPatternSyntax(p); (err == nil) != ok {
+		err := checkPatternSyntax(p)
+		if (err == nil) != ok {
 			t.Errorf("%s: %v, want accepted %v", p, err, ok)
+		}
+		if err != nil && strings.Contains(p, "*") && !strings.Contains(p, "**/") && len(p) < 20 && !strings.Contains(err.Error(), "declare a folder") {
+			t.Errorf("%s: %v does not say to declare a folder", p, err)
 		}
 	}
 }
 
-// The review files of revision 13's addenda, with r15's verdicts: headcap,
-// casehook, thirdparty-h2a and mixcase each change a role at a wildcard,
-// and widepair's public address lies inside the admin wildcard as written,
-// which makes it an opening. Each is decided in well under a second.
+// The review files of revision 13's addenda each hold a wildcard route, so
+// revision 16 refuses each at its syntax, quickly.
 func TestReviewFiles(t *testing.T) {
-	for name, refused := range map[string]bool{"headcap": true, "casehook": true, "thirdparty-h2a": true, "mixcase": true, "widepair": false} {
+	for _, name := range []string{"headcap", "casehook", "thirdparty-h2a", "mixcase", "widepair"} {
 		b, err := os.ReadFile("testdata/review/" + name + ".backbar.yaml")
 		if err != nil {
 			t.Fatal(err)
 		}
 		start := time.Now()
 		_, err = Parse(b)
-		if refused && (err == nil || !strings.Contains(err.Error(), "(A3, rule 1)")) {
-			t.Errorf("%s: got %v, want rule 1", name, err)
-		}
-		if !refused && err != nil {
-			t.Errorf("%s: %v", name, err)
+		if err == nil || !strings.Contains(err.Error(), "a pattern is an address or a folder") {
+			t.Errorf("%s: got %v, want a wildcard refused", name, err)
 		}
 		if d := time.Since(start); d > time.Second {
 			t.Errorf("%s took %v", name, d)
@@ -199,14 +199,14 @@ func TestReviewFiles(t *testing.T) {
 	}
 }
 
-// The files that needed a budget under revision 13 are decided quickly:
-// the reviewer's depth test, a wildcard pattern n deep for admin beside a
-// literal pattern n deep for user, and shape a at 300 routes.
+// Large files are decided quickly: 16-segment addresses beside folders,
+// and 300 routes with a folder over all of them.
 func TestLargeFiles(t *testing.T) {
 	for n := 8; n <= 15; n++ {
 		rs := []Route{
-			rt(strings.Repeat("/*", n)+"/x", get, "admin"),
-			rt(strings.Repeat("/a.b", n)+"/x", get, "user"),
+			rt(strings.Repeat("/a.b", n)+"/**", get, "admin"),
+			rt(strings.Repeat("/a.b", n)+"/x", get, "admin"),
+			rt(strings.Repeat("/a", n)+"/x", get, "user"),
 		}
 		start := time.Now()
 		if probs := checkPatterns(rs); len(probs) != 0 {
@@ -223,17 +223,16 @@ func TestLargeFiles(t *testing.T) {
 		user = append(user, rt(p, get, "user"))
 		mixed = append(mixed, rt(p, get, roles[i%3]))
 	}
-	user = append(user, rt("/*/**", get, "user"))
-	mixed = append(mixed, rt("/*/**", []string{"GET", "POST"}, "public"))
+	user = append(user, rt("/**", get, "user"))
+	mixed = append(mixed, rt("/**", getPost, "public"))
 	for name, rs := range map[string][]Route{"all user": user, "mixed": mixed} {
 		start := time.Now()
 		if probs := checkPatterns(rs); len(probs) != 0 {
-			t.Errorf("shape a, %s: %v", name, probs[:1])
+			t.Errorf("300 routes, %s: %v", name, probs[:1])
 		}
 		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("shape a, %s took %v", name, d)
+			t.Errorf("300 routes, %s took %v", name, d)
 		}
-		t.Logf("shape a, %s: %v", name, time.Since(start))
 	}
 }
 
@@ -262,8 +261,9 @@ func TestWebhookChecks(t *testing.T) {
 		{"L1 case 2, check: app", []Route{hook("/hooks", post, "app"), hook("/hooks.json", post, "app")}, nil, nil},
 		{"stem siblings, header checks", []Route{hook("/hooks", post, header), hook("/hooks.json", post, header)}, []int{2}, nil},
 		{"folder and address, check: app", []Route{hook("/hooks/**", gp, "app"), hook("/hooks/mail", post, "app")}, nil, nil},
-		// Different headers on a folder and an address inside it.
-		{"folder and address, two headers", []Route{hook("/hooks/**", gp, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, []int{3}, nil},
+		// Different headers on a folder and an address inside it: neither
+		// admits the other's senders.
+		{"folder and address, two headers", []Route{hook("/hooks/**", gp, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, []int{1, 3}, nil},
 	} {
 		if got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.given) {
 			t.Errorf("%s, checks given: rules %v, want %v", c.name, got, c.given)
