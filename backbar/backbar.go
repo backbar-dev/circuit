@@ -629,22 +629,36 @@ func serviceNameProblem(name string) string {
 	return ""
 }
 
-// databaseEngines are A2.2's known database engines, as repositories
-// without docker.io/ or library/.
-var databaseEngines = []string{
-	"postgres", "postgis/postgis", "timescale/timescaledb", "mariadb", "mysql", "percona", "percona/percona-server",
-	"mongo", "mongodb/mongodb-community-server", "redis", "redis/redis-stack-server", "valkey/valkey", "couchdb",
-	"cassandra", "neo4j", "influxdb", "clickhouse/clickhouse-server", "elasticsearch", "opensearchproject/opensearch",
-	"bitnami/postgresql", "bitnami/mariadb", "bitnami/mysql", "bitnami/mongodb", "bitnami/redis", "bitnami/valkey",
-	"bitnami/cassandra", "bitnami/elasticsearch",
-}
+// databaseEngines and databaseEnginePrefixes are A2.2's known database
+// engines, as the last path component of an image's repository.
+var (
+	databaseEngines = []string{
+		"postgres", "postgresql", "postgis", "timescaledb", "pgvector", "mariadb", "mysql", "mysql-server",
+		"community-server", "percona", "percona-server", "mongo", "mongodb", "mongodb-community-server",
+		"mongodb-enterprise-server", "redis", "redis-stack", "redis-stack-server", "valkey", "keydb", "dragonfly",
+		"couchdb", "cassandra", "neo4j", "influxdb", "clickhouse-server", "elasticsearch", "opensearch", "cockroach",
+	}
+	databaseEnginePrefixes = []string{"postgres-", "postgresql-", "mariadb-", "mysql-", "mongodb-", "redis-"}
+)
 
-// databaseEngine reports whether an image's repository is on A2.2's list
-// of known database engines, whose data folder may not use backup: files.
+// databaseEngine reports whether an image is one of A2.2's known database
+// engines, whose data folder may not use backup: files. It compares the
+// last path component of the repository, after any registry and before
+// the tag, so ghcr.io/immich-app/postgres:14 gives postgres.
 func databaseEngine(image string) bool {
-	repo := strings.TrimPrefix(imageRepo(image), "docker.io/")
-	repo = strings.TrimPrefix(repo, "library/")
-	return slices.Contains(databaseEngines, repo)
+	name := imageRepo(image)
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	if slices.Contains(databaseEngines, name) {
+		return true
+	}
+	for _, p := range databaseEnginePrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // imageRepo is an image reference without its tag or digest.
@@ -773,7 +787,7 @@ func (f *File) check() []string {
 			case st.Backup == "sqlite" && s.ownImage():
 				bad("%s: %s has backup: sqlite, which is for the app's own SQLite files, not a service with its own image (A2.2)", where, st.Path)
 			case st.Backup == "files" && databaseEngine(s.Image):
-				bad("%s: %s has backup: files, and the image %s is a database engine, whose files cannot be copied safely while it runs, so database: false is refused; use postgres where it applies, or none with its grant (A2.2)", where, st.Path, imageRepo(s.Image))
+				bad("%s: %s has backup: files, and the image %s is a known database engine, whose files cannot be copied safely while it runs, so database: false is refused; use postgres where it applies, or none with its grant (A2.2)", where, st.Path, imageRepo(s.Image))
 			case st.Backup == "files" && s.ownImage() && (st.Database == nil || *st.Database):
 				bad("%s: %s has backup: files, which on a service with its own image needs database: false, by which the author states that the folder holds no database (A2.2)", where, st.Path)
 			}

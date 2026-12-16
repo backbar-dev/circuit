@@ -323,9 +323,9 @@ func TestRevision11FileRules(t *testing.T) {
 		"a copy named deploy-":          {File{Name: "deploy-notes", Routes: route}, "begins deploy-"},
 		"a copy named egress-":          {File{Name: "egress-x", Routes: route}, "begins egress-"},
 		"a copy named caddy":            {File{Name: "caddy", Routes: route}, "keeps for its own containers"},
-		"files on mariadb":              {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: hc, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
-		"files on bitnami redis":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7@sha256:00", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
-		"files on library postgres":     {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "library/postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
+		"files on mariadb":              {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: hc, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "files", Database: &no}}}}}, "is a known database engine"},
+		"files on bitnami redis":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7@sha256:00", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files", Database: &no}}}}}, "is a known database engine"},
+		"files on library postgres":     {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "library/postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &no}}}}}, "is a known database engine"},
 		"storage on image app":          {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "image: app"},
 	} {
 		probs := c.f.check()
@@ -355,6 +355,17 @@ func TestRevision11FileRules(t *testing.T) {
 	other := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "X": "${BACKBAR_MAIL_HOST}"}}}}
 	if probs := other.check(); !strings.Contains(strings.Join(probs, "\n"), "names ${BACKBAR_MAIL_HOST}") {
 		t.Errorf("${BACKBAR_MAIL_HOST} in a service: %v", probs)
+	}
+	// A2.2's engines, by the last component of the repository (round 18).
+	for image, want := range map[string]bool{
+		"ghcr.io/immich-app/postgres:14": true, "docker.io/bitnami/redis:7@sha256:00": true, "pgvector/pgvector:pg16": true,
+		"container-registry.oracle.com/mysql/community-server:8.4": true, "eqalpha/keydb": true, "tensorchord/postgres-vectors:1": true,
+		"cockroachdb/cockroach:v24": true, "localhost:5000/mariadb-custom:1": true, "minio/minio:latest": false,
+		"nginx:1.27": false, "example.org/postgresql/tools:1": false, "redisinsight/redisinsight": false,
+	} {
+		if got := databaseEngine(image); got != want {
+			t.Errorf("databaseEngine(%s) = %v, want %v", image, got, want)
+		}
 	}
 	// A POSTGRES_DB of 34 characters, and names beside the kept ones.
 	edge := File{Name: "deployer", Routes: route, Services: []Service{{Name: "files-store", Image: "img:1", Health: hc},
