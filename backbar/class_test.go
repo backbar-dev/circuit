@@ -51,6 +51,7 @@ var ruleCases = []struct {
 	{"network readers inside user", []Route{rt("/**", get, "user"), rt("/board/**", get, "user", "person", "network")}, nil},
 	// Two nested routes neither of which admits everyone the other admits.
 	{"user address inside webhook folder", []Route{rt("/hooks/**", post, "webhook"), rt("/hooks/r-1", get, "user")}, []int{1}},
+	{"webhook address inside admin folder", []Route{rt("/admin/**", getPost, "admin"), rt("/admin/hook", post, "webhook")}, []int{1, 3}},
 	{"editor folder inside admin folder", []Route{rt("/admin/**", get, "admin"), rt("/admin/edit/**", get, "editor")}, []int{1}},
 	// A role changes through a suffix.
 	{"admin folder and admin.json", []Route{rt("/admin/**", get, "admin"), rt("/admin.json", get, "user")}, []int{1, 2}},
@@ -181,7 +182,8 @@ func TestPatternSyntax(t *testing.T) {
 }
 
 // The review files of revision 13's addenda each hold a wildcard route, so
-// revision 16 refuses each at its syntax, quickly.
+// revision 16 refuses each quickly: the schema refuses the pattern, or,
+// under a schema that allows it, the file check does.
 func TestReviewFiles(t *testing.T) {
 	for _, name := range []string{"headcap", "casehook", "thirdparty-h2a", "mixcase", "widepair"} {
 		b, err := os.ReadFile("testdata/review/" + name + ".backbar.yaml")
@@ -190,7 +192,7 @@ func TestReviewFiles(t *testing.T) {
 		}
 		start := time.Now()
 		_, err = Parse(b)
-		if err == nil || !strings.Contains(err.Error(), "a pattern is an address or a folder") {
+		if err == nil || !strings.Contains(err.Error(), "a pattern is an address or a folder") && !strings.Contains(err.Error(), "path: ") {
 			t.Errorf("%s: got %v, want a wildcard refused", name, err)
 		}
 		if d := time.Since(start); d > time.Second {
