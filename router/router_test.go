@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -729,5 +730,149 @@ func TestRemovedTeamSettingsAreRefused(t *testing.T) {
 	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) { called = true })
 	if got := get(rt, "/home"); got != http.StatusOK || !called {
 		t.Errorf("no setting: %d, called %t; want 200", got, called)
+	}
+}
+
+// An opening answers only its exact address as written, with no final
+// slash (the repair of 16 December 2026). /admin/help/ falls to the folder
+// around it and needs the folder's role, in the app and in the snippet:
+// the opening's matcher is its exact path, and Caddy keeps a final slash
+// when it cleans a path, so /admin/help/ matches only the folder's
+// /admin/* matcher. Checked against Caddy 2.11.9, Machine's pinned proxy,
+// on 16 December 2026: /admin/help/, /admin/HELP/, /admin/help%2F and
+// /admin/./help/ reach the admin guard.
+func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
+	rt := newTestRouter()
+	rt.HandleFunc("GET /admin/help", access.Public("help for administrators"), func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("help"))
+	})
+	for _, c := range []struct {
+		path string
+		who  ident
+		want int
+		body string
+	}{
+		{"/admin/help", anon, 200, "help"},
+		{"/admin/help/", anon, 401, ""},
+		{"/admin/help/", user, 403, ""},
+		{"/admin/help/", admin, 200, "id:a@elsewhere.org"},
+		// Caddy's path matcher folds case and cleans the path, so the proxy
+		// gives these spellings to the opening, with no identity. The app
+		// answers the case forms with 404, and sends the others to the
+		// opening's exact address.
+		{"/ADMIN/help", anon, 404, ""},
+		{"/Admin/Help", anon, 404, ""},
+		{"/admin//help", anon, 307, ""},
+		{"/admin/help/.", anon, 307, ""},
+	} {
+		w := do(rt, "GET", c.path, c.who, nil)
+		if w.Code != c.want || c.body != "" && w.Body.String() != c.body {
+			t.Errorf("GET %s as %q: %d %q, want %d %q", c.path, c.who.roles, w.Code, w.Body.String(), c.want, c.body)
+		}
+		if w.Code == 307 && w.Header().Get("Location") != "/admin/help" {
+			t.Errorf("GET %s: redirected to %q, want /admin/help", c.path, w.Header().Get("Location"))
+		}
+	}
+	out, err := rt.Caddy(testSite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\t@r\d+ path /admin/help$`).MatchString(out) || strings.Contains(out, "/admin/help/") {
+		t.Errorf("the opening's matcher is not its exact address:\n%s", out)
+	}
+	if !strings.Contains(out, "path /admin /admin/*\n") {
+		t.Errorf("the folder's matcher is missing:\n%s", out)
+	}
+}
+
+// A route answers only its own methods: Caddy answers any other method at
+// the route's address 405, and never hands it to another block (A3). A
+// POST to a public address inside an admin folder never reaches the app
+// through strip_public (the 16 December 2026 review, Medium 2), and a POST
+// to a GET webhook is refused at the proxy. A guarded handle is left to
+// its guard, so that a stranger meets the gateway first. Each handle keeps
+// its one-line path
+// matcher, and an open handle holds no guard, as Machine's renderer
+// requires. Checked against Caddy 2.11.9, Machine's pinned proxy, and
+// Machine's released renderer through kitgate.
+func TestOpeningAnswersOnlyItsMethods(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin})
+	h := func(http.ResponseWriter, *http.Request) {}
+	rt.HandleFunc("GET /{$}", access.Role("user"), h)
+	rt.HandleFunc("GET /admin/help", access.Public("help for administrators"), h)
+	rt.HandleFunc("GET /admin/", access.Role("admin"), h)
+	rt.HandleFunc("POST /admin/{id}", access.Role("admin"), h)
+	rt.HandleFunc("/any", access.Public("every method"), h)
+	rt.Handle("GET /hooks/verify", access.Webhook("a provider's GET check"),
+		webhook.Handler(webhook.NewGitHub(hookKey), &memReplay{}, webhook.Options{}, func(http.ResponseWriter, *http.Request, []byte) {}))
+	out, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{Name: "admin", Label: "Admin"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		// The opening: other methods are answered 405 before the proxy.
+		"\t@r2 path /admin/help\n\thandle @r2 {\n\t\t# scaffold-lint: open-path -- /admin/help: help for administrators\n" +
+			"\t\t@r2_other not method GET HEAD\n\t\theader @r2_other Allow \"GET, HEAD\"\n\t\trespond @r2_other 405\n" +
+			"\t\treverse_proxy x:8080 {\n",
+		// The webhook: a POST to a GET webhook is answered 405.
+		"\t\t@r1_other not method GET HEAD\n\t\theader @r1_other Allow \"GET, HEAD\"\n\t\trespond @r1_other 405\n\t\trequest_body {\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the snippet lacks %q:\n%s", want, out)
+		}
+	}
+	if i := strings.Index(out, "path /admin /admin/*\n"); i < 0 || strings.Contains(out[i:i+120], "not method") {
+		t.Errorf("a guarded handle answers a wrong method before its guard:\n%s", out)
+	}
+	for _, block := range strings.Split(out, "\thandle ") {
+		if strings.Contains(block, "open-path") && strings.Contains(block, "import role") {
+			t.Errorf("an open handle holds a guard, which Machine's renderer refuses:\n%s", block)
+		}
+	}
+	// A route that names no method answers every method.
+	if i := strings.Index(out, "path /any\n"); i < 0 || strings.Contains(out[i:i+200], "not method") {
+		t.Errorf("an opening for every method was limited:\n%s", out)
+	}
+	if regexp.MustCompile(`(?m)^\t@r\d+ \{`).MatchString(out) {
+		t.Errorf("a handle's matcher is a block, which Machine's renderer refuses:\n%s", out)
+	}
+	if strings.Count(out, "{") != strings.Count(out, "}") {
+		t.Error("unbalanced braces")
+	}
+}
+
+// A card page is matched as any other route is (repair 6, as amended on
+// 17 December 2026): an exact address keeps its exact matcher, and its
+// slash and suffix forms go to whichever block holds them. An opening is
+// matched by its exact spelling only, so with the final review's layout,
+// a user card page inside an admin site, /ward/, /ward.json, /ward.x/y,
+// /admin/team/ and /admin/team.json reach an admin block, where ServeMux
+// would run the admin handler. Checked against Caddy 2.11.9, Machine's
+// pinned proxy.
+func TestCardPageOpeningKeepsItsExactMatcher(t *testing.T) {
+	h := func(http.ResponseWriter, *http.Request) {}
+	rt := New(Options{PublicOrigin: origin})
+	rt.HandleFunc("GET /", access.Role("admin"), h)
+	rt.HandleFunc("GET /ward", access.UserOrNetwork(), h)
+	rt.HandleFunc("GET /admin/", access.Role("admin"), h)
+	rt.HandleFunc("GET /admin/team", access.UserOrNetwork(), h)
+	out, err := rt.Caddy(Site{Name: "app", Host: "app.{$DOMAIN}", Label: "App",
+		Roles:     []RoleDecl{{Name: "admin", Label: "Admin"}},
+		CardPages: []CardPage{{Path: "/ward", Label: "Ward"}, {Path: "/admin/team", Label: "Team"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`(?m)^\t@r\d+ path /ward$`,
+		`(?m)^\t@r\d+ path /admin/team$`,
+		`(?m)^\t@r\d+ path /admin /admin/\*$`,
+		`(?m)^\t@r\d+ path /\*$`,
+	} {
+		if !regexp.MustCompile(want).MatchString(out) {
+			t.Errorf("the snippet lacks %s:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, `# scaffold-card-pages: /ward "Ward" /admin/team "Team"`) {
+		t.Errorf("the card pages marker changed:\n%s", out)
 	}
 }

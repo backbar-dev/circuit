@@ -22,11 +22,17 @@ import (
 //     the other admits, or one is an address that admits no more than the
 //     other. Two nested routes neither of which admits everyone the other
 //     admits are refused.
+//     Two routes on the same pattern must be comparable too: one admits
+//     everyone the other admits (repair of 16 December 2026).
 //  2. Addresses and folders in one folder whose names have the same stem
 //     share one who, readers and check.
-//  3. A route that allows POST admits no more than any route on its
-//     pattern, or on a folder that contains it, which allows another
-//     method.
+//  3. A POST is no more open than any route around it. A route that
+//     allows POST admits no more than every other route on the same
+//     pattern or on a folder that contains its pattern, whatever methods
+//     that route allows. A framework may keep actions for methods the file
+//     does not declare, and a POST body can name any of them with _method.
+//     In this comparison a webhook admits only its own senders, not
+//     everyone (repair 4, 16 December 2026).
 //  4. An opening contains no route. An opening answers only to its exact
 //     spelling, so a route inside an opening folder would see its own loose
 //     spellings answered by the opening (revision 17). The folder's own
@@ -199,6 +205,12 @@ func sameMethods(a, b []string) bool {
 // public route with a check (revision 17, render17.py's adm): a is public;
 // or b is platform; or a has b's who and at least b's readers; or a is for
 // user, b is for a role, and a has at least b's readers.
+//
+// It does not ask whether a role is a card role, and compares a card role
+// as it compares any other role. The review of 16 December 2026 (Low 3)
+// found that this errs on the side of refusing: the rules may refuse a
+// file that a card-aware comparison would accept, and never accept one
+// that it would refuse.
 func admitsEvery(a, b *Route) bool {
 	aw, bw := publicWho(a.Who), publicWho(b.Who)
 	switch {
@@ -470,6 +482,22 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 	}
 	sort.Strings(pats)
 
+	// Rule 1, on one pattern: two routes on the same address or folder
+	// with different rules are comparable, so that one admits everyone the
+	// other admits. Otherwise each counts as an opening against the other,
+	// and a loose spelling of the path falls to a looser route around them.
+	for _, p := range pats {
+		rs := by[p]
+		for i, r := range rs {
+			for _, c := range rs[i+1:] {
+				if ruleOf(r) != ruleOf(c) && !admits(r, c) && !admits(c, r) {
+					add(fmt.Sprintf("%s has a route for who %s and a route for who %s, and neither admits everyone the other admits: two routes on one address or folder must be comparable, so give one of them a who that admits everyone the other admits, or move one to an address or folder of its own (A3, rule 1)",
+						p, r.Who, c.Who))
+				}
+			}
+		}
+	}
+
 	// Rule 1. Route a lies inside route b when b's pattern contains a's as
 	// written and the two differ. The pair is allowed when a is an address
 	// or lies inside b, and b admits everyone a admits, so that a is
@@ -553,11 +581,9 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 			if i == j || !(q.Path == r.Path || shapeOf(q.Path) == shapeFolder && containsWritten(q.Path, r.Path)) {
 				continue
 			}
-			others := expandMethods(q.Methods)
-			delete(others, "POST")
-			if len(others) > 0 && !admitsEvery(q, r) {
-				add(fmt.Sprintf("%s (who %s) allows POST and admits more than %s (who %s), and a POST can name that route's other methods (A3, rule 3)",
-					r.Path, r.Who, q.Path, q.Who))
+			if !postAdmits(q, r) {
+				add(fmt.Sprintf("%s (who %s) allows POST and admits more than %s (who %s), and a POST body can name any method with _method, including one the file does not declare: give %s a who that admits no more than %s (A3, rule 3)",
+					r.Path, r.Who, q.Path, q.Who, r.Path, q.Path))
 			}
 		}
 	}
@@ -588,6 +614,24 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 		}
 	}
 	return probs
+}
+
+// postAdmits reports whether route q admits everyone the POST route r
+// admits, as rule 3 compares them (repair 4): a webhook admits only its own
+// senders, not everyone. A public route admits a webhook's senders, and so
+// does a webhook with the same check. Without a webhook, it is admitsEvery.
+// Machine's _admits_all_for_post is the reference.
+func postAdmits(q, r *Route) bool {
+	if q.Who != WhoWebhook && r.Who != WhoWebhook {
+		return admitsEvery(q, r)
+	}
+	if r.Who == WhoPlatform {
+		return true
+	}
+	if q.Who == WhoWebhook {
+		return r.Who == WhoWebhook && webhookCheck(q) == webhookCheck(r)
+	}
+	return q.Who == WhoPublic
 }
 
 // isOpening reports whether routes[i] admits someone that a route on its

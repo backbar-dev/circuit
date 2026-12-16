@@ -2,8 +2,10 @@ package router
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/backbar-dev/circuit/access"
@@ -70,6 +72,50 @@ type caddyMatch struct {
 	key   string // the literal prefix, for ordering
 	exact bool
 	from  []string
+	// methods are the methods the block's routes allow, GET bringing HEAD,
+	// as ServeMux matches them; anyMethod is set when a route names none.
+	methods   map[string]bool
+	anyMethod bool
+}
+
+// addMethod records the method of one route of the block.
+func (m *caddyMatch) addMethod(method string) {
+	switch method {
+	case "":
+		m.anyMethod = true
+	case http.MethodGet:
+		m.methods[http.MethodGet], m.methods[http.MethodHead] = true, true
+	default:
+		m.methods[method] = true
+	}
+}
+
+// methodList is the block's methods in a fixed order, or nil when a route
+// of the block allows every method.
+func (m *caddyMatch) methodList() []string {
+	if m.anyMethod {
+		return nil
+	}
+	out := make([]string, 0, len(m.methods))
+	for meth := range m.methods {
+		out = append(out, meth)
+	}
+	order := []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+	rank := func(x string) int {
+		for i, o := range order {
+			if o == x {
+				return i
+			}
+		}
+		return len(order)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if rank(out[i]) != rank(out[j]) {
+			return rank(out[i]) < rank(out[j])
+		}
+		return out[i] < out[j]
+	})
+	return out
 }
 
 // Caddy renders the app's .caddy snippet. Every registered path gets a named
@@ -115,9 +161,12 @@ func (rt *Router) Caddy(site Site) (string, error) {
 				}
 			}
 			m.from = append(m.from, r.Pattern)
+			m.addMethod(r.Method)
 			continue
 		}
-		byKey[id] = &caddyMatch{paths: paths, level: r.Level, key: key, exact: exact, from: []string{r.Pattern}}
+		m := &caddyMatch{paths: paths, level: r.Level, key: key, exact: exact, from: []string{r.Pattern}, methods: map[string]bool{}}
+		m.addMethod(r.Method)
+		byKey[id] = m
 	}
 	matches := make([]*caddyMatch, 0, len(byKey))
 	for _, m := range byKey {
@@ -245,6 +294,24 @@ func (rt *Router) Caddy(site Site) (string, error) {
 				reason = "a signed webhook from " + reason
 			}
 			w(2, "# scaffold-lint: open-path -- "+strings.Join(m.paths, " ")+": "+reason)
+		}
+		// An opening or a webhook answers only its own methods: Caddy
+		// answers any other method at its address 405, and never hands it
+		// to another block (A3). A POST to a public address inside an admin
+		// folder, or to a GET webhook, is refused at the proxy and never
+		// reaches the app through strip_public. The handle keeps its
+		// one-line path matcher, from which Machine's renderer builds the
+		// gateway's roles.
+		//
+		// A guarded handle is left to its guard and the app's own check.
+		// Machine's released renderer refuses a second guard in a handle,
+		// and a 405 beside the guard's route block would answer a stranger
+		// before the gateway does.
+		if ms := m.methodList(); ms != nil && m.level.Anonymous() {
+			other := fmt.Sprintf("@r%d_other", i+1)
+			w(2, other+" not method "+strings.Join(ms, " "))
+			w(2, "header "+other+" Allow "+strconv.Quote(strings.Join(ms, ", ")))
+			w(2, "respond "+other+" 405")
 		}
 		for _, line := range m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody) {
 			w(2, line)

@@ -294,9 +294,11 @@ func TestWebhookChecks(t *testing.T) {
 	}{
 		{"L1 case 2, check: app", []Route{hook("/hooks", post, "app"), hook("/hooks.json", post, "app")}, nil, nil},
 		{"stem siblings, header checks", []Route{hook("/hooks", post, header), hook("/hooks.json", post, header)}, []int{2}, nil},
-		// Two headers on one address: a webhook counts as public, so each
-		// admits the other's senders.
-		{"one address, two headers", []Route{hook("/hooks/mail", []string{"GET"}, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, nil, nil},
+		// Two headers on one address: in rule 3 a webhook admits only its
+		// own senders, so the POST webhook admits more than the GET one
+		// (repair 4). With the checks unknown, both are check: app, and
+		// rule 3 compares them as one rule.
+		{"one address, two headers", []Route{hook("/hooks/mail", []string{"GET"}, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, []int{3}, nil},
 	} {
 		if got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.given) {
 			t.Errorf("%s, checks given: rules %v, want %v", c.name, got, c.given)
@@ -307,6 +309,89 @@ func TestWebhookChecks(t *testing.T) {
 		}
 		if got := rulesOf(checkRules(unknown, admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.unknown) {
 			t.Errorf("%s, checks unknown: rules %v, want %v", c.name, got, c.unknown)
+		}
+	}
+}
+
+// Repair 4: a route that allows POST admits no more than every route on its
+// pattern or on a folder around it, whatever methods that route allows,
+// and in that comparison a webhook admits only its own senders.
+func TestPostIsNoMoreOpenThanAnyRouteAroundIt(t *testing.T) {
+	hook := func(path string, methods []string, check string) Route {
+		r := rt(path, methods, WhoWebhook)
+		r.check = check
+		return r
+	}
+	for _, c := range []struct {
+		name   string
+		routes []Route
+		rules  []int
+	}{
+		{"a user POST inside an admin POST folder", []Route{rt("/admin/**", post, "admin"), rt("/admin/x", post, "user")}, []int{3}},
+		{"a public POST inside an admin POST folder", []Route{rt("/admin/**", post, "admin"), rt("/admin/x", post, "public")}, []int{3}},
+		{"an admin POST inside a user POST folder", []Route{rt("/admin/**", post, "user"), rt("/admin/x", post, "admin")}, nil},
+		{"a webhook POST beside a header webhook's GET", []Route{hook("/hooks/v", get, "header:X-A"), hook("/hooks/v", post, "header:X-B")}, []int{3}},
+		// Machine's valid example webhook-get-in-public-post-folder: no rule
+		// refuses it, and every POST spelling is answered 405 at the
+		// webhook's address or 404 by its shadow.
+		{"a GET webhook inside a public POST folder", []Route{rt("/hooks/**", post, "public"), hook("/hooks/verify", get, "app")}, nil},
+		{"a POST webhook inside a public folder", []Route{rt("/hooks/**", getPost, "public"), hook("/hooks/mail", post, "app")}, nil},
+		{"a POST webhook inside a user folder", []Route{rt("/**", get, "user"), hook("/hooks/mail", post, "app")}, []int{3}},
+	} {
+		got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery))
+		if fmt.Sprint(got) != fmt.Sprint(c.rules) {
+			t.Errorf("%s: refused by rules %v, want %v", c.name, got, c.rules)
+		}
+	}
+}
+
+// The counterexamples to revision 17's route rule that the Alloy model
+// found (round 17's proof, gaps.log), with the two repairs the owner
+// approved on 16 December 2026: two routes on one address or folder are
+// comparable, and a webhook's address carries no other route. Each gap
+// was accepted before the repairs; the control is accepted still. Two
+// webhooks may not share an address either.
+func TestRouteRuleRepairs(t *testing.T) {
+	put := []string{"PUT"}
+	getPut := []string{"GET", "PUT"}
+	for _, c := range []struct {
+		name   string
+		routes []Route
+		want   string // a refusal must contain this, or "" for none
+	}{
+		{"gap1-user-site", []Route{rt("/**", getPut, "user"), rt("/a", get, "admin"), rt("/a", put, "staff")},
+			"/a has a route for who admin and a route for who staff, and neither admits everyone the other admits"},
+		{"gap1-public-folder", []Route{rt("/a/**", put, "public"), rt("/a/b", get, "admin"), rt("/a/b", put, "staff")},
+			"/a/b has a route for who admin and a route for who staff, and neither admits everyone the other admits"},
+		{"gap1-folder-pair", []Route{rt("/**", getPut, "user"), rt("/a/**", get, "admin"), rt("/a/**", put, "staff")},
+			"/a/** has a route for who admin and a route for who staff, and neither admits everyone the other admits"},
+		{"gap2-webhook-get", []Route{rt("/hooks/verify", get, "webhook"), rt("/hooks/verify", post, "admin")},
+			"/hooks/verify: the webhook's address also carries a route for who admin, and a webhook's address carries no other route"},
+		{"two webhooks on one address", []Route{rt("/hooks/verify", get, "webhook"), rt("/hooks/verify", post, "webhook")},
+			"/hooks/verify: the webhook's address also carries a route for who webhook, and a webhook's address carries no other route"},
+		{"control-comparable", []Route{rt("/**", get, "public"), rt("/a", get, "user"), rt("/a", post, "admin")}, ""},
+	} {
+		probs := checkPatterns(append([]Route(nil), c.routes...))
+		got := strings.Join(probs, "\n")
+		switch {
+		case c.want == "" && len(probs) > 0:
+			t.Errorf("%s: refused: %s", c.name, got)
+		case c.want != "" && !strings.Contains(got, c.want):
+			t.Errorf("%s: got %q, want a refusal containing %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The same counterexamples, written as files, are refused by Parse, which
+// is what kitlint, kitgate and circuit routes read.
+func TestRouteRuleRepairsInAFile(t *testing.T) {
+	for name, routes := range map[string]string{
+		"same pattern":    "roles:\n  - { name: admin, label: Admin }\n  - { name: staff, label: Staff }\nroutes:\n  - { path: /**, methods: [GET, PUT], who: user }\n  - { path: /a, methods: [GET], who: admin }\n  - { path: /a, methods: [PUT], who: staff }\n",
+		"webhook address": "roles:\n  - { name: admin, label: Admin }\nroutes:\n  - { path: /hooks/verify, methods: [GET], who: webhook }\n  - { path: /hooks/verify, methods: [POST], who: admin }\n",
+	} {
+		_, err := parse(t, routes)
+		if err == nil || !strings.Contains(err.Error(), "(A3") {
+			t.Errorf("%s: got %v, want a refusal under A3", name, err)
 		}
 	}
 }

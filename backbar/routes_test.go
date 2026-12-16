@@ -352,11 +352,11 @@ func TestFromRouterAppliesTheRules(t *testing.T) {
 		rt.HandleFunc("GET /admin/edit/{id}", access.Role("editor"), ok)
 	})
 	// A POST on a narrower route names a broader route's DELETE (F1).
-	refused("F1", "/notes/** (who user) allows POST and admits more than /notes/** (who admin), and a POST can name that route's other methods (A3, rule 3)", func(rt *router.Router) {
+	refused("F1", "/notes/** (who user) allows POST and admits more than /notes/** (who admin), and a POST body can name any method with _method", func(rt *router.Router) {
 		rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
 		rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
 	})
-	refused("a POST inside a folder", "/notes/** (who user) allows POST and admits more than /** (who admin), and a POST can name that route's other methods (A3, rule 3)", func(rt *router.Router) {
+	refused("a POST inside a folder", "/notes/** (who user) allows POST and admits more than /** (who admin), and a POST body can name any method with _method", func(rt *router.Router) {
 		rt.HandleFunc("GET /", access.Role("admin"), ok)
 		rt.HandleFunc("POST /notes/", access.Role("user"), ok)
 	})
