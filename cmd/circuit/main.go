@@ -18,10 +18,17 @@
 // readers and card page that backbar.yaml declares, every route the file
 // declares is registered, and each card role's routes are registered with
 // access.CardRole. It reads the router, not the running server, so it
-// proves nothing about a handler that cmd/server puts in front of or
-// beside the router. kitlint refuses an http.ServeMux, the default mux and
-// net/http's wrapping handlers in cmd/server's ordinary build, and the
-// server must serve the router itself.
+// proves nothing about a handler that cmd/server puts in front of the
+// router or beside it.
+//
+// kitlint stops the usual ways of doing that, and the obvious deliberate
+// ones: in cmd/server, every server must be given the router itself, and
+// an http.ServeMux, the default mux and net/http's wrapping handlers are
+// refused; net/http may not be dot-imported anywhere. kitlint is not a
+// sandbox, and code written to evade it can still do so. The proxy
+// enforces backbar.yaml's routes whatever the app serves, so a handler the
+// router does not know about can be reached only by the people the route
+// around it admits.
 //
 // Exit status: 0 when the routes were printed or agree, 1 when they differ
 // from backbar.yaml, 2 on a usage or setup error.
@@ -83,6 +90,11 @@ func routes(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// A root that holds both backbar.yaml and app.yaml is refused, with or
+	// without -check.
+	if _, err := backbar.ManifestFile(dir); err != nil {
+		return fail(err)
+	}
 	var file *backbar.File
 	if _, err := os.Stat(filepath.Join(dir, backbar.FileName)); err == nil {
 		if file, err = backbar.LoadDir(dir); err != nil {
