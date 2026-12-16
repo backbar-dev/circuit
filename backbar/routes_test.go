@@ -40,7 +40,7 @@ routes:
   - { path: /, methods: [GET], who: public }
   - { path: /static/**, methods: [GET], who: public }
   - { path: /requests/**, methods: [GET, POST], who: user }
-  - { path: /admin/requests/*/approve, methods: [POST], who: admin }
+  - { path: /admin/requests/**, methods: [POST], who: admin }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
   - { path: /today, methods: [GET], who: oncall, readers: [person, card], card_page: "Today's list" }
   - { path: /hooks/mail, methods: [POST], who: webhook }
@@ -64,8 +64,8 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 			"POST /hooks/mail: the app registers it for webhook, and backbar.yaml does not declare it"},
 		"a route the app lacks": {"methods: [GET, POST], who: user }", "methods: [GET, POST, OPTIONS], who: user }",
 			"OPTIONS /requests/**: backbar.yaml declares it for user, and the app registers no such route"},
-		"another who": {"/admin/requests/*/approve, methods: [POST], who: admin", "/admin/requests/*/approve, methods: [POST], who: user",
-			"POST /admin/requests/*/approve: backbar.yaml says who user"},
+		"another who": {"/admin/requests/**, methods: [POST], who: admin", "/admin/requests/**, methods: [POST], who: user",
+			"POST /admin/requests/**: backbar.yaml says who user"},
 		"network readers": {"who: user, readers: [person, network] }", "who: user }",
 			"GET /board: backbar.yaml says who user, readers [person]"},
 	} {
@@ -110,8 +110,11 @@ func TestA3Pattern(t *testing.T) {
 		"/":                         "/**",
 		"/{$}":                      "/",
 		"/static/":                  "/static/**",
-		"/a/{id}":                   "/a/*",
-		"/a/{id}/b/{rest...}":       "/a/*/b/**",
+		"/a/{id}":                   "/a/**",
+		"/a/{id}/b/{rest...}":       "/a/**",
+		"/a/{id}/edit":              "/a/**",
+		"/{id}":                     "/**",
+		"/a/{rest...}":              "/a/**",
 		"/a/{$}":                    "/a",
 		"/.well-known/security.txt": "/.well-known/security.txt",
 	} {
@@ -120,7 +123,7 @@ func TestA3Pattern(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"/Admin", "/a/b@c", "/_backbar/x", "/a/../b"} {
+	for _, in := range []string{"/Admin", "/a/b@c", "/_backbar/x", "/_backbar/{id}", "/a/../b", "/a/{id}/Edit", "/a/x{id}"} {
 		if got, err := a3Pattern(in); err == nil {
 			t.Errorf("%s: accepted as %s", in, got)
 		}
@@ -178,7 +181,7 @@ site: { subdomain: x, port: 8080, health: { command: [CMD, /app, -healthcheck] }
 data: { class: none }
 roles: [{ name: oncall, label: On call, card: true }]
 routes:
-  - { path: /list/*, methods: [GET], who: oncall }
+  - { path: /list/**, methods: [GET], who: oncall }
 `
 	f, err := Parse([]byte(src))
 	if err != nil {
@@ -196,10 +199,9 @@ routes:
 	}
 }
 
-// A declared *.ext route agrees with the registered wildcard it narrows,
-// and a declared GET /healthz agrees with the router's own when it is for
-// public.
-func TestSuffixAndHealthDeclarations(t *testing.T) {
+// A {name} route is declared as its folder, and a declared GET /healthz
+// agrees with the router's own when it is for public.
+func TestFolderAndHealthDeclarations(t *testing.T) {
 	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
 	rt.HandleFunc("GET /calendar/{file}", access.Public("calendar feeds"), ok)
 	src := `backbar: 1
@@ -208,7 +210,7 @@ title: X
 site: { subdomain: x, port: 8080, health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 routes:
-  - { path: /calendar/*.ics, methods: [GET], who: public }
+  - { path: /calendar/**, methods: [GET], who: public }
   - { path: /healthz, methods: [GET], who: public }
 `
 	f, err := Parse([]byte(src))
@@ -219,8 +221,8 @@ routes:
 		t.Fatal(err)
 	}
 	for name, c := range map[string]struct{ from, to, want string }{
-		"a suffix route for another who": {"/calendar/*.ics, methods: [GET], who: public", "/calendar/*.ics, methods: [GET], who: user",
-			"GET /calendar/*.ics: backbar.yaml says who user"},
+		"the folder for another who": {"/calendar/**, methods: [GET], who: public", "/calendar/**, methods: [GET], who: user",
+			"GET /calendar/**: backbar.yaml says who user"},
 		"health for a role": {"/healthz, methods: [GET], who: public", "/healthz, methods: [GET], who: user",
 			"GET /healthz: backbar.yaml says who user"},
 		"health with POST": {"/healthz, methods: [GET], who: public", "/healthz, methods: [GET, POST], who: public",
@@ -235,14 +237,6 @@ routes:
 				t.Fatalf("got %v, want %q", err, c.want)
 			}
 		})
-	}
-	// Without the suffix declaration, the wildcard is undeclared.
-	f, err = Parse([]byte(strings.Replace(src, "  - { path: /calendar/*.ics, methods: [GET], who: public }\n", "", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "GET /calendar/*: the app registers it") {
-		t.Fatalf("got %v", err)
 	}
 }
 
@@ -267,26 +261,39 @@ func TestFromRouterAppliesTheRules(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	// A wildcard route for another role inside a folder is refused at
-	// build, naming the folder to register instead (B15).
-	refused("approve inside requests", "/requests/*/approve (who admin) is a wildcard route inside /requests/** (who user), and a role may change only at a folder or an address (A3, rule 1). Register the routes for who admin under a folder of their own instead, such as /admin/requests/, which A3 writes as /admin/requests/**.", func(rt *router.Router) {
+	// A role that changes inside a resource would need a wildcard, so it is
+	// refused at build, naming the folder to register instead (B16).
+	refused("approve inside requests", "POST /requests/ and POST /requests/{id}/approve both become POST /requests/** in A3's form, with different rules (who user and who admin), and a role may change only at a folder or an address (A3). Register the routes for who admin under a folder of their own instead, such as /admin/requests/, which A3 writes as /admin/requests/**.", func(rt *router.Router) {
 		rt.HandleFunc("GET /requests/", access.Role("user"), ok)
+		rt.HandleFunc("POST /requests/", access.Role("user"), ok)
 		rt.HandleFunc("POST /requests/{id}/approve", access.Role("admin"), ok)
 	})
-	refused("claims inside the site", "/admin/claim/* (who admin) is a wildcard route inside /** (who user), and a role may change only at a folder or an address (A3, rule 1). Register the routes for who admin under the folder /admin/claim/ instead, which A3 writes as /admin/claim/**.", func(rt *router.Router) {
+	allowed("approve under a folder of its own", func(rt *router.Router) {
+		rt.HandleFunc("GET /requests/", access.Role("user"), ok)
+		rt.HandleFunc("POST /requests/", access.Role("user"), ok)
+		rt.HandleFunc("POST /admin/requests/{id}/approve", access.Role("admin"), ok)
+	})
+	refused("a public page beside a user page", "who user or who public as addresses, or under folders of their own", func(rt *router.Router) {
+		rt.HandleFunc("GET /j/{id}", access.Role("user"), ok)
+		rt.HandleFunc("GET /j/{id}/shared", access.Public("shared journal entries"), ok)
+	})
+	// A {name} route becomes a folder, which may be stricter than the
+	// folder around it, or an opening in it.
+	allowed("claims inside the site", func(rt *router.Router) {
 		rt.HandleFunc("GET /", access.Role("user"), ok)
 		rt.HandleFunc("GET /admin/claim/{id}", access.Role("admin"), ok)
 	})
-	refused("public pages inside the site", "/j/* (who public) is a wildcard route inside /** (who user)", func(rt *router.Router) {
+	allowed("public pages inside the site", func(rt *router.Router) {
 		rt.HandleFunc("GET /", access.Role("user"), ok)
 		rt.HandleFunc("GET /j/{id}", access.Public("shared journal entries"), ok)
 	})
-	allowed("the same pages as a folder", func(rt *router.Router) {
-		rt.HandleFunc("GET /", access.Role("user"), ok)
-		rt.HandleFunc("GET /j/", access.Public("shared journal entries"), ok)
+	// Two nested folders neither of which admits everyone the other admits.
+	refused("an editor folder inside an admin folder", "neither admits everyone the other admits", func(rt *router.Router) {
+		rt.HandleFunc("GET /admin/", access.Role("admin"), ok)
+		rt.HandleFunc("GET /admin/edit/{id}", access.Role("editor"), ok)
 	})
-	// A POST on a narrower pattern names a broader pattern's DELETE (F1).
-	refused("F1", "/notes/* (who user) is a wildcard route inside /notes/** (who admin)", func(rt *router.Router) {
+	// A POST on a narrower route names a broader route's DELETE (F1).
+	refused("F1", "/notes/** (who user) allows POST and admits more than /notes/** (who admin), and a POST can name that route's other methods (A3, rule 3)", func(rt *router.Router) {
 		rt.HandleFunc("POST /notes/{id}", access.Role("user"), ok)
 		rt.HandleFunc("DELETE /notes/", access.Role("admin"), ok)
 	})
