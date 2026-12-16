@@ -534,6 +534,15 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 	// Rule 4, once the other rules pass: an opening r may not lie inside
 	// an opening c that admits everyone r admits and more.
 	if len(probs) == 0 {
+		known := map[int]bool{}
+		opening := func(i int) bool {
+			v, ok := known[i]
+			if !ok {
+				v = isOpening(routes, i)
+				known[i] = v
+			}
+			return v
+		}
 		for i := range routes {
 			r := &routes[i]
 			for j := range routes {
@@ -544,7 +553,7 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 				if ruleOf(c) == ruleOf(r) || !admitsEvery(c, r) || admitsEvery(r, c) {
 					continue
 				}
-				if isOpening(routes, i) && isOpening(routes, j) {
+				if opening(i) && opening(j) {
 					add(fmt.Sprintf("%s (who %s) is an opening inside the looser opening %s (who %s), and an opening may not lie inside a looser opening, because its loose spellings fall to the route around it: give %s the same who, readers and check as %s, or declare it outside %s (A3, rule 4)",
 						r.Path, r.Who, c.Path, c.Who, r.Path, c.Path, c.Path))
 				}
@@ -561,10 +570,10 @@ func isOpening(routes []Route, i int) bool {
 	r := &routes[i]
 	for j := range routes {
 		c := &routes[j]
-		if j == i || ruleOf(c) == ruleOf(r) || !canNameSamePath(r.Path, c.Path) {
+		if j == i || !(c.Path == r.Path || containsWritten(c.Path, r.Path)) || admitsEvery(c, r) || ruleOf(c) == ruleOf(r) {
 			continue
 		}
-		if (c.Path == r.Path || containsWritten(c.Path, r.Path)) && !admitsEvery(c, r) {
+		if canNameSamePath(r.Path, c.Path) {
 			return true
 		}
 	}

@@ -583,7 +583,51 @@ func memoryProblem(v string) string {
 	return ""
 }
 
-var postgresDBRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+// postgresDBRe is a plain database name of at most 34 characters, so that
+// the backup's own names, which add _drill or _pre_restore_ and a time,
+// stay within PostgreSQL's 63 (A5).
+var postgresDBRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,33}$`)
+
+// copyNameRe and serviceNameRe are A2.6's forms for a copy's name and a
+// service's name.
+var (
+	copyNameRe    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	serviceNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+)
+
+// copyNameProblem is what A2.6 refuses in a copy's name, or "". Machine
+// keeps auth, caddy and ci-smoke, and the prefixes auth-, caddy-, deploy-
+// and egress-, for its own containers, and joins a copy's name to a
+// service's with --.
+func copyNameProblem(name string) string {
+	switch {
+	case !copyNameRe.MatchString(name):
+		return "is not a lower-case name of at most 63 letters, digits and hyphens, beginning with a letter"
+	case strings.Contains(name, "--"):
+		return "holds --, which Machine keeps to join a copy's name to a service's"
+	case name == "auth" || name == "caddy" || name == "ci-smoke":
+		return "is a name Machine keeps for its own containers"
+	}
+	for _, p := range []string{"auth-", "caddy-", "deploy-", "egress-"} {
+		if strings.HasPrefix(name, p) {
+			return "begins " + p + ", which Machine keeps for its own containers"
+		}
+	}
+	return ""
+}
+
+// serviceNameProblem is what A2.6 refuses in a service's name, or "".
+func serviceNameProblem(name string) string {
+	switch {
+	case !serviceNameRe.MatchString(name):
+		return "is not a lower-case name of at most 32 letters, digits and hyphens, beginning with a letter"
+	case strings.Contains(name, "--"):
+		return "holds --, which Machine keeps to join a copy's name to a service's"
+	case name == "app" || name == "files":
+		return "is a name the platform keeps"
+	}
+	return ""
+}
 
 // databaseEngines are A2.2's known database engines, as repositories
 // without docker.io/ or library/.
@@ -688,14 +732,17 @@ func (f *File) check() []string {
 	if f.Run != nil {
 		refs("run", f.Run.Environment)
 	}
-	if strings.Contains(f.Name, "--") {
-		bad("name: %s holds --, which Machine keeps to join a copy's name to a service's", f.Name)
+	if p := copyNameProblem(f.Name); p != "" {
+		bad("name: %s %s (A2.6)", f.Name, p)
 	}
 	if p := memoryProblem(f.Resources.Memory); p != "" {
 		bad("resources.memory: %s", p)
 	}
 	for _, s := range f.Services {
 		where := "services " + s.Name
+		if p := serviceNameProblem(s.Name); p != "" {
+			bad("%s: the name %s (A2.6)", where, p)
+		}
 		refs(where, s.Environment)
 		if p := memoryProblem(s.Memory); p != "" {
 			bad("%s: memory %s", where, p)
@@ -709,7 +756,7 @@ func (f *File) check() []string {
 			case !ok:
 				bad("%s: a PostgreSQL service sets POSTGRES_DB, because a restore into the default database fails while the server holds it (A5)", where)
 			case !postgresDBRe.MatchString(db) || db == "postgres" || db == "template0" || db == "template1":
-				bad("%s: POSTGRES_DB %q must be a plain name, and not postgres, template0 or template1 (A5)", where, db)
+				bad("%s: POSTGRES_DB %q must be a plain name of at most 34 characters, and not postgres, template0 or template1 (A5)", where, db)
 			}
 		}
 		if !s.ownImage() && (len(s.Storage) > 0 || len(s.Relax) > 0 || len(s.Capabilities) > 0) {

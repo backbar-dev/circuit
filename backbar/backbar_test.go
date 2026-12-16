@@ -316,6 +316,13 @@ func TestRevision11FileRules(t *testing.T) {
 		"a capability outside seven":    {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Relax: []string{"root"}, Capabilities: []string{"DAC_READ_SEARCH"}}}}, "not one of the seven"},
 		"web capabilities without root": {File{Name: "a", Routes: route, Capabilities: []string{"SETUID"}}, "capabilities: capabilities needs relax: [root]"},
 		"relax on image app":            {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Relax: []string{"root"}}}}, "image: app"},
+		"POSTGRES_DB of 35 characters":  {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": strings.Repeat("a", 35)}}}}, "at most 34 characters"},
+		"a service named files":         {File{Name: "a", Routes: route, Services: []Service{{Name: "files", Image: "img:1", Health: hc}}}, "a name the platform keeps"},
+		"a service named app":           {File{Name: "a", Routes: route, Services: []Service{{Name: "app", Image: "img:1", Health: hc}}}, "a name the platform keeps"},
+		"-- in a service's name":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db--x", Image: "img:1", Health: hc}}}, "the name holds --"},
+		"a copy named deploy-":          {File{Name: "deploy-notes", Routes: route}, "begins deploy-"},
+		"a copy named egress-":          {File{Name: "egress-x", Routes: route}, "begins egress-"},
+		"a copy named caddy":            {File{Name: "caddy", Routes: route}, "keeps for its own containers"},
 		"files on mariadb":              {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: hc, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
 		"files on bitnami redis":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7@sha256:00", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
 		"files on library postgres":     {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "library/postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
@@ -348,6 +355,12 @@ func TestRevision11FileRules(t *testing.T) {
 	other := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "X": "${BACKBAR_MAIL_HOST}"}}}}
 	if probs := other.check(); !strings.Contains(strings.Join(probs, "\n"), "names ${BACKBAR_MAIL_HOST}") {
 		t.Errorf("${BACKBAR_MAIL_HOST} in a service: %v", probs)
+	}
+	// A POSTGRES_DB of 34 characters, and names beside the kept ones.
+	edge := File{Name: "deployer", Routes: route, Services: []Service{{Name: "files-store", Image: "img:1", Health: hc},
+		{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": strings.Repeat("a", 34)}}}}
+	if probs := edge.check(); len(probs) != 0 {
+		t.Errorf("names beside the kept ones: %v", probs)
 	}
 	// What revision 16 accepts: files with database: false on a service,
 	// one postgres folder, and the web service and a service keeping some
