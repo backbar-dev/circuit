@@ -297,28 +297,30 @@ func (rt *Router) Caddy(site Site) (string, error) {
 		}
 		// A route answers only its own methods: Caddy answers any other
 		// method at the route's address 405, and never hands it to another
-		// block (A3). A guard's snippet is a route block, which Caddy runs
-		// before a respond beside it, so in a guarded handle the 405 and the
-		// guard share one route block, where they run in the order written.
-		// The handle keeps its one-line path matcher, from which Machine's
+		// block (A3). An open handle answers it at once. A guarded handle
+		// first sends the request through the gateway, with the gate the
+		// catch-all uses, so a stranger meets the gateway before learning
+		// anything about the route. Both the guard's snippet and this gate
+		// are route blocks, which Caddy runs in the order written. Each
+		// handle keeps its one-line path matcher, from which Machine's
 		// renderer builds the gateway's roles.
-		lines := m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody)
-		depth := 2
 		if ms := m.methodList(); ms != nil {
 			other := fmt.Sprintf("@r%d_other", i+1)
+			allow := "Allow " + strconv.Quote(strings.Join(ms, ", "))
 			w(2, other+" not method "+strings.Join(ms, " "))
-			if !m.level.Anonymous() {
-				w(2, "route {")
-				depth = 3
+			if m.level.Anonymous() {
+				w(2, "header "+other+" "+allow)
+				w(2, "respond "+other+" 405")
+			} else {
+				w(2, "route "+other+" {")
+				w(3, fmt.Sprintf("import role_gate %q %q", site.Name, m.level.RoleName()))
+				w(3, "header "+allow)
+				w(3, "respond 405")
+				w(2, "}")
 			}
-			w(depth, "header "+other+" Allow "+strconv.Quote(strings.Join(ms, ", ")))
-			w(depth, "respond "+other+" 405")
 		}
-		for _, line := range lines {
-			w(depth, line)
-		}
-		if depth == 3 {
-			w(2, "}")
+		for _, line := range m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody) {
+			w(2, line)
 		}
 		w(1, "}")
 	}

@@ -789,9 +789,9 @@ func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
 // the route's address 405, and never hands it to another block (A3). A
 // POST to a public address inside an admin folder never reaches the app
 // through strip_public (the 16 December 2026 review, Medium 2), and a POST
-// to a GET webhook is refused at the proxy. In a guarded handle, the 405
-// and the guard share one route block, because Caddy runs a guard's route
-// block before a respond beside it. Each handle keeps its one-line path
+// to a GET webhook is refused at the proxy. In a guarded handle, a
+// stranger meets the gateway, through the catch-all's gate, before the
+// 405. Each handle keeps its one-line path
 // matcher, and an open handle holds no guard, as Machine's renderer
 // requires. Checked against Caddy 2.11.9, Machine's pinned proxy, and
 // Machine's released renderer through kitgate.
@@ -816,9 +816,9 @@ func TestOpeningAnswersOnlyItsMethods(t *testing.T) {
 			"\t\treverse_proxy x:8080 {\n",
 		// The webhook: a POST to a GET webhook is answered 405.
 		"\t\t@r1_other not method GET HEAD\n\t\theader @r1_other Allow \"GET, HEAD\"\n\t\trespond @r1_other 405\n\t\trequest_body {\n",
-		// The admin folder: the 405 and the guard share one route block.
-		"\t\t@r6_other not method GET HEAD POST\n\t\troute {\n\t\t\theader @r6_other Allow \"GET, HEAD, POST\"\n" +
-			"\t\t\trespond @r6_other 405\n\t\t\timport role \"x\" \"admin\" x:8080\n\t\t}\n",
+		// The admin folder: a stranger meets the gateway before the 405.
+		"\t\t@r6_other not method GET HEAD POST\n\t\troute @r6_other {\n\t\t\timport role_gate \"x\" \"admin\"\n" +
+			"\t\t\theader Allow \"GET, HEAD, POST\"\n\t\t\trespond 405\n\t\t}\n\t\timport role \"x\" \"admin\" x:8080\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the snippet lacks %q:\n%s", want, out)
