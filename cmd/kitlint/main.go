@@ -5,8 +5,8 @@
 // Go code outside the kit must not make its own network clients: no
 // http.Get or its siblings, no http.DefaultClient or DefaultTransport, no
 // http.Client or http.Transport literals, no net.Dial or tls.Dial, and no
-// os/exec. Outside services are reached through egress.New, so app.yaml
-// stays the complete list.
+// os/exec. Outside services are reached through egress.New, so outbound in
+// backbar.yaml stays the complete list.
 //
 // Nor may it read or write a cookie with net/http's own calls: a cookie is
 // kept through package device, which signs it and sets its attributes.
