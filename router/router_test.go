@@ -840,3 +840,43 @@ func TestOpeningAnswersOnlyItsMethods(t *testing.T) {
 		t.Error("unbalanced braces")
 	}
 }
+
+// A card page is matched by its class, like every other route: the
+// address, its final-slash form and its format-suffix forms, in any case.
+// Matched by its exact path only, /a/ would fall to the user folder around
+// it, and a framework that ignores a final slash would run the card page
+// for any user (repair of 16 December 2026). A form that another route
+// registers stays with that route. Checked against Caddy 2.11.9, Machine's
+// pinned proxy.
+func TestCardPageMatchedByItsClass(t *testing.T) {
+	h := func(http.ResponseWriter, *http.Request) {}
+	site := Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{Name: "night", Label: "Night card", Card: true}},
+		CardPages: []CardPage{{Path: "/a", Label: "The ward list"}}}
+	rt := New(Options{PublicOrigin: origin})
+	rt.HandleFunc("GET /", access.Role("user"), h)
+	rt.HandleFunc("POST /", access.Role("user"), h)
+	rt.HandleFunc("GET /a", access.CardRole("night"), h)
+	out, err := rt.Caddy(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\t@(r\d+) path /a /a/ /a\.\*\n\thandle @r\d+ \{\n\t\timport role "x" "night" x:8080$`).MatchString(out) {
+		t.Errorf("the card page is not matched by its class:\n%s", out)
+	}
+	if !strings.Contains(out, `# scaffold-card-pages: /a "The ward list"`) {
+		t.Errorf("the card no longer lands at its declared path:\n%s", out)
+	}
+
+	// /a/ registered as a route of its own keeps its own block.
+	rt = New(Options{PublicOrigin: origin})
+	rt.HandleFunc("GET /", access.Role("user"), h)
+	rt.HandleFunc("GET /a", access.CardRole("night"), h)
+	rt.HandleFunc("GET /a/{$}", access.Role("user"), h)
+	out, err = rt.Caddy(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\t@r\d+ path /a /a\.\*$`).MatchString(out) || !regexp.MustCompile(`(?m)^\t@r\d+ path /a/$`).MatchString(out) {
+		t.Errorf("a registered /a/ was taken from its route:\n%s", out)
+	}
+}

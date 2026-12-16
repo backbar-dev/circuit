@@ -243,6 +243,7 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	if err := rt.checkCardPages(site.CardPages, matches); err != nil {
 		return "", err
 	}
+	cardPageClasses(site.CardPages, matches)
 	if !gated {
 		w(0, "# scaffold-lint: public -- "+strings.Join(reasons, "; "))
 	} else {
@@ -333,6 +334,61 @@ func (rt *Router) Caddy(site Site) (string, error) {
 		return "", err
 	}
 	return out, nil
+}
+
+// cardPageClasses widens the matcher of each card page that is an exact
+// address to the page's class: the address with one final slash, and with
+// a format suffix on its last segment, such as /a/ and /a.json beside /a.
+// Caddy's path matcher already ignores case. Without this, /a/ would fall
+// to a looser block around the page, such as a user folder, and a
+// framework that ignores a final slash would run the card page there.
+// The card lands at the declared path, which the scaffold-card-pages
+// marker names. A form another block's route registers, such as /a/ for a
+// GET /a/ route, stays with that block.
+func cardPageClasses(pages []CardPage, matches []*caddyMatch) {
+	for _, cp := range pages {
+		if cp.Path == "/" || strings.HasSuffix(cp.Path, "/") {
+			continue
+		}
+		var m *caddyMatch
+		for _, c := range matches {
+			if caddyCovers(c.paths, cp.Path) {
+				m = c
+				break
+			}
+		}
+		if m == nil || !m.exact || !contains(m.paths, cp.Path) {
+			continue
+		}
+		// claimed reports whether another block holds a path of the form:
+		// /a/ or /a/* for the slash form, and anything under /a. for the
+		// suffix form.
+		claimed := func(form string) bool {
+			for _, c := range matches {
+				if c == m {
+					continue
+				}
+				for _, p := range c.paths {
+					switch form {
+					case cp.Path + "/":
+						if p == form || p == form+"*" {
+							return true
+						}
+					default:
+						if strings.HasPrefix(p, cp.Path+".") {
+							return true
+						}
+					}
+				}
+			}
+			return false
+		}
+		for _, form := range []string{cp.Path + "/", cp.Path + ".*"} {
+			if !claimed(form) && !contains(m.paths, form) {
+				m.paths = append(m.paths, form)
+			}
+		}
+	}
 }
 
 // checkCardPages refuses a card page that a card could not open: one that
