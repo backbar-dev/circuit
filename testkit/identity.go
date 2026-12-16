@@ -66,9 +66,18 @@ type Identity struct {
 // records.
 func (i Identity) Named() bool { return i.Email != "" }
 
+// ProxyAddress is the proxy's address in tests. A router believes the
+// identity headers only from its proxy's address (BACKBAR_PROXY_ADDRESS), so
+// in a test built with the kittest tag, importing testkit sets that variable
+// to this address, unless the environment already sets it,
+// and Sign makes each request come from it.
+const ProxyAddress = "10.232.1.2"
+
 // Sign sets the identity headers the gateway would send, after deleting any
-// the request already carries.
+// the request already carries, and makes the request come from the proxy's
+// address, as the gateway's headers reach an app only through the proxy.
 func (i Identity) Sign(r *http.Request) {
+	r.RemoteAddr = ProxyAddress + ":40000"
 	gateway.StripHeaders(r)
 	switch {
 	case i.CardLabel != "":

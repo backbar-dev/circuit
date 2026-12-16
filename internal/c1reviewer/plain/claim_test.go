@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +30,13 @@ import (
 )
 
 const plainApp = "teamdemo"
+
+// TestMain gives the router the proxy address that httptest.NewRequest gives
+// every request, as the platform gives an app BACKBAR_PROXY_ADDRESS.
+func TestMain(m *testing.M) {
+	os.Setenv(gateway.EnvProxyAddress, "192.0.2.1")
+	os.Exit(m.Run())
+}
 
 func plainRouter(t *testing.T, k signedid.Key) *router.Router {
 	t.Helper()
