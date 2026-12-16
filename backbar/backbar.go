@@ -301,11 +301,6 @@ type Service struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
-// relaxes reports whether the service relaxes the named protection.
-func (s Service) relaxes(name string) bool {
-	return slices.Contains(s.Relax, name)
-}
-
 // ownImage reports whether the service runs an image of its own, rather
 // than the app's image.
 func (s Service) ownImage() bool { return s.Image != "app" }
