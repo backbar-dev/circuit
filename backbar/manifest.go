@@ -15,7 +15,9 @@ import "github.com/backbar-dev/circuit/manifest"
 //	                             copy's name (A12), so a standalone
 //	                             build serves <name>.{$DOMAIN}
 //	site.port                    Port, 8080 when absent
-//	data.class                   DataClass
+//	data.class                   DataClass, and for health the
+//	                             HealthAttestation
+//	                             compliance/health-attestation.md
 //	outbound[]                   Outbound
 //	email.purpose                Email.Purpose
 //	roles[]                      Roles
@@ -37,6 +39,9 @@ func (f *File) Manifest() (*manifest.Manifest, error) {
 		DataClass: manifest.DataClass(f.Data.Class),
 		Records:   f.Circuit.Records,
 		Libraries: f.Circuit.Libraries,
+	}
+	if m.DataClass == manifest.DataHealth {
+		m.HealthAttestation = manifest.DefaultHealthAttestation
 	}
 	for _, o := range f.Outbound {
 		m.Outbound = append(m.Outbound, manifest.Outbound{Host: o.Host, Purpose: o.Purpose})
