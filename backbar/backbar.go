@@ -54,7 +54,7 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "141879ee7ed4c9148d7593df30ce6193abe883c3"
+	SchemaCommit = "b1510f9a3f936fb7a5d17e4fe8a75b5a6a7d8497"
 	SchemaSHA256 = "5913a79c941c340592c473421cde85a59892854206c8b0e0fa5d13e901de358e"
 )
 
