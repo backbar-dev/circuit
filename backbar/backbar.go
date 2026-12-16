@@ -477,7 +477,7 @@ func nodeValue(n *yaml.Node) (any, error) {
 			// A YAML 1.1 reader, such as Machine's PyYAML, reads a plain
 			// key such as ON or YES as a boolean, where yaml.v3 reads text,
 			// so the two would see different keys. Quoted, they agree.
-			if plainStyle(k) && (yaml11Key.MatchString(k.Value) || yaml11Plain.MatchString(k.Value)) {
+			if plainStyle(k) && (yaml11Key.MatchString(k.Value) || yaml11Plain.MatchString(k.Value) || yaml11Timestamp.MatchString(k.Value)) {
 				return nil, fmt.Errorf("line %d: the key %q reads as a boolean or a number to a YAML 1.1 reader such as Machine's; quote it if it is text", k.Line, k.Value)
 			}
 			if plainStyle(k) && noConstructor[k.Value] {
@@ -509,7 +509,7 @@ func nodeValue(n *yaml.Node) (any, error) {
 			// A YAML 1.1 reader, such as Machine's PyYAML, reads these
 			// plain words and sexagesimal numbers as a boolean or a number,
 			// where yaml.v3 reads text. Quoted, they are text to both.
-			if plainStyle(n) && yaml11Plain.MatchString(n.Value) {
+			if plainStyle(n) && (yaml11Plain.MatchString(n.Value) || yaml11Timestamp.MatchString(n.Value)) {
 				return nil, fmt.Errorf("%s: %q reads as a boolean or a number to some YAML readers; quote it if it is text", where(), n.Value)
 			}
 			// PyYAML resolves a plain = or << to a tag it cannot
@@ -585,6 +585,11 @@ var plainInt = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
 // may not be unquoted: PyYAML reads some of them as booleans, and the rest
 // are refused so that no spelling is left to chance.
 var yaml11Key = regexp.MustCompile(`(?i)^(?:y|n|yes|no|on|off|true|false)$`)
+
+// yaml11Timestamp is PyYAML's timestamp pattern. yaml.v3 reads a date with
+// a time and a space-separated offset, such as 2001-12-14 21:59:43.10 -5,
+// as text, where PyYAML reads a timestamp.
+var yaml11Timestamp = regexp.MustCompile(`^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9]{1,2}(?::[0-9]{2})?))?)$`)
 
 // noConstructor holds the plain scalars that PyYAML resolves to a tag it
 // cannot construct: = is the value tag, and << is the merge key.

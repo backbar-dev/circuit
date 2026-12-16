@@ -253,6 +253,9 @@ func TestYAML11KeysAndScalars(t *testing.T) {
 		"envYES":   head + "services:\n  - name: worker\n    image: app\n    environment:\n      YES: \"1\"\n" + route,
 		"eq_title": strings.Replace(head, "title: Notices", "title: =", 1) + route,
 	}
+	for _, v := range []string{"2001-12-14 21:59:43.10 -5", "2001-12-14t21:59:43Z", "2001-1-4 1:59:43"} {
+		cases["timestamp "+v] = strings.Replace(head, "title: Notices", "title: "+v, 1) + route
+	}
 	for _, k := range []string{"y", "N", "oN", "Off", "yes", "NO", "True"} {
 		cases["key "+k] = head + "run:\n  environment:\n    " + k + ": \"1\"\n" + route
 	}
