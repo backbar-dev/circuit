@@ -128,7 +128,7 @@ func (c *provisionalCount) add(rel string) {
 	switch rel {
 	case "design-docs/_index.md":
 		c.log++
-	case "app.yaml":
+	case "app.yaml", "backbar.yaml":
 		c.manifest++
 	case "design-docs/access-matrix.md", "access-matrix.md":
 		c.matrix++

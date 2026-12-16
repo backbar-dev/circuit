@@ -101,7 +101,7 @@ func Site(m *manifest.Manifest) router.Site {
 		pages = append(pages, router.CardPage{Path: p.Path, Label: p.Label})
 	}
 	return router.Site{Name: m.Name, Host: m.SiteHost(), Port: m.Port, MemberGroups: m.Members,
-		Label: m.Title, Roles: roles, CardPages: pages}
+		Label: m.Title, Roles: roles, CardPages: pages, Declared: m.FromBackbarFile()}
 }
 
 // Build returns the declaration of the app that m and rt describe. It
@@ -110,25 +110,36 @@ func Site(m *manifest.Manifest) router.Site {
 //
 // Build reads the hard-to-undo decisions still marked provisional
 // (HardUnconfirmed) from the working directory when it is the app's root (it
-// holds app.yaml), as it is under make generate and kitlint, so that every
+// holds backbar.yaml or app.yaml), as it is under make generate and kitlint, so that every
 // app on this kit carries them without a change to its own code. Anywhere
 // else HardUnconfirmed is nil, written as null, so that a declaration built
 // from the wrong directory is refused by a server rather than read as one
 // with nothing waiting. BuildIn names the root instead.
 func Build(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
-	if _, err := os.Stat("app.yaml"); err == nil {
+	if isRoot(".") {
 		return BuildIn(".", m, rt)
 	}
 	return assemble(m, rt)
 }
 
+// isRoot reports whether dir is an app's root: it holds backbar.yaml or
+// app.yaml.
+func isRoot(dir string) bool {
+	for _, name := range []string{"backbar.yaml", "app.yaml"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildIn is Build for the app whose source is under root: it lists the
 // hard-to-undo decisions still marked provisional there. It refuses a root
-// that holds no app.yaml, so that a declaration is never built from the
+// that holds neither backbar.yaml nor app.yaml, so that a declaration is never built from the
 // wrong directory with nothing listed.
 func BuildIn(root string, m *manifest.Manifest, rt *router.Router) (Declaration, error) {
-	if _, err := os.Stat(filepath.Join(root, "app.yaml")); err != nil {
-		return Declaration{}, fmt.Errorf("declaration: %s is not the app's root: %w", root, err)
+	if !isRoot(root) {
+		return Declaration{}, fmt.Errorf("declaration: %s is not the app's root: it holds neither backbar.yaml nor app.yaml", root)
 	}
 	d, err := assemble(m, rt)
 	if err != nil {
