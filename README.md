@@ -1524,10 +1524,11 @@ back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.35
 
-This section describes the next release, which has not been published yet. It changes which `backbar.yaml` files are valid and what the generated Caddy snippet answers.
+v0.36.0 changes which `backbar.yaml` files are valid and what the generated Caddy snippet answers.
 
 - Package `backbar` applies the owner's repairs to A3's route rule. Two routes on one address or folder must be comparable, so that one admits everyone the other admits. A webhook's address carries no other route. A route that allows `POST` admits no more than every route on its pattern or on a folder around it, whatever methods that route allows. kitlint, kitgate and `circuit routes` refuse a file or a route table that breaks one of these rules.
 - The generated snippet answers 405 to any method that a public route or a webhook does not declare, so such a request never reaches the app through `strip_public`. Run `make generate` and commit the result. A guarded route, such as a card page that is more open than the folder around it, has no such 405 at the proxy. A request with another method passes that route's guard and reaches whatever pattern ServeMux chooses, and the router's check of that pattern's level in the app is what refuses it. A user's `POST /ward`, for example, reaches an admin `POST /` handler and is refused with 403.
+- A health app declared in `backbar.yaml` now gets the default attestation path, as one declared in `app.yaml` already did.
 - Caddy's `path` matcher ignores case, and ServeMux does not. A request for `/WARD` therefore meets the guard of the route registered as `/ward`, and the app's ServeMux then gives it to whichever pattern matches the capitals, usually a broader one with a stricter level. The router checks each route's level in the app, and that check is what refuses such a request.
 
 ## Upgrading from v0.34
