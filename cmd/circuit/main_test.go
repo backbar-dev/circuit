@@ -74,3 +74,26 @@ func TestUsage(t *testing.T) {
 		t.Error("a level that does not parse was accepted")
 	}
 }
+
+// The review's cases/both: a root that holds both backbar.yaml and app.yaml
+// is refused, with -check and without it.
+func TestRoutesRefusesBothDeclarations(t *testing.T) {
+	dir := t.TempDir()
+	src, err := os.ReadFile("testdata/app/backbar.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "backbar.yaml"), src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte("name: notices\ntitle: Notices\nsubdomain: notices\ndata_class: none\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"routes", "-check", "-table", "-", dir}, {"routes", "-table", "-", dir}} {
+		var out, errb bytes.Buffer
+		code := run(args, strings.NewReader(table), &out, &errb)
+		if code != 2 || !strings.Contains(errb.String(), "both backbar.yaml and app.yaml") {
+			t.Errorf("%v: exit %d: %s%s", args, code, out.String(), errb.String())
+		}
+	}
+}
