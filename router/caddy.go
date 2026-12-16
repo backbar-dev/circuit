@@ -295,29 +295,23 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			}
 			w(2, "# scaffold-lint: open-path -- "+strings.Join(m.paths, " ")+": "+reason)
 		}
-		// A route answers only its own methods: Caddy answers any other
-		// method at the route's address 405, and never hands it to another
-		// block (A3). An open handle answers it at once. A guarded handle
-		// first sends the request through the gateway, with the gate the
-		// catch-all uses, so a stranger meets the gateway before learning
-		// anything about the route. Both the guard's snippet and this gate
-		// are route blocks, which Caddy runs in the order written. Each
-		// handle keeps its one-line path matcher, from which Machine's
-		// renderer builds the gateway's roles.
-		if ms := m.methodList(); ms != nil {
+		// An opening or a webhook answers only its own methods: Caddy
+		// answers any other method at its address 405, and never hands it
+		// to another block (A3). A POST to a public address inside an admin
+		// folder, or to a GET webhook, is refused at the proxy and never
+		// reaches the app through strip_public. The handle keeps its
+		// one-line path matcher, from which Machine's renderer builds the
+		// gateway's roles.
+		//
+		// A guarded handle is left to its guard and the app's own check.
+		// Machine's released renderer refuses a second guard in a handle,
+		// and a 405 beside the guard's route block would answer a stranger
+		// before the gateway does.
+		if ms := m.methodList(); ms != nil && m.level.Anonymous() {
 			other := fmt.Sprintf("@r%d_other", i+1)
-			allow := "Allow " + strconv.Quote(strings.Join(ms, ", "))
 			w(2, other+" not method "+strings.Join(ms, " "))
-			if m.level.Anonymous() {
-				w(2, "header "+other+" "+allow)
-				w(2, "respond "+other+" 405")
-			} else {
-				w(2, "route "+other+" {")
-				w(3, fmt.Sprintf("import role_gate %q %q", site.Name, m.level.RoleName()))
-				w(3, "header "+allow)
-				w(3, "respond 405")
-				w(2, "}")
-			}
+			w(2, "header "+other+" Allow "+strconv.Quote(strings.Join(ms, ", ")))
+			w(2, "respond "+other+" 405")
 		}
 		for _, line := range m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody) {
 			w(2, line)
