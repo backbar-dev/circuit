@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 
@@ -58,7 +57,10 @@ func methodRank(m string) int {
 // which would need a wildcard. The message names the folder to register
 // the stricter routes under instead.
 func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, error) {
-	type key struct{ path, who, readers, card string }
+	type key struct {
+		path, who, readers, card string
+		cardRole                 bool
+	}
 	type at struct{ path, method string }
 	merged := map[key]map[string]bool{}
 	seen := map[at]struct {
@@ -66,7 +68,6 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 		pattern string
 	}{}
 	var problems []string
-	cardRoles := map[string]bool{}
 	for _, r := range routes {
 		if r.Method == "GET" && r.Path == "/healthz" && r.Level.Anonymous() && !r.Level.IsWebhook() {
 			continue
@@ -86,9 +87,6 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 			problems = append(problems, fmt.Sprintf("%s: a webhook is an address, so register it on an exact path, such as POST /hooks/mail, and not on a pattern that ends in a slash or holds a {name} (A3)", r.Pattern))
 			continue
 		}
-		if r.Level.IsCardRole() {
-			cardRoles[who] = true
-		}
 		label, card := cardPages[p]
 		if card {
 			if !r.Level.AdmitsCards() {
@@ -100,7 +98,7 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 				continue
 			}
 		}
-		k := key{p, who, strings.Join(readers, ","), label}
+		k := key{p, who, strings.Join(readers, ","), label, r.Level.IsCardRole()}
 		if merged[k] == nil {
 			merged[k] = map[string]bool{}
 		}
@@ -122,7 +120,7 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 	}
 	out := make([]Route, 0, len(merged))
 	for k, ms := range merged {
-		r := Route{Path: k.path, Who: k.who, Readers: strings.Split(k.readers, ","), CardPage: k.card, cardRole: cardRoles[k.who]}
+		r := Route{Path: k.path, Who: k.who, Readers: strings.Split(k.readers, ","), CardPage: k.card, cardRole: k.cardRole}
 		for m := range ms {
 			r.Methods = append(r.Methods, m)
 		}
@@ -343,27 +341,25 @@ func CardRoles(registered []Route) []string {
 	return out
 }
 
-// CompareCardRoles lists every role that the app treats as a card role and
-// backbar.yaml does not mark card: true, and every role backbar.yaml marks
-// card: true whose routes the app registers without access.CardRole.
+// CompareCardRoles lists every route the app registers with
+// access.CardRole for a role that backbar.yaml does not mark card: true,
+// and every route of a role marked card: true that the app registers
+// without access.CardRole. Every route of a card role is registered with
+// access.CardRole, so a role whose routes mix the two is refused route by
+// route.
 func CompareCardRoles(f *File, registered []Route) []string {
-	code := map[string]bool{}
-	for _, r := range CardRoles(registered) {
-		code[r] = true
-	}
-	used := map[string]bool{}
-	for _, r := range registered {
-		used[r.Who] = true
+	card := map[string]bool{}
+	for _, r := range f.Roles {
+		card[r.Name] = r.Card
 	}
 	var out []string
-	for _, name := range CardRoles(registered) {
-		if !slices.ContainsFunc(f.Roles, func(r Role) bool { return r.Name == name && r.Card }) {
-			out = append(out, fmt.Sprintf("role %s: the app registers its routes with access.CardRole, and backbar.yaml does not mark it card: true", name))
-		}
-	}
-	for _, r := range f.Roles {
-		if r.Card && used[r.Name] && !code[r.Name] {
-			out = append(out, fmt.Sprintf("role %s: backbar.yaml marks it card: true, and the app registers its routes with access.Role, which refuses cards", r.Name))
+	for _, r := range registered {
+		where := strings.Join(r.Methods, ", ") + " " + r.Path
+		switch {
+		case r.cardRole && !card[r.Who]:
+			out = append(out, fmt.Sprintf("%s: the app registers it with access.CardRole(%q), and backbar.yaml does not mark the role %s card: true", where, r.Who, r.Who))
+		case !r.cardRole && card[r.Who]:
+			out = append(out, fmt.Sprintf("%s: backbar.yaml marks the role %s card: true, and the app registers this route with access.Role(%q), which refuses cards; register every route of a card role with access.CardRole(%q)", where, r.Who, r.Who, r.Who))
 		}
 	}
 	return out
