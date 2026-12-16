@@ -841,7 +841,7 @@ func checkPrivacy(root string, m *manifest.Manifest) []finding {
 	var out []finding
 	if _, err := os.Stat(filepath.Join(root, "design-docs", "privacy.md")); err != nil {
 		out = append(out, finding{"design-docs/privacy.md", "privacy",
-			"an app whose data_class is " + string(m.DataClass) + " needs a privacy page in its design docs: what it holds, who sees it, where it is kept and for how long"})
+			"an app whose data.class is " + string(m.DataClass) + " needs a privacy page in its design docs: what it holds, who sees it, where it is kept and for how long"})
 	}
 	cmd := exec.Command("go", "run", "./cmd/server", "-routes")
 	cmd.Dir = root
@@ -851,7 +851,7 @@ func checkPrivacy(root string, m *manifest.Manifest) []finding {
 	}
 	if !regexp.MustCompile(`(?m)^GET\s+/privacy\s+public\b`).Match(routes) {
 		out = append(out, finding{"internal/web/server.go", "privacy",
-			"an app whose data_class is " + string(m.DataClass) + " needs a public GET /privacy page for the people whose information it holds"})
+			"an app whose data.class is " + string(m.DataClass) + " needs a public GET /privacy page for the people whose information it holds"})
 	}
 	return out
 }
@@ -928,7 +928,7 @@ func checkGoMod(root string, m *manifest.Manifest, minKit string) []finding {
 			continue
 		}
 		if !declared[mod] {
-			out = append(out, finding{pos, "gomod", mod + " is a direct dependency that the app does not declare; add it under libraries (circuit.libraries in backbar.yaml) with what it is for"})
+			out = append(out, finding{pos, "gomod", mod + " is a direct dependency that the app does not declare; add it under circuit.libraries in backbar.yaml with what it is for"})
 		}
 	}
 	return out

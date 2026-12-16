@@ -3,7 +3,7 @@
 //
 // It runs the app's tests in the ownership_mutate build, first with every
 // check in place, which must pass, and then once for each table declared
-// under records in app.yaml, with package ownership's checks on that table
+// under circuit.records in backbar.yaml, with package ownership's checks on that table
 // switched off (KIT_OWNERSHIP_DISABLE). Each of those runs must fail with at
 // least one "access matrix:" failure from package testkit. A run that passes
 // means the matrix would not notice if the app forgot its checks on that
@@ -31,7 +31,7 @@
 //	list    a list, a count or an export (ownership.Visible)
 //	role    the role in a role: or managed: mode, which every signed-in
 //	        person then counts as holding
-//	parent  a child table's link to its parent (child_of in app.yaml), so
+//	parent  a child table's link to its parent (child_of under circuit.records), so
 //	        that a child record is reached under its own rule alone,
 //	        whoever may reach the record it belongs to
 //
@@ -452,7 +452,7 @@ func parentRuns(m mutation, under string, listed map[string]bool) []string {
 }
 
 // checkParent makes a run MISSED when a report line names a parent other
-// than the one app.yaml declares for the table (child_of): only the
+// than the one backbar.yaml declares for the table (child_of): only the
 // table's own parent's check can confine its list, and ownership never
 // notes another, so such a line is not to be trusted.
 func checkParent(r *result, m *manifest.Manifest) {

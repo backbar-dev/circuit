@@ -105,7 +105,7 @@ func checkPrivacyPlaceholders(root string, m *manifest.Manifest) []finding {
 			for _, p := range privacyPlaceholders {
 				if strings.Contains(line, p) {
 					out = append(out, finding{fmt.Sprintf("%s:%d", filepath.ToSlash(rel), i+1), "privacy",
-						"the privacy text still holds the template's placeholder (\"" + p + "\"); an app whose data_class is " + string(m.DataClass) +
+						"the privacy text still holds the template's placeholder (\"" + p + "\"); an app whose data.class is " + string(m.DataClass) +
 							" should replace it with what the app holds, who sees it, where it is kept and for how long, before anyone relies on the page"})
 					break
 				}
@@ -117,7 +117,7 @@ func checkPrivacyPlaceholders(root string, m *manifest.Manifest) []finding {
 
 // provisionalCount counts the provisional decisions by where they are
 // written, so that CI shows how much of an unattended build is still a
-// guess: the seven decisions, the table rules in app.yaml, and the cells of
+// guess: the seven decisions, the table rules in backbar.yaml, and the cells of
 // the access matrix, as well as the rest.
 type provisionalCount struct {
 	total, hard, log, manifest, matrix, other int
@@ -144,7 +144,7 @@ func (c provisionalCount) String() string {
 		}
 		return fmt.Sprintf("%d %s", n, many)
 	}
-	return fmt.Sprintf("%s remain unconfirmed: %d in the decisions log (design-docs/_index.md), %d in the app's declaration (backbar.yaml or app.yaml), %d in the access matrix and %d elsewhere. %s hard to undo",
+	return fmt.Sprintf("%s remain unconfirmed: %d in the decisions log (design-docs/_index.md), %d in backbar.yaml, %d in the access matrix and %d elsewhere. %s hard to undo",
 		plural(c.total, "provisional decision", "provisional decisions"), c.log, c.manifest, c.matrix, c.other,
 		map[bool]string{true: "One is", false: fmt.Sprintf("%d are", c.hard)}[c.hard == 1])
 }
@@ -161,6 +161,6 @@ func summariseCount(c provisionalCount) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "## Provisional decisions\n\n| Where | Unconfirmed |\n|---|---|\n| The decisions log (`design-docs/_index.md`) | %d |\n| The app's declaration (`backbar.yaml` or `app.yaml`), such as the table rules | %d |\n| The access matrix | %d |\n| Elsewhere | %d |\n| All, of which %d are hard to undo | %d |\n\n",
+	fmt.Fprintf(f, "## Provisional decisions\n\n| Where | Unconfirmed |\n|---|---|\n| The decisions log (`design-docs/_index.md`) | %d |\n| `backbar.yaml`, such as the table rules under `circuit.records` | %d |\n| The access matrix | %d |\n| Elsewhere | %d |\n| All, of which %d are hard to undo | %d |\n\n",
 		c.log, c.manifest, c.matrix, c.other, c.hard, c.total)
 }
