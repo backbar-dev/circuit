@@ -360,7 +360,7 @@ func TestRevision11FileRules(t *testing.T) {
 	for image, want := range map[string]bool{
 		"ghcr.io/immich-app/postgres:14": true, "docker.io/bitnami/redis:7@sha256:00": true, "pgvector/pgvector:pg16": true,
 		"container-registry.oracle.com/mysql/community-server:8.4": true, "eqalpha/keydb": true, "tensorchord/postgres-vectors:1": true,
-		"cockroachdb/cockroach:v24": true, "localhost:5000/mariadb-custom:1": true, "minio/minio:latest": false,
+		"cockroachdb/cockroach:v24": true, "percona/percona-server-mongodb:7.0": true, "localhost:5000/mariadb-custom:1": true, "minio/minio:latest": false,
 		"nginx:1.27": false, "example.org/postgresql/tools:1": false, "redisinsight/redisinsight": false,
 	} {
 		if got := databaseEngine(image); got != want {

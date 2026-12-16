@@ -54,7 +54,7 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "b1510f9a3f936fb7a5d17e4fe8a75b5a6a7d8497"
+	SchemaCommit = "c83f32a56c4269e481e76594cb674128badd2391"
 	SchemaSHA256 = "5913a79c941c340592c473421cde85a59892854206c8b0e0fa5d13e901de358e"
 )
 
@@ -638,7 +638,7 @@ var (
 		"mongodb-enterprise-server", "redis", "redis-stack", "redis-stack-server", "valkey", "keydb", "dragonfly",
 		"couchdb", "cassandra", "neo4j", "influxdb", "clickhouse-server", "elasticsearch", "opensearch", "cockroach",
 	}
-	databaseEnginePrefixes = []string{"postgres-", "postgresql-", "mariadb-", "mysql-", "mongodb-", "redis-"}
+	databaseEnginePrefixes = []string{"postgres-", "postgresql-", "mariadb-", "mysql-", "mongodb-", "redis-", "percona-"}
 )
 
 // databaseEngine reports whether an image is one of A2.2's known database
