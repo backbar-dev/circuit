@@ -33,6 +33,13 @@ type Site struct {
 	// a GET route whose level admits a card (access.UserOrNetwork or
 	// access.CardRole).
 	CardPages []CardPage
+	// Declared is true when backbar.yaml declares the app. Machine then
+	// renders the roles, card roles and card pages from backbar.yaml, and
+	// the snippet carries none of the scaffold-roles, scaffold-card-roles
+	// and scaffold-card-pages markers, so that no server reads the app's
+	// roles from two places. Roles and CardPages are still checked against
+	// the routes.
+	Declared bool
 }
 
 // CardPage is one page a break-glass card may land on, with the label the
@@ -208,17 +215,17 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			}
 			w(0, fmt.Sprintf("# scaffold-app-label: %q", site.Label))
 		}
-		if len(site.Roles) > 0 {
+		if len(site.Roles) > 0 && !site.Declared {
 			var decl []string
 			for _, r := range site.Roles {
 				decl = append(decl, fmt.Sprintf("%s %q", r.Name, r.Label))
 			}
 			w(0, "# scaffold-roles: "+strings.Join(decl, " "))
 		}
-		if len(cardRoles) > 0 {
+		if len(cardRoles) > 0 && !site.Declared {
 			w(0, "# scaffold-card-roles: "+strings.Join(cardRoles, " "))
 		}
-		if len(site.CardPages) > 0 {
+		if len(site.CardPages) > 0 && !site.Declared {
 			var decl []string
 			for _, cp := range site.CardPages {
 				decl = append(decl, fmt.Sprintf("%s %q", cp.Path, cp.Label))

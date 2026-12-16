@@ -1,0 +1,9 @@
+backbar: 1
+name: exports
+title: Exports
+site: { health: { command: [CMD, /app/healthcheck] } }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /exports/*.csv, methods: [GET], who: admin }
+  - { path: /**, methods: [GET], who: public }

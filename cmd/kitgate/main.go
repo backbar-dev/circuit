@@ -35,6 +35,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/backbar-dev/circuit/backbar"
 	"html"
 	"io"
 	"net"
@@ -93,7 +94,7 @@ var (
 	keep         = flag.Bool("keep", false, "leave the stack running")
 	assertion    = flag.String("assertion", "enforce", "the app's GATEWAY_ASSERTION: off, warn or enforce")
 	matrixPath   = flag.String("matrix", "design-docs/access-matrix.md", "the app's access matrix, whose Route column is compared with the level each route declares; none skips the comparison")
-	manifestPath = flag.String("manifest", "app.yaml", "the app's manifest, for the roles the matrix's columns name")
+	manifestPath = flag.String("manifest", "", "the app's declaration, for the roles the matrix's columns name: backbar.yaml, or app.yaml when there is no backbar.yaml")
 	adminRole    = flag.String("admin-role", "admin", "the role the matrix's Administrator column holds")
 )
 
@@ -109,6 +110,12 @@ func main() {
 	}
 	mode, err := gateway.ParseAssertionMode(*assertion)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "kitgate:", err)
+		os.Exit(2)
+	}
+	// A root that holds both backbar.yaml and app.yaml is refused before
+	// anything runs, whatever -manifest and -matrix say.
+	if _, err := backbar.ManifestFile("."); err != nil {
 		fmt.Fprintln(os.Stderr, "kitgate:", err)
 		os.Exit(2)
 	}
@@ -219,9 +226,27 @@ func (t *tester) compareMatrix(table string) {
 		return
 	}
 	var man *manifest.Manifest
-	if b, err := os.ReadFile(*manifestPath); err == nil {
-		if man, err = manifest.Parse(b); err != nil {
-			t.failf("the manifest %s: %v", *manifestPath, err)
+	// main has already refused a root that holds both declarations.
+	file, err := backbar.ManifestFile(".")
+	if err != nil {
+		t.failf("%v", err)
+		return
+	}
+	path := *manifestPath
+	if path == "" {
+		path = file
+	}
+	if b, err := os.ReadFile(path); err == nil {
+		if filepath.Base(path) == backbar.FileName {
+			var f *backbar.File
+			if f, err = backbar.Parse(b); err == nil {
+				man, err = f.Manifest()
+			}
+		} else {
+			man, err = manifest.Parse(b)
+		}
+		if err != nil {
+			t.failf("the declaration %s: %v", path, err)
 			return
 		}
 	}

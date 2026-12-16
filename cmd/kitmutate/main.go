@@ -109,6 +109,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/backbar-dev/circuit/backbar"
 	"io"
 	"os"
 	"os/exec"
@@ -177,8 +178,12 @@ func (m mutation) source() string {
 	if m.file != "" {
 		return m.file
 	}
-	return "app.yaml"
+	return rootDeclaration
 }
+
+// rootDeclaration is the name of the root declaration, backbar.yaml or
+// app.yaml, which mutate sets before it builds a mutation.
+var rootDeclaration = "app.yaml"
 
 // it is the pronoun for what, and its verb's ending.
 func (m mutation) it() (string, string) {
@@ -231,7 +236,7 @@ func main() {
 	var o options
 	flag.StringVar(&o.pkg, "pkg", "./...", "the packages whose tests hold the access matrix")
 	flag.StringVar(&o.run, "run", "", "run only the tests matching this regular expression, as go test -run does")
-	flag.StringVar(&o.manifest, "manifest", "app.yaml", "the manifest, relative to the app's directory")
+	flag.StringVar(&o.manifest, "manifest", "", "the app's declaration, relative to the app's directory: backbar.yaml, or app.yaml when there is no backbar.yaml")
 	flag.BoolVar(&o.ops, "ops", false, "also switch off each operation on each table in turn: "+strings.Join(Ops, ", "))
 	flag.Parse()
 	o.dir = "."
@@ -539,8 +544,18 @@ func outsideMatrix(m mutation, out string) string {
 }
 
 func mutate(o options, w io.Writer) ([]result, error) {
+	// A root that holds both backbar.yaml and app.yaml is refused, whatever
+	// -manifest names.
+	file, err := backbar.ManifestFile(o.dir)
+	if err != nil {
+		return nil, err
+	}
+	if o.manifest == "" {
+		o.manifest = file
+	}
 	rootManifest := filepath.Join(o.dir, o.manifest)
-	m, err := manifest.Load(rootManifest)
+	rootDeclaration = filepath.ToSlash(o.manifest)
+	m, err := loadDeclaration(rootManifest)
 	if err != nil {
 		return nil, err
 	}
@@ -705,8 +720,22 @@ func mutate(o options, w io.Writer) ([]result, error) {
 	return results, nil
 }
 
-// nestedDeclarations lists the app.yaml files under root, other than the
-// root manifest, that the app loads: each in a directory whose Go files name
+// loadDeclaration reads a declaration as a manifest: backbar.yaml through
+// package backbar, and app.yaml through package manifest.
+func loadDeclaration(path string) (*manifest.Manifest, error) {
+	if filepath.Base(path) != backbar.FileName {
+		return manifest.Load(path)
+	}
+	f, err := backbar.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	return f.Manifest()
+}
+
+// nestedDeclarations lists the app.yaml files under root, other than an
+// app.yaml beside the root manifest, which declares the same app, that the
+// app loads: each in a directory whose Go files name
 // app.yaml, as a //go:embed line or a manifest.Load call does. It skips the
 // directories kitlint skips (.git, vendor, node_modules, testdata), the
 // hidden and underscored directories the go command ignores, and nested
@@ -726,7 +755,7 @@ func nestedDeclarations(root, rootManifest string) ([]string, error) {
 			}
 			return nil
 		}
-		if d.Name() != "app.yaml" || filepath.Clean(path) == filepath.Clean(rootManifest) {
+		if d.Name() != "app.yaml" || filepath.Dir(filepath.Clean(path)) == filepath.Dir(filepath.Clean(rootManifest)) {
 			return nil
 		}
 		loaded, err := loadsDeclaration(filepath.Dir(path))

@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/backbar-dev/circuit/backbar/circuit.schema.json",
+  "title": "The circuit key of backbar.yaml, version 1",
+  "description": "backbar.yaml's circuit key (A2.1) holds what only an app built on Circuit declares: the tables of records that belong to people, and the third-party Go modules the app requires. Package manifest's Record and Library types document each key, and package ownership enforces the records. The platform reads this key only when the image carries Circuit's attestation.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "records": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/record"
+      }
+    },
+    "libraries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "module",
+          "purpose"
+        ],
+        "properties": {
+          "module": {
+            "type": "string",
+            "pattern": "^[a-z0-9.-]+\\.[a-z]{2,}(/[A-Za-z0-9._~-]+)+$"
+          },
+          "purpose": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "column": {
+      "type": "string",
+      "pattern": "^[a-z_][a-z0-9_]{0,62}$"
+    },
+    "mode": {
+      "type": "string",
+      "pattern": "^(private|public|(role|managed):[a-z0-9][a-z0-9_-]{0,63})$"
+    },
+    "createMode": {
+      "type": "string",
+      "pattern": "^(private|public|(role|managed|on_behalf):[a-z0-9][a-z0-9_-]{0,63})$"
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table",
+        "label"
+      ],
+      "properties": {
+        "table": {
+          "$ref": "#/$defs/column"
+        },
+        "label": {
+          "$ref": "#/$defs/text"
+        },
+        "label_singular": {
+          "$ref": "#/$defs/text"
+        },
+        "id": {
+          "$ref": "#/$defs/column"
+        },
+        "owner": {
+          "$ref": "#/$defs/column"
+        },
+        "read": {
+          "$ref": "#/$defs/mode"
+        },
+        "change": {
+          "$ref": "#/$defs/mode"
+        },
+        "create": {
+          "$ref": "#/$defs/createMode"
+        },
+        "read_flag": {
+          "$ref": "#/$defs/column"
+        },
+        "recorded_by": {
+          "$ref": "#/$defs/column"
+        },
+        "reason": {
+          "$ref": "#/$defs/text"
+        },
+        "child_of": {
+          "$ref": "#/$defs/column"
+        },
+        "parent": {
+          "$ref": "#/$defs/column"
+        },
+        "assignee": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "column",
+            "role"
+          ],
+          "properties": {
+            "column": {
+              "$ref": "#/$defs/column"
+            },
+            "role": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

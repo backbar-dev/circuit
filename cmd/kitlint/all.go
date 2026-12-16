@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/backbar-dev/circuit/backbar"
 	"io"
 	"net/http"
 	"os"
@@ -31,9 +32,9 @@ type options struct {
 // lintAll runs every check on an app repository. Findings fail the run;
 // warnings are reported and do not.
 func lintAll(root string, opt options) (findings, warnings []finding, err error) {
-	m, err := manifest.Load(filepath.Join(root, "app.yaml"))
+	m, declFile, err := backbar.LoadManifest(root)
 	if err != nil {
-		return []finding{{"app.yaml", "manifest", err.Error()}}, nil, nil
+		return []finding{{declFile, "manifest", err.Error()}}, nil, nil
 	}
 	code, err := lint(root)
 	if err != nil {
@@ -78,7 +79,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	}
 	warnings = append(warnings, polls...)
 	if m.HealthUnattested(root) {
-		warnings = append(warnings, finding{"app.yaml", "health",
+		warnings = append(warnings, finding{declFile, "health",
 			"this app holds health information and " + m.HealthAttestation + " does not exist: until it exists, the app must not hold real health information (see compliance/README.md)"})
 	}
 	return findings, warnings, nil
@@ -880,7 +881,7 @@ var (
 )
 
 // checkGoMod refuses a replaced or too-old kit, and any direct third-party
-// dependency that app.yaml does not declare.
+// dependency that the app's declaration does not declare.
 func checkGoMod(root string, m *manifest.Manifest, minKit string) []finding {
 	b, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
@@ -927,7 +928,7 @@ func checkGoMod(root string, m *manifest.Manifest, minKit string) []finding {
 			continue
 		}
 		if !declared[mod] {
-			out = append(out, finding{pos, "gomod", mod + " is a direct dependency that app.yaml does not declare; add it under libraries with what it is for"})
+			out = append(out, finding{pos, "gomod", mod + " is a direct dependency that the app does not declare; add it under libraries (circuit.libraries in backbar.yaml) with what it is for"})
 		}
 	}
 	return out

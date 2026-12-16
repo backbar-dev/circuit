@@ -332,6 +332,25 @@ func TestCaddySnippet(t *testing.T) {
 	}
 }
 
+// An app that backbar.yaml declares carries no role markers: Machine
+// renders its roles from backbar.yaml.
+func TestCaddySnippetDeclared(t *testing.T) {
+	site := testSite
+	site.Declared = true
+	out, err := newTestRouter().Caddy(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"scaffold-roles", "scaffold-card-roles", "scaffold-card-pages"} {
+		if strings.Contains(out, marker) {
+			t.Errorf("a declared app's snippet carries %s:\n%s", marker, out)
+		}
+	}
+	if !strings.Contains(out, `import role "events" "admin" events:8080`) {
+		t.Errorf("the routes are missing:\n%s", out)
+	}
+}
+
 func TestCaddyRefusesAmbiguousPrefixes(t *testing.T) {
 	rt := New(Options{PublicOrigin: origin})
 	h := func(http.ResponseWriter, *http.Request) {}

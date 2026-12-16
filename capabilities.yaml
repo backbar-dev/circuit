@@ -282,6 +282,20 @@ capabilities:
       - manifest/manifest_test.go
     docs: [design-docs/what-the-author-decides.md]
 
+  - id: circuit.backbar-yaml
+    name: Reading backbar.yaml
+    kind: capability
+    summary: An app's backbar.yaml is checked against Machine's version 1 schema, pinned by commit and digest, and against the route rules one file can show, and gives the kit the app's routes, roles and manifest.
+    aka: [backbar.yaml, declaration file, routes file, schema, circuit key]
+    code:
+      - backbar
+      - internal/jsonschema
+    tests:
+      - backbar/backbar_test.go
+      - backbar/manifest_test.go
+      - internal/jsonschema/jsonschema_test.go
+    docs: [README.md]
+
   - id: circuit.lifecycle-header
     name: Lifecycle stages and the release header
     kind: capability

@@ -116,7 +116,7 @@ func TestProvisionalRunsOn(t *testing.T) {
 		}
 	}
 	count := got["design-docs/_index.md"]
-	if !strings.Contains(count, "11 provisional decisions remain unconfirmed: 2 in the decisions log (design-docs/_index.md), 2 in app.yaml, 4 in the access matrix and 3 elsewhere. One is hard to undo") {
+	if !strings.Contains(count, "11 provisional decisions remain unconfirmed: 2 in the decisions log (design-docs/_index.md), 2 in the app's declaration (backbar.yaml or app.yaml), 4 in the access matrix and 3 elsewhere. One is hard to undo") {
 		t.Errorf("the count: %q", count)
 	}
 }
