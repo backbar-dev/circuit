@@ -228,6 +228,9 @@ type Route struct {
 	// backbar.yaml alone does not say, so Parse leaves it empty, and the
 	// rules then take check: app (see webhookCheck).
 	check string
+	// cardRole is true on a route FromRouter read from a registration with
+	// access.CardRole.
+	cardRole bool
 }
 
 // Admits reports whether the route lists the reader.

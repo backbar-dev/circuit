@@ -1,6 +1,7 @@
 package backbar
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -42,12 +43,44 @@ routes:
   - { path: /requests/**, methods: [GET, POST], who: user }
   - { path: /admin/requests/**, methods: [POST], who: admin }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
-  - { path: /today, methods: [GET], who: oncall, readers: [person, card], card_page: "Today's list" }
+  - { path: /today, methods: [GET], who: oncall, card_page: "Today's list" }
   - { path: /hooks/mail, methods: [POST], who: webhook }
 `
 
+// parseFixture parses a fixture as Parse does. At stalePin, whose schema is
+// revision 16's and requires card in a card page's readers, which revision
+// 17 refuses, it skips the schema and runs the file check alone, so that
+// the fixtures can be written as revision 17 has them.
+func parseFixture(t *testing.T, b []byte) (*File, error) {
+	t.Helper()
+	if SchemaCommit != stalePin {
+		return Parse(b)
+	}
+	doc, err := decodeYAML(b)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	f := &File{}
+	if err := json.Unmarshal(raw, f); err != nil {
+		return nil, err
+	}
+	for i := range f.Routes {
+		if len(f.Routes[i].Readers) == 0 {
+			f.Routes[i].Readers = []string{ReaderPerson}
+		}
+	}
+	if probs := f.check(); len(probs) > 0 {
+		return nil, &Error{probs}
+	}
+	return f, nil
+}
+
 func TestCheckRouterAgrees(t *testing.T) {
-	f, err := Parse([]byte(fixtureFile))
+	f, err := parseFixture(t, []byte(fixtureFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +107,7 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 			if src == fixtureFile {
 				t.Fatal("the fixture did not change")
 			}
-			f, err := Parse([]byte(src))
+			f, err := parseFixture(t, []byte(src))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,21 +120,25 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 }
 
 func TestFromRouterRoundTrips(t *testing.T) {
-	f, _ := Parse([]byte(fixtureFile))
+	f, _ := parseFixture(t, []byte(fixtureFile))
 	got, err := FromRouter(fixtureRouter().Routes(), f.CardPages())
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := FormatRoutes(got)
-	again, err := Parse([]byte(strings.SplitAfter(fixtureFile, "routes:\n")[0] + strings.TrimPrefix(out, "routes:\n")))
+	again, err := parseFixture(t, []byte(strings.SplitAfter(fixtureFile, "routes:\n")[0]+strings.TrimPrefix(out, "routes:\n")))
 	if err != nil {
 		t.Fatalf("the printed routes do not parse: %v\n%s", err, out)
 	}
 	if d := CompareRoutes(f.Routes, again.Routes); len(d) > 0 {
 		t.Fatalf("%v\n%s", d, out)
 	}
-	if !strings.Contains(out, `card_page: "Today's list"`) || strings.Contains(out, "/healthz") {
+	if !strings.Contains(out, `card_page: "Today's list"`) || strings.Contains(out, "/healthz") || strings.Contains(out, "card]") {
 		t.Fatalf("output:\n%s", out)
+	}
+	roles := FormatRoles(f, got)
+	if !strings.Contains(roles, `{ name: oncall, label: "On call", card: true }`) || !strings.Contains(roles, `{ name: admin, label: "Approver" }`) {
+		t.Fatalf("roles:\n%s", roles)
 	}
 }
 
@@ -170,32 +207,47 @@ func TestFromRouterRefusesTwins(t *testing.T) {
 }
 
 // A CardRole route admits the card role's cards in the app, so the file
-// must admit them too, whether or not the route is a card page.
-func TestCardRoleNeedsCardReaders(t *testing.T) {
+// marks the role card: true, and card is never written in readers
+// (revision 17).
+func TestCardRoleNeedsCardTrue(t *testing.T) {
 	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
 	rt.HandleFunc("GET /list/{id}", access.CardRole("oncall"), ok)
+	rt.HandleFunc("GET /today", access.CardRole("oncall"), ok)
 	src := `backbar: 1
 name: x
 title: X
-site: { subdomain: x, port: 8080, health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 roles: [{ name: oncall, label: On call, card: true }]
 routes:
   - { path: /list/**, methods: [GET], who: oncall }
+  - { path: /today, methods: [GET], who: oncall, card_page: Today }
 `
-	f, err := Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "readers [card,person]") {
-		t.Fatalf("got %v", err)
-	}
-	f, err = Parse([]byte(strings.Replace(src, "who: oncall }", "who: oncall, readers: [person, card] }", 1)))
+	f, err := parseFixture(t, []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := CheckRouter(rt, f); err != nil {
 		t.Fatal(err)
+	}
+	f.Roles[0].Card = false
+	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "role oncall: the app registers its routes with access.CardRole") {
+		t.Fatalf("got %v", err)
+	}
+	plain := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	plain.HandleFunc("GET /list/{id}", access.Role("oncall"), ok)
+	plain.HandleFunc("GET /today", access.UserOrNetwork(), ok)
+	f.Roles[0].Card = true
+	if err := CheckRouter(plain, f); err == nil || !strings.Contains(err.Error(), "role oncall: backbar.yaml marks it card: true") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A webhook is an address, so a webhook registered on a folder is refused.
+func TestWebhookRegisteredOnAFolder(t *testing.T) {
+	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.Handle("POST /hooks/{sender}", access.Webhook("deliveries"), signed{ok})
+	if _, err := FromRouter(rt.Routes(), nil); err == nil || !strings.Contains(err.Error(), "a webhook is an address") {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -213,7 +265,7 @@ routes:
   - { path: /calendar/**, methods: [GET], who: public }
   - { path: /healthz, methods: [GET], who: public }
 `
-	f, err := Parse([]byte(src))
+	f, err := parseFixture(t, []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +281,7 @@ routes:
 			"POST /healthz: backbar.yaml declares it"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, err := Parse([]byte(strings.Replace(src, c.from, c.to, 1)))
+			f, err := parseFixture(t, []byte(strings.Replace(src, c.from, c.to, 1)))
 			if err != nil {
 				t.Fatal(err)
 			}

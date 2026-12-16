@@ -21,7 +21,9 @@ func TestRoutesPrintsA3(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
-	want := `routes:
+	want := `roles:
+  - { name: editor, label: "Editor" }
+routes:
   - { path: /, methods: [GET], who: public }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
   - { path: /notices/**, methods: [GET], who: user }

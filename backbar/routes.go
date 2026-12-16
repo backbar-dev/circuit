@@ -40,9 +40,12 @@ func methodRank(m string) int {
 //	access.Webhook       who: webhook
 //	access.Role(r)       who: r
 //	access.UserOrNetwork who: user, readers: [person, network]
-//	access.CardRole(r)   who: r, readers: [person, card]
+//	access.CardRole(r)   who: r, on a role that FormatRoles marks card: true
 //
-// A card page also admits card readers and carries its label.
+// A card page carries its label. card is never written in readers: Machine
+// adds it to the routes of a card role and to a card page (revision 17). A
+// webhook must be registered on an exact path, because a webhook is an
+// address.
 //
 // The router's own GET /healthz is left out: the container's health check
 // calls it directly and never through the proxy (A3), so it need not be
@@ -63,6 +66,7 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 		pattern string
 	}{}
 	var problems []string
+	cardRoles := map[string]bool{}
 	for _, r := range routes {
 		if r.Method == "GET" && r.Path == "/healthz" && r.Level.Anonymous() && !r.Level.IsWebhook() {
 			continue
@@ -78,6 +82,13 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 			continue
 		}
 		who, readers := whoOf(r.Level)
+		if who == WhoWebhook && shapeOf(p) != shapeAddress {
+			problems = append(problems, fmt.Sprintf("%s: a webhook is an address, so register it on an exact path, such as POST /hooks/mail, and not on a pattern that ends in a slash or holds a {name} (A3)", r.Pattern))
+			continue
+		}
+		if r.Level.IsCardRole() {
+			cardRoles[who] = true
+		}
 		label, card := cardPages[p]
 		if card {
 			if !r.Level.AdmitsCards() {
@@ -87,9 +98,6 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 			if shapeOf(p) != shapeAddress || len(methods) != 1 || methods[0] != "GET" {
 				problems = append(problems, fmt.Sprintf("%s: a card page must be an exact GET route", r.Pattern))
 				continue
-			}
-			if !slices.Contains(readers, ReaderCard) {
-				readers = append(readers, ReaderCard)
 			}
 		}
 		k := key{p, who, strings.Join(readers, ","), label}
@@ -114,7 +122,7 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 	}
 	out := make([]Route, 0, len(merged))
 	for k, ms := range merged {
-		r := Route{Path: k.path, Who: k.who, Readers: strings.Split(k.readers, ","), CardPage: k.card}
+		r := Route{Path: k.path, Who: k.who, Readers: strings.Split(k.readers, ","), CardPage: k.card, cardRole: cardRoles[k.who]}
 		for m := range ms {
 			r.Methods = append(r.Methods, m)
 		}
@@ -179,9 +187,6 @@ func whoOf(l access.Level) (who string, readers []string) {
 		return WhoPublic, []string{ReaderPerson}
 	case l.AdmitsCards() && !l.IsCardRole(): // access.UserOrNetwork
 		return WhoUser, []string{ReaderPerson, ReaderNetwork}
-	case l.IsCardRole():
-		// The app admits the card role's cards, so the file must too.
-		return l.RoleName(), []string{ReaderPerson, ReaderCard}
 	}
 	return l.RoleName(), []string{ReaderPerson}
 }
@@ -323,6 +328,94 @@ func CompareRoutes(declared, registered []Route) []string {
 	return out
 }
 
+// CardRoles lists, in order, the roles whose routes the app registers with
+// access.CardRole, which backbar.yaml marks card: true (revision 17).
+func CardRoles(registered []Route) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range registered {
+		if r.cardRole && !seen[r.Who] {
+			seen[r.Who] = true
+			out = append(out, r.Who)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CompareCardRoles lists every role that the app treats as a card role and
+// backbar.yaml does not mark card: true, and every role backbar.yaml marks
+// card: true whose routes the app registers without access.CardRole.
+func CompareCardRoles(f *File, registered []Route) []string {
+	code := map[string]bool{}
+	for _, r := range CardRoles(registered) {
+		code[r] = true
+	}
+	used := map[string]bool{}
+	for _, r := range registered {
+		used[r.Who] = true
+	}
+	var out []string
+	for _, name := range CardRoles(registered) {
+		if !slices.ContainsFunc(f.Roles, func(r Role) bool { return r.Name == name && r.Card }) {
+			out = append(out, fmt.Sprintf("role %s: the app registers its routes with access.CardRole, and backbar.yaml does not mark it card: true", name))
+		}
+	}
+	for _, r := range f.Roles {
+		if r.Card && used[r.Name] && !code[r.Name] {
+			out = append(out, fmt.Sprintf("role %s: backbar.yaml marks it card: true, and the app registers its routes with access.Role, which refuses cards", r.Name))
+		}
+	}
+	return out
+}
+
+// FormatRoles writes backbar.yaml's roles key for the roles the routes
+// name, with card: true on each card role, and each label from f when f
+// declares the role, or the role's name otherwise.
+func FormatRoles(f *File, registered []Route) string {
+	labels := map[string]string{}
+	if f != nil {
+		for _, r := range f.Roles {
+			labels[r.Name] = r.Label
+		}
+	}
+	card := map[string]bool{}
+	for _, r := range CardRoles(registered) {
+		card[r] = true
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, r := range registered {
+		switch r.Who {
+		case WhoUser, WhoPublic, WhoWebhook, WhoPlatform:
+			continue
+		}
+		if !seen[r.Who] {
+			seen[r.Who] = true
+			names = append(names, r.Who)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	b.WriteString("roles:\n")
+	for _, n := range names {
+		label := labels[n]
+		if label == "" {
+			label = n
+		}
+		q, _ := json.Marshal(label)
+		fmt.Fprintf(&b, "  - { name: %s, label: %s", n, q)
+		if card[n] {
+			b.WriteString(", card: true")
+		}
+		b.WriteString(" }\n")
+	}
+	return b.String()
+}
+
 func cardNote(label string) string {
 	if label == "" {
 		return ""
@@ -345,7 +438,7 @@ func CheckRouter(rt *router.Router, f *File) error {
 	if err != nil {
 		return err
 	}
-	if diff := CompareRoutes(f.Routes, got); len(diff) > 0 {
+	if diff := append(CompareRoutes(f.Routes, got), CompareCardRoles(f, got)...); len(diff) > 0 {
 		return fmt.Errorf("the app's routes differ from backbar.yaml:\n  %s", strings.Join(diff, "\n  "))
 	}
 	return nil

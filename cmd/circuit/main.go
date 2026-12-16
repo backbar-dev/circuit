@@ -2,8 +2,10 @@
 //
 //	circuit routes [-server ./cmd/server] [-table FILE] [-check] [dir]
 //
-// routes prints the app's routes in A3's form, as backbar.yaml's routes key,
-// so that an author can compare them with the file. It reads the route
+// routes prints the app's routes in A3's form, as backbar.yaml's roles and
+// routes keys, so that an author can compare them with the file. A role
+// whose routes the app registers with access.CardRole is written with
+// card: true, and card is never written in readers (revision 17). It reads the route
 // table the app prints with -routes (go run <server> -routes, run in dir),
 // or the table in FILE ("-" for standard input). The card page labels come
 // from backbar.yaml in dir, when it exists.
@@ -106,10 +108,10 @@ func routes(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if !*check {
-		fmt.Fprint(stdout, backbar.FormatRoutes(got))
+		fmt.Fprint(stdout, backbar.FormatRoles(file, got)+backbar.FormatRoutes(got))
 		return 0
 	}
-	if diff := backbar.CompareRoutes(file.Routes, got); len(diff) > 0 {
+	if diff := append(backbar.CompareRoutes(file.Routes, got), backbar.CompareCardRoles(file, got)...); len(diff) > 0 {
 		fmt.Fprintln(stderr, "The app's routes differ from backbar.yaml:")
 		for _, d := range diff {
 			fmt.Fprintln(stderr, "  "+d)
