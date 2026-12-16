@@ -617,14 +617,21 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 }
 
 // postAdmits reports whether route q admits everyone the POST route r
-// admits, as rule 3 compares them: as admitsEvery does, except that a
-// webhook q admits only its own senders, so it admits everyone r admits
-// only when r has its rule (repair 4).
+// admits, as rule 3 compares them (repair 4): a webhook admits only its own
+// senders, not everyone. A public route admits a webhook's senders, and so
+// does a webhook with the same check. Without a webhook, it is admitsEvery.
+// Machine's _admits_all_for_post is the reference.
 func postAdmits(q, r *Route) bool {
-	if q.Who == WhoWebhook {
-		return ruleOf(q) == ruleOf(r)
+	if q.Who != WhoWebhook && r.Who != WhoWebhook {
+		return admitsEvery(q, r)
 	}
-	return admitsEvery(q, r)
+	if r.Who == WhoPlatform {
+		return true
+	}
+	if q.Who == WhoWebhook {
+		return r.Who == WhoWebhook && webhookCheck(q) == webhookCheck(r)
+	}
+	return q.Who == WhoPublic
 }
 
 // isOpening reports whether routes[i] admits someone that a route on its

@@ -331,6 +331,12 @@ func TestPostIsNoMoreOpenThanAnyRouteAroundIt(t *testing.T) {
 		{"a public POST inside an admin POST folder", []Route{rt("/admin/**", post, "admin"), rt("/admin/x", post, "public")}, []int{3}},
 		{"an admin POST inside a user POST folder", []Route{rt("/admin/**", post, "user"), rt("/admin/x", post, "admin")}, nil},
 		{"a webhook POST beside a header webhook's GET", []Route{hook("/hooks/v", get, "header:X-A"), hook("/hooks/v", post, "header:X-B")}, []int{3}},
+		// Machine's valid example webhook-get-in-public-post-folder: no rule
+		// refuses it, and every POST spelling is answered 405 at the
+		// webhook's address or 404 by its shadow.
+		{"a GET webhook inside a public POST folder", []Route{rt("/hooks/**", post, "public"), hook("/hooks/verify", get, "app")}, nil},
+		{"a POST webhook inside a public folder", []Route{rt("/hooks/**", getPost, "public"), hook("/hooks/mail", post, "app")}, nil},
+		{"a POST webhook inside a user folder", []Route{rt("/**", get, "user"), hook("/hooks/mail", post, "app")}, []int{3}},
 	} {
 		got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery))
 		if fmt.Sprint(got) != fmt.Sprint(c.rules) {
