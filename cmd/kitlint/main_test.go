@@ -92,7 +92,7 @@ func TestInlineScriptsFollowBackbarYAML(t *testing.T) {
 			t.Fatal(err)
 		}
 		y := "backbar: 1\nname: notes\ntitle: Notes\n" +
-			"site: { subdomain: notes, port: 8080, health: { command: [CMD, /app, -healthcheck] } }\n" +
+			"site: { health: { command: [CMD, /app, -healthcheck] } }\n" +
 			"data: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n"
 		if allow {
 			y += "browser: { inline_scripts: true }\n"
