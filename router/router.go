@@ -51,7 +51,9 @@ type Options struct {
 	MaxWebhookBody int64
 	// Deny writes the refusal page. status is 401 (no usable identity),
 	// 403 (identity not admitted, or a cross-site write). The default
-	// writes plain text.
+	// writes, for a 401, a short page that links to SignInPath, and for
+	// any other status, its text alone. An app's own Deny should link to
+	// SignInPath on a 401 too.
 	Deny func(w http.ResponseWriter, r *http.Request, status int)
 
 	// MaxInFlight caps the requests the app answers at once. A request
@@ -146,9 +148,7 @@ func New(opts Options) *Router {
 		opts.MaxWebhookBody = 256 << 10
 	}
 	if opts.Deny == nil {
-		opts.Deny = func(w http.ResponseWriter, r *http.Request, status int) {
-			http.Error(w, http.StatusText(status), status)
-		}
+		opts.Deny = defaultDeny
 	}
 	gateway.WarnSourceCheck(opts.Log)
 	if opts.Assertion == nil {
@@ -224,6 +224,9 @@ func (rt *Router) Handle(pattern string, level access.Level, h http.Handler) {
 	method, path := splitPattern(pattern)
 	if KitPath(path) {
 		panic("router: " + pattern + " is under /_kit, which the kit keeps for itself")
+	}
+	if ProxyPath(path) {
+		panic("router: " + pattern + " is under /_backbar, which the proxy sends to the sign-in service on every address")
 	}
 	if prev, ok := rt.levels[path]; ok && !prev.Equal(level) {
 		panic(fmt.Sprintf("router: %s is %s, but %s was already registered as %s; a path has one access level", pattern, level, path, prev))
@@ -357,9 +360,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if KitPath(r.URL.Path) {
-		// The kit keeps its paths for itself, and no app route answers
-		// under them, whatever catch-all route the app registers.
+	if KitPath(r.URL.Path) || ProxyPath(r.URL.Path) {
+		// The kit keeps its paths for itself, and the proxy keeps
+		// /_backbar for the sign-in service, so no app route answers under
+		// them, whatever catch-all route the app registers. A request
+		// under /_backbar reaches the app only if the proxy failed to
+		// take it, and then the app must not answer in its place.
 		rt.opts.Deny(w, r, http.StatusNotFound)
 		return
 	}
@@ -403,6 +409,15 @@ func KitPath(path string) bool {
 	return p == "/_kit" || strings.HasPrefix(p, "/_kit/")
 }
 
+// ProxyPath reports whether path is under /_backbar, in any ASCII case,
+// which the proxy sends to the sign-in service before any route the app
+// declares (A3). The router answers 404 for every such request and refuses
+// to register a route there.
+func ProxyPath(path string) bool {
+	p := strings.ToLower(path)
+	return p == SignInPrefix || strings.HasPrefix(p, SignInPrefix+"/")
+}
+
 // intoDesk reports where to send a top-level visit when framing is on: a
 // GET or HEAD the browser marks as a document navigation, for a path that is
 // not a health probe or a webhook, short enough for the desk and with no
@@ -421,7 +436,7 @@ func (rt *Router) intoDesk(r *http.Request) (string, bool) {
 	// trailing slash), is served as it is rather than sent to the desk.
 	// The exclusions compare the decoded path, so a percent-encoded
 	// spelling such as /%5fkit or /%68ealthz is excluded too.
-	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || KitPath(r.URL.Path) || KitPath(p) || len(p) > 400 || len(r.URL.RawQuery) > 1024 ||
+	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || KitPath(r.URL.Path) || KitPath(p) || ProxyPath(r.URL.Path) || ProxyPath(p) || len(p) > 400 || len(r.URL.RawQuery) > 1024 ||
 		path.Clean(r.URL.Path) != r.URL.Path || strings.Contains(strings.ToLower(p), "%2e") || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return "", false
 	}

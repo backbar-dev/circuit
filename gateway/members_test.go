@@ -113,3 +113,62 @@ func TestMembersRefusesPublicAddress(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// The directory is an optional extension (A10.5): without DIRECTORY_URL and
+// DIRECTORY_TOKEN the app still starts, and each call says the directory is
+// not configured rather than answering "nobody".
+func TestDirectoryAbsentLetsTheAppRun(t *testing.T) {
+	t.Setenv(EnvDirectoryURL, "")
+	t.Setenv(EnvDirectoryToken, "")
+	c, err := DirectoryFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Configured() {
+		t.Fatal("configured with no settings")
+	}
+	if _, err := c.Members(context.Background(), "volunteers"); !errors.Is(err, ErrMembersNotConfigured) {
+		t.Fatalf("got %v, want ErrMembersNotConfigured", err)
+	}
+}
+
+func TestDirectoryFromEnv(t *testing.T) {
+	token := strings.Repeat("t", 32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/v1/groups/volunteers/members" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"group":"volunteers","members":["a@example.org"]}`))
+	}))
+	defer srv.Close()
+	t.Setenv(EnvDirectoryURL, srv.URL)
+	t.Setenv(EnvDirectoryToken, token)
+	c, err := DirectoryFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Members(context.Background(), "volunteers")
+	if err != nil || len(got) != 1 || got[0] != "a@example.org" || !c.Configured() {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	t.Setenv(EnvDirectoryToken, "")
+	if _, err := DirectoryFromEnv(); err == nil {
+		t.Fatal("DIRECTORY_URL without DIRECTORY_TOKEN was accepted")
+	}
+}
+
+// A token that is only spaces counts as unset, so the pair is half set.
+func TestDirectoryTokenIsTrimmed(t *testing.T) {
+	t.Setenv(EnvDirectoryURL, "")
+	t.Setenv(EnvDirectoryToken, "   ")
+	c, err := DirectoryFromEnv()
+	if err != nil || c.Configured() {
+		t.Fatalf("a token of spaces alone: %v, configured %v", err, c.Configured())
+	}
+	t.Setenv(EnvDirectoryURL, "http://auth-members:8081")
+	t.Setenv(EnvDirectoryToken, " "+tok+"\n")
+	if c, err := DirectoryFromEnv(); err != nil || !c.Configured() {
+		t.Fatalf("a padded token: %v", err)
+	}
+}
