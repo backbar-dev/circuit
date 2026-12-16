@@ -841,42 +841,38 @@ func TestOpeningAnswersOnlyItsMethods(t *testing.T) {
 	}
 }
 
-// A card page is matched by its class, like every other route: the
-// address, its final-slash form and its format-suffix forms, in any case.
-// Matched by its exact path only, /a/ would fall to the user folder around
-// it, and a framework that ignores a final slash would run the card page
-// for any user (repair of 16 December 2026). A form that another route
-// registers stays with that route. Checked against Caddy 2.11.9, Machine's
+// A card page is matched as any other route is (repair 6, as amended on
+// 17 December 2026): an exact address keeps its exact matcher, and its
+// slash and suffix forms go to whichever block holds them. An opening is
+// matched by its exact spelling only, so with the final review's layout,
+// a user card page inside an admin site, /ward/, /ward.json, /ward.x/y,
+// /admin/team/ and /admin/team.json reach an admin block, where ServeMux
+// would run the admin handler. Checked against Caddy 2.11.9, Machine's
 // pinned proxy.
-func TestCardPageMatchedByItsClass(t *testing.T) {
+func TestCardPageOpeningKeepsItsExactMatcher(t *testing.T) {
 	h := func(http.ResponseWriter, *http.Request) {}
-	site := Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{Name: "night", Label: "Night card", Card: true}},
-		CardPages: []CardPage{{Path: "/a", Label: "The ward list"}}}
 	rt := New(Options{PublicOrigin: origin})
-	rt.HandleFunc("GET /", access.Role("user"), h)
-	rt.HandleFunc("POST /", access.Role("user"), h)
-	rt.HandleFunc("GET /a", access.CardRole("night"), h)
-	out, err := rt.Caddy(site)
+	rt.HandleFunc("GET /", access.Role("admin"), h)
+	rt.HandleFunc("GET /ward", access.UserOrNetwork(), h)
+	rt.HandleFunc("GET /admin/", access.Role("admin"), h)
+	rt.HandleFunc("GET /admin/team", access.UserOrNetwork(), h)
+	out, err := rt.Caddy(Site{Name: "app", Host: "app.{$DOMAIN}", Label: "App",
+		Roles:     []RoleDecl{{Name: "admin", Label: "Admin"}},
+		CardPages: []CardPage{{Path: "/ward", Label: "Ward"}, {Path: "/admin/team", Label: "Team"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^\t@(r\d+) path /a /a/ /a\.\*\n\thandle @r\d+ \{\n\t\timport role "x" "night" x:8080$`).MatchString(out) {
-		t.Errorf("the card page is not matched by its class:\n%s", out)
+	for _, want := range []string{
+		`(?m)^\t@r\d+ path /ward$`,
+		`(?m)^\t@r\d+ path /admin/team$`,
+		`(?m)^\t@r\d+ path /admin /admin/\*$`,
+		`(?m)^\t@r\d+ path /\*$`,
+	} {
+		if !regexp.MustCompile(want).MatchString(out) {
+			t.Errorf("the snippet lacks %s:\n%s", want, out)
+		}
 	}
-	if !strings.Contains(out, `# scaffold-card-pages: /a "The ward list"`) {
-		t.Errorf("the card no longer lands at its declared path:\n%s", out)
-	}
-
-	// /a/ registered as a route of its own keeps its own block.
-	rt = New(Options{PublicOrigin: origin})
-	rt.HandleFunc("GET /", access.Role("user"), h)
-	rt.HandleFunc("GET /a", access.CardRole("night"), h)
-	rt.HandleFunc("GET /a/{$}", access.Role("user"), h)
-	out, err = rt.Caddy(site)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`(?m)^\t@r\d+ path /a /a\.\*$`).MatchString(out) || !regexp.MustCompile(`(?m)^\t@r\d+ path /a/$`).MatchString(out) {
-		t.Errorf("a registered /a/ was taken from its route:\n%s", out)
+	if !strings.Contains(out, `# scaffold-card-pages: /ward "Ward" /admin/team "Team"`) {
+		t.Errorf("the card pages marker changed:\n%s", out)
 	}
 }

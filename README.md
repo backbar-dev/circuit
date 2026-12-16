@@ -1522,6 +1522,14 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
+## Upgrading from v0.35
+
+This section describes the next release, which has not been published yet. It changes which `backbar.yaml` files are valid and what the generated Caddy snippet answers.
+
+- Package `backbar` applies the owner's repairs to A3's route rule. Two routes on one address or folder must be comparable, so that one admits everyone the other admits. A webhook's address carries no other route. A route that allows `POST` admits no more than every route on its pattern or on a folder around it, whatever methods that route allows. kitlint, kitgate and `circuit routes` refuse a file or a route table that breaks one of these rules.
+- The generated snippet answers 405 to any method that an opening or a webhook does not declare, so such a request never reaches the app without a guard. Run `make generate` and commit the result.
+- Caddy's `path` matcher ignores case, and ServeMux does not. A request for `/WARD` therefore meets the guard of the route registered as `/ward`, and the app's ServeMux then gives it to whichever pattern matches the capitals, usually a broader one with a stricter level. The router checks each route's level in the app, and that check is what refuses such a request.
+
 ## Upgrading from v0.34
 
 This section describes v0.35.0 and v0.35.1. In v0.35.0 Circuit reads `backbar.yaml`, version 1, as Machine's `spec/backbar-yaml/v1/` defines it. An app that still has `app.yaml` and no `backbar.yaml` builds as before and needs no change.

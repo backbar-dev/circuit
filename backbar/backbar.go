@@ -52,6 +52,10 @@ const FileName = "backbar.yaml"
 // later commit, copy the file and the examples from that commit, and change
 // SchemaCommit and SchemaSHA256 together; the test refuses a copy whose
 // digest differs.
+//
+// The examples in testdata/examples come from Machine #41's head,
+// 8c5c47eb17b983cfce4839decbc984b5e46e6949, whose schema is byte for byte
+// the schema at SchemaCommit. Copy them again from main once #41 merges.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
 	SchemaCommit = "45c2f377f4c6cbc802735084280663b5925e1e8d"
