@@ -2,7 +2,7 @@
 backbar: 1
 name: mixcase
 title: Mixed case
-site: { subdomain: mixcase, port: 8080, health: { command: [CMD, /app/healthcheck] } }
+site: { health: { command: [CMD, /app/healthcheck] } }
 data: { class: none }
 routes:
   - { path: /notes/inbox/*, methods: [POST], who: webhook }

@@ -2,7 +2,7 @@
 backbar: 1
 name: widepair
 title: Wide pair
-site: { subdomain: widepair, port: 8080, health: { command: [CMD, /app/healthcheck] } }
+site: { health: { command: [CMD, /app/healthcheck] } }
 data: { class: none }
 roles: [{ name: admin, label: Administrator }]
 routes:

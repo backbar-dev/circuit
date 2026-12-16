@@ -1,7 +1,7 @@
 backbar: 1
 name: exports
 title: Exports
-site: { subdomain: exports, port: 8080, health: { command: [CMD, /app/healthcheck] } }
+site: { health: { command: [CMD, /app/healthcheck] } }
 data: { class: none }
 roles: [{ name: admin, label: Administrator }]
 routes:

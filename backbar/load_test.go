@@ -9,7 +9,7 @@ import (
 // An app whose root holds backbar.yaml alone loads from it; one with
 // app.yaml alone loads from that; backbar.yaml is read when both exist.
 func TestLoadManifest(t *testing.T) {
-	const bb = "backbar: 1\nname: notes\ntitle: Notes\nsite: { subdomain: notes, port: 8080, health: { command: [CMD, /app, -healthcheck] } }\ndata: { class: none }\nroutes:\n  - { path: /, methods: [GET], who: user }\n"
+	const bb = "backbar: 1\nname: notes\ntitle: Notes\nsite: { health: { command: [CMD, /app, -healthcheck] } }\ndata: { class: none }\nroutes:\n  - { path: /, methods: [GET], who: user }\n"
 	const app = "name: legacy\ntitle: Legacy\nsubdomain: legacy\ndata_class: none\n"
 	for name, c := range map[string]struct {
 		files      map[string]string

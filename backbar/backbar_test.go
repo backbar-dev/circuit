@@ -27,20 +27,6 @@ func TestVendoredSchemaDigest(t *testing.T) {
 // (B16). An example marked tool needs the decisions file or the server, so
 // only Machine can judge it, and Circuit skips it, valid or invalid. An
 // invalid example marked schema or file is refused from backbar.yaml alone.
-// stalePin is the Machine commit whose examples are revision 16's. The
-// reader follows revision 17 while the pin waits for Machine #30's
-// revision 17 head, and staleAtPin lists the examples whose verdict
-// revision 17 reverses. The list applies only at stalePin, so the repin
-// cannot leave an example skipped.
-const stalePin = "c83f32a56c4269e481e76594cb674128badd2391"
-
-var staleAtPin = map[string]string{
-	"valid/cards":               "card is no longer written in readers",
-	"valid/role-opening":        "an opening contains no route",
-	"invalid/database-on-app":   "database: false is removed",
-	"invalid/sqlite-on-service": "sqlite is allowed on any container",
-}
-
 // A valid example not marked tool is accepted.
 func TestSharedExamples(t *testing.T) {
 	valid, _ := filepath.Glob("testdata/examples/valid/*.backbar.yaml")
@@ -59,9 +45,6 @@ func TestSharedExamples(t *testing.T) {
 				t.Fatal(err)
 			}
 			check, marked := marking(b)
-			if why, ok := staleAtPin[kind+name]; ok && SchemaCommit == stalePin {
-				t.Skip("revision 16's example, which revision 17 changes: " + why)
-			}
 			switch {
 			case check == "tool":
 				t.Skip("marked tool: only Machine can judge it")
@@ -118,7 +101,7 @@ func TestSchemaVerdictIsTheSchemas(t *testing.T) {
 const base = `backbar: 1
 name: notices
 title: Notices
-site: { subdomain: notices, port: 8080, health: { command: [CMD, /app, -healthcheck] } }
+site: { health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 `
 
@@ -263,7 +246,14 @@ func TestRulesAllow(t *testing.T) {
 func TestYAMLReadersAgree(t *testing.T) {
 	route := "routes:\n  - { path: /, methods: [GET], who: user }\n"
 	for _, port := range []string{"08080", "0o17620", "0x1F90", "017620", "8_080", "+8080", "8080.0", "2:14:00"} {
-		if _, err := Parse([]byte(strings.Replace(base, "8080", port, 1) + route)); err == nil {
+		withPort := strings.Replace(base, "site: { ", "site: { port: 8080, ", 1)
+		if withPort == base {
+			t.Fatal("the base file has no site key")
+		}
+		if _, err := Parse([]byte(withPort + route)); err != nil {
+			t.Fatalf("port 8080: %v", err)
+		}
+		if _, err := Parse([]byte(strings.Replace(withPort, "8080", port, 1) + route)); err == nil {
 			t.Errorf("port %s was accepted", port)
 		}
 	}
