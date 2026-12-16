@@ -912,6 +912,27 @@ func checkWebhooks(routes []Route) []string {
 	return probs
 }
 
+// checkWebhookAddresses refuses any other route on a webhook's address
+// (repair of 16 December 2026). A request to another route there, such as
+// a POST sent with _method=GET, could otherwise reach the webhook without
+// its secret. A webhook that a provider verifies with GET declares GET on
+// the webhook route itself.
+func checkWebhookAddresses(routes []Route) []string {
+	var probs []string
+	for i := range routes {
+		w := &routes[i]
+		if w.Who != WhoWebhook || shapeOf(w.Path) != shapeAddress {
+			continue
+		}
+		for j := range routes {
+			if o := &routes[j]; j != i && o.Path == w.Path {
+				probs = append(probs, fmt.Sprintf("%s: the webhook's address also carries a route for who %s, and a webhook's address carries no other route: declare every method the webhook needs on the webhook route, and move the other route to an address of its own (A3)", w.Path, o.Who))
+			}
+		}
+	}
+	return probs
+}
+
 // checkPatterns applies A3's rules on patterns, which compare routes with
 // each other (revision 16):
 //   - each pattern is an address or a folder, of at most 16 segments;
@@ -921,7 +942,9 @@ func checkWebhooks(routes []Route) []string {
 //     a folder or an address, and only where one of the two routes admits
 //     everyone the other admits; names that differ only in a suffix share
 //     one rule; a POST is no more open than the route around it; and an
-//     opening may not lie inside a looser opening.
+//     opening contains no route. Two routes on one pattern must also be
+//     comparable;
+//   - and with the rules, a webhook's address carries no other route.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }
@@ -963,6 +986,7 @@ func checkPatterns(routes []Route) []string {
 	probs = append(probs, checkWebhooks(routes)...)
 	if len(probs) == 0 {
 		probs = checkRules(routes, admitsEvery)
+		probs = append(probs, checkWebhookAddresses(routes)...)
 	}
 	return probs
 }

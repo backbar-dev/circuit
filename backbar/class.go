@@ -22,6 +22,8 @@ import (
 //     the other admits, or one is an address that admits no more than the
 //     other. Two nested routes neither of which admits everyone the other
 //     admits are refused.
+//     Two routes on the same pattern must be comparable too: one admits
+//     everyone the other admits (repair of 16 December 2026).
 //  2. Addresses and folders in one folder whose names have the same stem
 //     share one who, readers and check.
 //  3. A route that allows POST admits no more than any route on its
@@ -469,6 +471,22 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 		pats = append(pats, p)
 	}
 	sort.Strings(pats)
+
+	// Rule 1, on one pattern: two routes on the same address or folder
+	// with different rules are comparable, so that one admits everyone the
+	// other admits. Otherwise each counts as an opening against the other,
+	// and a loose spelling of the path falls to a looser route around them.
+	for _, p := range pats {
+		rs := by[p]
+		for i, r := range rs {
+			for _, c := range rs[i+1:] {
+				if ruleOf(r) != ruleOf(c) && !admits(r, c) && !admits(c, r) {
+					add(fmt.Sprintf("%s has a route for who %s and a route for who %s, and neither admits everyone the other admits: two routes on one address or folder must be comparable, so give one of them a who that admits everyone the other admits, or move one to an address or folder of its own (A3, rule 1)",
+						p, r.Who, c.Who))
+				}
+			}
+		}
+	}
 
 	// Rule 1. Route a lies inside route b when b's pattern contains a's as
 	// written and the two differ. The pair is allowed when a is an address
