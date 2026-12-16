@@ -50,7 +50,7 @@ on:
       mutation-on-access-changes:
         description: >-
           Run kitmutate on a pull request that changes the access rules:
-          app.yaml, design-docs/access-matrix.md, anything under
+          backbar.yaml or app.yaml, design-docs/access-matrix.md, anything under
           internal/store/, or a Go line that names package ownership or
           package access. The weekly mutation run still covers the rest.
         type: boolean
@@ -210,7 +210,7 @@ jobs:
         run: |
           set -euo pipefail
           base="$(git merge-base "$BASE_SHA" HEAD)"
-          rules='^(app\.yaml|design-docs/access-matrix\.md|internal/store/)'
+          rules='^(app\.yaml|backbar\.yaml|design-docs/access-matrix\.md|internal/store/)'
           # A changed or removed Go line that names package ownership or
           # package access: a check, a grant, a scope or a route's guard.
           code='^[-+].*\b(ownership|access)\.'

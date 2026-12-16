@@ -1,4 +1,5 @@
-# The mutation run for an app that declares records in app.yaml. It proves
+# The mutation run for an app that declares records, in backbar.yaml's
+# circuit.records or in app.yaml. It proves
 # that the app's access matrix would catch a missing ownership check: the
 # app's tests run once per declared table with package ownership's checks on
 # that table switched off (the ownership_mutate build tag), and each run must
