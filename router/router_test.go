@@ -777,7 +777,7 @@ func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^\t@r\d+ \{\n\t\tpath /admin/help\n\t\tmethod GET HEAD\n\t\}$`).MatchString(out) || strings.Contains(out, "/admin/help/") {
+	if !regexp.MustCompile(`(?m)^\t@r\d+ path /admin/help$`).MatchString(out) || strings.Contains(out, "/admin/help/") {
 		t.Errorf("the opening's matcher is not its exact address:\n%s", out)
 	}
 	if !strings.Contains(out, "path /admin /admin/*\n") {
@@ -785,34 +785,44 @@ func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
 	}
 }
 
-// Each matcher carries its routes' methods, so a request with another
-// method falls to the blocks after it, as ServeMux sends it to a less
-// specific pattern. A POST, PUT or DELETE to a public address inside an
-// admin folder therefore meets the folder's guard or the catch-all, and
-// never strip_public (the 16 December 2026 review, Medium 2). Checked
-// against Caddy 2.11.9, Machine's pinned proxy.
-func TestMatchersCarryTheirMethods(t *testing.T) {
+// An opening answers only its own methods. A request with another method
+// meets, inside the opening's handle, the guard of the block that would
+// take it without the opening, as ServeMux sends it to a less specific
+// pattern, or the catch-all's when no block would. A POST to a public
+// address inside an admin folder therefore meets the folder's guard, and
+// never strip_public (the 16 December 2026 review, Medium 2). The handle
+// keeps its one-line path matcher, which Machine's renderer requires.
+// Checked against Caddy 2.11.9, Machine's pinned proxy.
+func TestOpeningAnswersOnlyItsMethods(t *testing.T) {
 	rt := New(Options{PublicOrigin: origin})
 	h := func(http.ResponseWriter, *http.Request) {}
 	rt.HandleFunc("GET /{$}", access.Role("user"), h)
 	rt.HandleFunc("GET /admin/help", access.Public("help for administrators"), h)
 	rt.HandleFunc("GET /admin/", access.Role("admin"), h)
 	rt.HandleFunc("POST /admin/{id}", access.Role("admin"), h)
-	rt.HandleFunc("/kit-any", access.Role("user"), h)
+	rt.HandleFunc("/any", access.Public("every method"), h)
 	out, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{Name: "admin", Label: "Admin"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"\t@r1 {\n\t\tpath /admin/help\n\t\tmethod GET HEAD\n\t}\n\thandle @r1 {\n\t\t# scaffold-lint: open-path",
-		"\t\tpath /admin /admin/*\n\t\tmethod GET HEAD POST\n\t}\n",
-		"\t\tpath /\n\t\tmethod GET HEAD\n\t}\n",
-		// A route that names no method allows every method.
-		"@r3 path /kit-any\n",
+		// The opening inside the admin folder: other methods meet admin.
+		"\t@r1 path /admin/help\n\thandle @r1 {\n\t\t# scaffold-lint: open-path -- /admin/help: help for administrators\n" +
+			"\t\t@r1_other not method GET HEAD\n\t\troute @r1_other {\n\t\t\timport role \"x\" \"admin\" x:8080\n\t\t}\n" +
+			"\t\treverse_proxy x:8080 {\n",
+		// An opening that no block encloses: other methods meet the catch-all.
+		"\t\t@r2_other not method GET HEAD\n\t\troute @r2_other {\n\t\t\timport role_gate \"x\" \"user\"\n\t\t\trespond 404\n\t\t}\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the snippet lacks %q:\n%s", want, out)
 		}
+	}
+	// A route that names no method answers every method.
+	if i := strings.Index(out, "path /any\n"); i < 0 || strings.Contains(out[i:i+200], "not method") {
+		t.Errorf("an opening for every method was limited:\n%s", out)
+	}
+	if regexp.MustCompile(`(?m)^\t@r\d+ \{`).MatchString(out) {
+		t.Errorf("a handle's matcher is a block, which Machine's renderer refuses:\n%s", out)
 	}
 	if strings.Count(out, "{") != strings.Count(out, "}") {
 		t.Error("unbalanced braces")

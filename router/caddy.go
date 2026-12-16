@@ -285,18 +285,7 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	for i, m := range matches {
 		name := fmt.Sprintf("@r%d", i+1)
 		w(1, "# "+commentSafe(strings.Join(m.from, ", "))+": "+m.level.String())
-		// The matcher carries the block's methods, so that a request with
-		// another method falls to the blocks after it, as ServeMux sends it
-		// to a less specific pattern: a POST to a public address inside an
-		// admin folder meets the folder's guard, and never the address's.
-		if ms := m.methodList(); ms != nil {
-			w(1, name+" {")
-			w(2, "path "+strings.Join(m.paths, " "))
-			w(2, "method "+strings.Join(ms, " "))
-			w(1, "}")
-		} else {
-			w(1, name+" path "+strings.Join(m.paths, " "))
-		}
+		w(1, name+" path "+strings.Join(m.paths, " "))
 		w(1, "handle "+name+" {")
 		if gated && m.level.Anonymous() {
 			reason := m.level.Reason()
@@ -305,15 +294,30 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			}
 			w(2, "# scaffold-lint: open-path -- "+strings.Join(m.paths, " ")+": "+reason)
 		}
+		// An opening answers only its own methods. A request with another
+		// method meets the guard of the block that would take it without
+		// the opening, as ServeMux sends it to a less specific pattern: a
+		// POST to a public address inside an admin folder meets the
+		// folder's guard, and never strip_public. The handle keeps its
+		// one-line path matcher, from which the server builds the gateway's
+		// roles.
+		if ms := m.methodList(); gated && ms != nil && m.level.Anonymous() && !m.level.IsWebhook() {
+			other := fmt.Sprintf("@r%d_other", i+1)
+			w(2, other+" not method "+strings.Join(ms, " "))
+			w(2, "route "+other+" {")
+			for _, line := range enclosingLines(matches[i+1:], m.paths, site.Name, upstream, rt.opts.MaxWebhookBody) {
+				w(3, line)
+			}
+			w(2, "}")
+		}
 		for _, line := range m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody) {
 			w(2, line)
 		}
 		w(1, "}")
 	}
-	w(1, "# Any request that no block above matches by path and method: answered")
-	w(1, "# 404 by Caddy, so nothing undeclared reaches the app. On a site with roles")
-	w(1, "# it is answered only to a holder of the user role, as the renderer")
-	w(1, "# requires of a catch-all.")
+	w(1, "# Any path the app did not register: answered 404 by Caddy, so nothing")
+	w(1, "# undeclared reaches the app. On a site with roles it is answered only")
+	w(1, "# to a holder of the user role, as the renderer requires of a catch-all.")
 	w(1, "handle {")
 	if gated {
 		w(2, fmt.Sprintf("import role_gate %q %q", site.Name, "user"))
@@ -326,6 +330,23 @@ func (rt *Router) Caddy(site Site) (string, error) {
 		return "", err
 	}
 	return out, nil
+}
+
+// enclosingLines are the guard lines of the first of later, the blocks after
+// an opening in Caddy's order, that covers every one of paths: the block
+// that would take the opening's requests without it. With none, they are
+// the catch-all's.
+func enclosingLines(later []*caddyMatch, paths []string, app, upstream string, maxWebhookBody int64) []string {
+next:
+	for _, c := range later {
+		for _, p := range paths {
+			if !caddyCovers(c.paths, strings.TrimSuffix(p, "*")) {
+				continue next
+			}
+		}
+		return c.level.CaddyLines(app, upstream, maxWebhookBody)
+	}
+	return []string{fmt.Sprintf("import role_gate %q %q", app, "user"), "respond 404"}
 }
 
 // checkCardPages refuses a card page that a card could not open: one that
