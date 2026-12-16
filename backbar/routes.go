@@ -28,10 +28,13 @@ func methodRank(m string) int {
 // author can check them against backbar.yaml. cardPages maps each card
 // page's path to its label, as the routes in backbar.yaml give them.
 //
-// A ServeMux pattern becomes an A3 pattern segment by segment: {name}
-// becomes *, a final {name...} or a final slash becomes **, a final {$} is
-// dropped, and / alone becomes /**. A route registered without a method
-// allows all six of A2.3's methods. Each level becomes a who:
+// A ServeMux pattern becomes an A3 pattern, which is an address or a folder
+// (A3, revision 16): literal segments stay as they are, a final {$} is
+// dropped, and / alone becomes /**. A final slash, or a {name} or
+// {name...} segment anywhere, makes the pattern the folder of the literal
+// segments before it, so /notes/{id}/edit becomes /notes/**. A route
+// registered without a method allows all six of A2.3's methods. Each level
+// becomes a who:
 //
 //	access.Public        who: public
 //	access.Webhook       who: webhook
@@ -46,9 +49,11 @@ func methodRank(m string) int {
 // declared. CompareRoutes accepts a file that declares it, for public.
 // Routes that come out with the same pattern, who and readers are written
 // as one, with their methods together. Two registrations that come out as
-// the same pattern and method with different rules, such as GET /a for a
-// role and GET /a/{$} for public, are refused, because A3 cannot tell them
-// apart.
+// the same pattern and method with different rules are refused, because A3
+// cannot tell them apart: GET /a for a role and GET /a/{$} for public, or
+// GET /requests/{id} for user and GET /requests/{id}/approve for a role,
+// which would need a wildcard. The message names the folder to register
+// the stricter routes under instead.
 func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, error) {
 	type key struct{ path, who, readers, card string }
 	type at struct{ path, method string }
@@ -79,7 +84,7 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 				problems = append(problems, fmt.Sprintf("%s: %s is a card page, but its level %s does not admit cards", r.Pattern, p, r.Level))
 				continue
 			}
-			if strings.Contains(p, "*") || len(methods) != 1 || methods[0] != "GET" {
+			if shapeOf(p) != shapeAddress || len(methods) != 1 || methods[0] != "GET" {
 				problems = append(problems, fmt.Sprintf("%s: a card page must be an exact GET route", r.Pattern))
 				continue
 			}
@@ -93,7 +98,8 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 		}
 		for _, m := range methods {
 			if prev, ok := seen[at{p, m}]; ok && prev.k != k {
-				problems = append(problems, fmt.Sprintf("%s and %s both become %s %s in A3's form, with different rules (who %s and who %s); register one of them", prev.pattern, r.Pattern, m, p, prev.k.who, who))
+				problems = append(problems, fmt.Sprintf("%s and %s both become %s %s in A3's form, with different rules (who %s and who %s), and a role may change only at a folder or an address (A3). %s",
+					prev.pattern, r.Pattern, m, p, prev.k.who, who, folderAdvice(prev.pattern, prev.k.who, r.Pattern, who)))
 				continue
 			}
 			seen[at{p, m}] = struct {
@@ -116,75 +122,41 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 		out = append(out, r)
 	}
 	sortRoutes(out)
-	if probs := wildcardsAcrossFolders(out); len(probs) > 0 {
-		return nil, fmt.Errorf("the routes cannot be written in A3's form:\n  %s", strings.Join(probs, "\n  "))
-	}
 	// The routes the code registers are held to the same rules as a file
-	// (A3, revision 15).
+	// (A3, revision 16).
 	if probs := checkPatterns(out); len(probs) > 0 {
 		return nil, fmt.Errorf("the routes the app registers break A3's rules:\n  %s", strings.Join(probs, "\n  "))
 	}
 	return out, nil
 }
 
-// wildcardsAcrossFolders refuses a registered wildcard route whose who or
-// readers differ from a route on the folder around it (B15). A role changes
-// only at a folder or an address, so the message names the folder to
-// register instead: the wildcard's literal segments as a folder of their
-// own, or, when those are the enclosing folder's own, the same segments
-// under the role's name.
-func wildcardsAcrossFolders(rs []Route) []string {
-	var out []string
-	seen := map[string]bool{}
-	for i := range rs {
-		w := &rs[i]
-		if shapeOf(w.Path) != shapeWildcard {
-			continue
-		}
-		folder, depth := "", -1
-		for j := range rs {
-			f := rs[j].Path
-			if shapeOf(f) == shapeFolder && f != w.Path && containsWritten(f, w.Path) && len(segsOf(f)) > depth {
-				folder, depth = f, len(segsOf(f))
-			}
-		}
-		if folder == "" {
-			continue
-		}
-		for j := range rs {
-			f := &rs[j]
-			if f.Path != folder || f.Who == w.Who && superset(f.Readers, w.Readers) && superset(w.Readers, f.Readers) {
-				continue
-			}
-			if seen[w.Path+"\x00"+folder] {
-				continue
-			}
-			seen[w.Path+"\x00"+folder] = true
-			out = append(out, fmt.Sprintf("%s (who %s) is a wildcard route inside %s (who %s), and a role may change only at a folder or an address (A3, rule 1). %s",
-				w.Path, w.Who, folder, f.Who, folderAdvice(w, folder)))
-		}
+// folderAdvice names the folder to register in place of two registrations,
+// on ServeMux patterns pa and pb, that become one A3 pattern with different
+// rules. The stricter routes belong to a role, when one of the two is for
+// a role, and go under a folder named for it, such as /admin/requests/.
+// Otherwise the advice is to register the routes as addresses.
+func folderAdvice(pa, whoA, pb, whoB string) string {
+	isRole := func(w string) bool { return w != WhoPublic && w != WhoWebhook && w != WhoUser && w != WhoPlatform }
+	pattern, who := pb, whoB
+	if !isRole(whoB) && isRole(whoA) {
+		pattern, who = pa, whoA
 	}
-	return out
-}
-
-// folderAdvice names the folder to register in place of wildcard route w
-// inside folder.
-func folderAdvice(w *Route, folder string) string {
-	var lits []string
-	for _, s := range segsOf(w.Path) {
-		if strings.Contains(s, "*") {
+	if !isRole(who) {
+		return fmt.Sprintf("Register the routes for who %s or who %s as addresses, or under folders of their own.", whoA, whoB)
+	}
+	path := pattern
+	if i := strings.IndexByte(path, ' '); i >= 0 {
+		path = path[i+1:]
+	}
+	lits := []string{who}
+	for _, s := range strings.Split(strings.Trim(path, "/"), "/") {
+		if s == "" || strings.HasPrefix(s, "{") {
 			break
 		}
 		lits = append(lits, s)
 	}
-	if len(lits) > len(segsOf(folder))-1 {
-		return fmt.Sprintf("Register the routes for who %s under the folder /%s/ instead, which A3 writes as /%s/**.", w.Who, strings.Join(lits, "/"), strings.Join(lits, "/"))
-	}
-	if w.Who != WhoPublic && w.Who != WhoWebhook && w.Who != WhoUser {
-		p := strings.Join(append([]string{w.Who}, lits...), "/")
-		return fmt.Sprintf("Register the routes for who %s under a folder of their own instead, such as /%s/, which A3 writes as /%s/**.", w.Who, p, p)
-	}
-	return fmt.Sprintf("Register the routes for who %s under a folder of their own instead, or register %s's routes as addresses in place of the folder.", w.Who, folder)
+	f := strings.Join(lits, "/")
+	return fmt.Sprintf("Register the routes for who %s under a folder of their own instead, such as /%s/, which A3 writes as /%s/**.", who, f, f)
 }
 
 func sortRoutes(rs []Route) {
@@ -226,7 +198,9 @@ func a3Methods(m string) ([]string, error) {
 	return nil, fmt.Errorf("A3 has no method %s", m)
 }
 
-// a3Pattern turns a ServeMux path into an A3 pattern.
+// a3Pattern turns a ServeMux path into an A3 pattern: an address, or the
+// folder of the literal segments before the first wildcard or a final
+// slash.
 func a3Pattern(path string) (string, error) {
 	switch path {
 	case "/":
@@ -236,29 +210,31 @@ func a3Pattern(path string) (string, error) {
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	var out []string
+	folder := false
 	for i, s := range parts {
 		last := i == len(parts)-1
 		switch {
 		case last && s == "":
-			out = append(out, "**") // a final slash covers the subtree
+			folder = true // a final slash covers the subtree
 		case last && s == "{$}":
 			// an exact path; A3 ignores a final slash
-		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "...}"):
-			out = append(out, "**")
-		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}"):
-			out = append(out, "*")
+		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") && !strings.ContainsAny(s[1:len(s)-1], "{}"):
+			folder = true // a wildcard: the folder of the segments before it
 		case s == "":
 			return "", fmt.Errorf("%s has an empty segment", path)
 		case strings.ContainsAny(s, "{}"):
 			return "", fmt.Errorf("%s has a wildcard inside a segment", path)
 		case s != strings.ToLower(s):
 			return "", fmt.Errorf("%s has capital letters; A3 writes every literal segment in lower case", path)
-		default:
+		case !folder:
 			out = append(out, s)
 		}
 	}
+	if folder {
+		out = append(out, "**")
+	}
 	p := "/" + strings.Join(out, "/")
-	if strings.HasPrefix(p, "/_backbar/") || p == "/_backbar" {
+	if strings.HasPrefix(p, "/_backbar/") || p == "/_backbar" || p == "/_backbar/**" {
 		return "", fmt.Errorf("%s is under /_backbar, which the sign-in service keeps", path)
 	}
 	if !a3PatternRe.MatchString(p) {
@@ -267,8 +243,8 @@ func a3Pattern(path string) (string, error) {
 	return p, nil
 }
 
-// a3PatternRe is the schema's $defs/pattern.
-var a3PatternRe = regexp.MustCompile(`^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\.[a-z0-9_~-][a-z0-9._~-]*|\.\.[a-z0-9._~-]+|\*))*(/\*\*|/\*(\.[a-z0-9_~-]+)+)?$`)
+// a3PatternRe is the schema's $defs/pattern: an address or a folder.
+var a3PatternRe = regexp.MustCompile(`^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\.[a-z0-9_~-][a-z0-9._~-]*|\.\.[a-z0-9._~-]+))*(/\*\*)?$`)
 
 // CardPages returns the card page labels the file declares, by path, for
 // FromRouter.
@@ -285,21 +261,13 @@ func (f *File) CardPages() map[string]string {
 // HealthPath is the router's own health check, which it serves to anyone.
 const HealthPath = "/healthz"
 
-// suffixRoute matches a pattern whose final segment is *.ext.
-var suffixRoute = regexp.MustCompile(`^(.*/)\*(\.[a-z0-9_~-]+)+$`)
-
 // CompareRoutes lists every difference between the routes backbar.yaml
 // declares and the routes the app registers, one line each, by pattern and
 // method. It compares who, readers and the card page; max_body, download
 // and websocket are the proxy's, and the router does not know them.
 //
-// Two declarations have no ServeMux form, and are compared as follows:
-//   - A declared final *.ext, such as /c/*.ics, agrees with a registered
-//     final {name}, /c/*, with the same rules, when the file does not
-//     declare /c/* for that method. The proxy sends the app only the paths
-//     the file declares, so the wider registration serves no more.
-//   - A declared GET /healthz agrees with the router's own health check
-//     when it is for public.
+// A declared GET /healthz agrees with the router's own health check when
+// it is for public.
 func CompareRoutes(declared, registered []Route) []string {
 	type at struct{ path, method string }
 	type rule struct{ who, readers, card string }
@@ -322,29 +290,6 @@ func CompareRoutes(declared, registered []Route) []string {
 		if _, ok := d[at{HealthPath, "GET"}]; ok {
 			g[at{HealthPath, "GET"}] = rule{WhoPublic, ReaderPerson, ""}
 		}
-	}
-	// A declared suffix route takes its rule from the registered wildcard
-	// it narrows; that wildcard is then not reported as undeclared.
-	narrowed := map[at]bool{}
-	for k := range d {
-		m := suffixRoute.FindStringSubmatch(k.path)
-		if m == nil {
-			continue
-		}
-		if _, ok := g[k]; ok {
-			continue
-		}
-		w := at{m[1] + "*", k.method}
-		if _, declaredWide := d[w]; declaredWide {
-			continue
-		}
-		if gr, ok := g[w]; ok {
-			g[k] = gr
-			narrowed[w] = true
-		}
-	}
-	for w := range narrowed {
-		delete(g, w)
 	}
 	var keys []at
 	for k := range d {

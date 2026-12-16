@@ -9,4 +9,4 @@ routes:
   - { path: /, methods: [GET], who: public }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
   - { path: /notices/**, methods: [GET], who: user }
-  - { path: /review/*/approve, methods: [POST], who: editor }
+  - { path: /review/**, methods: [POST], who: editor }
