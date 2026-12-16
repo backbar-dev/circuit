@@ -27,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -286,7 +287,76 @@ func lintGo(path, rel string) ([]finding, error) {
 		return true
 	})
 	lintSQL(f, add)
+	if isServerMain(rel) && inDefaultBuild(path) {
+		lintServerMux(f, pkgOf, add)
+	}
 	return out, nil
+}
+
+// serverWrappers are net/http's muxes and the handlers that wrap another
+// handler. In cmd/server, each would put a handler of its own in front of
+// the kit's router, or beside it.
+var serverWrappers = map[string]bool{
+	"NewServeMux": true, "ServeMux": true, "DefaultServeMux": true, "Handle": true, "HandleFunc": true,
+	"StripPrefix": true, "TimeoutHandler": true, "MaxBytesHandler": true, "AllowQuerySemicolons": true,
+	"NewCrossOriginProtection": true,
+}
+
+// isServerMain reports whether rel is a file of the app's cmd/server, the
+// main package the Dockerfile builds.
+func isServerMain(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	return strings.HasPrefix(rel, "cmd/server/") && !strings.Contains(strings.TrimPrefix(rel, "cmd/server/"), "/")
+}
+
+// inDefaultBuild reports whether the file at path is part of an ordinary
+// build for Linux, with no build tags: a file whose //go:build line needs
+// a tag, such as a profiler built only with -tags perf, is not in the
+// image.
+func inDefaultBuild(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if !constraint.IsGoBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return true
+		}
+		return expr.Eval(func(tag string) bool {
+			switch tag {
+			case "linux", "unix", "amd64", "arm64", "gc":
+				return true
+			}
+			return strings.HasPrefix(tag, "go1.")
+		})
+	}
+	return true
+}
+
+// lintServerMux refuses, in cmd/server, an http.ServeMux and every net/http
+// handler that wraps another. circuit routes -check compares the routes
+// the kit's router registers with backbar.yaml, so the server must serve
+// that router as it is, with nothing in front of it that answers other
+// paths or changes the ones it answers.
+func lintServerMux(f *ast.File, pkgOf func(ast.Expr) (string, string, bool), add func(ast.Node, string, string)) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if p, name, ok := pkgOf(sel); ok && p == "net/http" && serverWrappers[name] {
+			add(sel, "router", "http."+name+" puts a handler in front of or beside the kit's router in cmd/server, so the routes the server answers could differ from the routes circuit routes -check compares with backbar.yaml; serve the router itself")
+		}
+		return true
+	})
 }
 
 var (

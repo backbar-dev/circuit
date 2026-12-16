@@ -198,15 +198,54 @@ routes:
 		t.Fatal(err)
 	}
 	f.Roles[0].Card = false
-	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "role oncall: the app registers its routes with access.CardRole") {
+	if err := CheckRouter(rt, f); err == nil || !strings.Contains(err.Error(), "GET /list/**: the app registers it with access.CardRole(\"oncall\"), and backbar.yaml does not mark the role oncall card: true") {
 		t.Fatalf("got %v", err)
 	}
 	plain := router.New(router.Options{PublicOrigin: "https://x.example.org"})
 	plain.HandleFunc("GET /list/{id}", access.Role("oncall"), ok)
 	plain.HandleFunc("GET /today", access.UserOrNetwork(), ok)
 	f.Roles[0].Card = true
-	if err := CheckRouter(plain, f); err == nil || !strings.Contains(err.Error(), "role oncall: backbar.yaml marks it card: true") {
+	if err := CheckRouter(plain, f); err == nil || !strings.Contains(err.Error(), "GET /list/**: backbar.yaml marks the role oncall card: true, and the app registers this route with access.Role(\"oncall\")") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// The review's case L2 (cases/mixed): a card role whose card page is
+// registered with access.CardRole and whose folder is registered with
+// access.Role. Every route of a card role is registered with
+// access.CardRole, so the folder is refused by name, and the card page is
+// not.
+func TestCardRoleMixedRegistration(t *testing.T) {
+	src := `backbar: 1
+name: notices
+title: Notices
+site: {}
+data: { class: none }
+roles:
+  - { name: duty, label: Duty, card: true }
+routes:
+  - { path: /**, methods: [GET], who: user }
+  - { path: /duty/**, methods: [GET], who: duty }
+  - { path: /duty/start, methods: [GET], who: duty, card_page: "Start" }
+`
+	f, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	rt.HandleFunc("GET /", access.Role("user"), ok)
+	rt.HandleFunc("GET /duty/", access.Role("duty"), ok)
+	rt.HandleFunc("GET /duty/start", access.CardRole("duty"), ok)
+	err = CheckRouter(rt, f)
+	if err == nil || !strings.Contains(err.Error(), "GET /duty/**: backbar.yaml marks the role duty card: true, and the app registers this route with access.Role") || strings.Contains(err.Error(), "/duty/start") {
+		t.Fatalf("got %v", err)
+	}
+	fixed := router.New(router.Options{PublicOrigin: "https://x.example.org"})
+	fixed.HandleFunc("GET /", access.Role("user"), ok)
+	fixed.HandleFunc("GET /duty/", access.CardRole("duty"), ok)
+	fixed.HandleFunc("GET /duty/start", access.CardRole("duty"), ok)
+	if err := CheckRouter(fixed, f); err != nil {
+		t.Fatal(err)
 	}
 }
 

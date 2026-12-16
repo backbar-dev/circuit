@@ -13,6 +13,16 @@
 // With -check it compares the routes with backbar.yaml instead of printing
 // them, and lists every difference.
 //
+// What -check proves: every route the kit's router registers, read from
+// the table the server prints with -routes, has the pattern, methods, who,
+// readers and card page that backbar.yaml declares, every route the file
+// declares is registered, and each card role's routes are registered with
+// access.CardRole. It reads the router, not the running server, so it
+// proves nothing about a handler that cmd/server puts in front of or
+// beside the router. kitlint refuses an http.ServeMux, the default mux and
+// net/http's wrapping handlers in cmd/server's ordinary build, and the
+// server must serve the router itself.
+//
 // Exit status: 0 when the routes were printed or agree, 1 when they differ
 // from backbar.yaml, 2 on a usage or setup error.
 package main
