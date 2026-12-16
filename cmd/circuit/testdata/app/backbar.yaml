@@ -1,0 +1,12 @@
+backbar: 1
+name: notices
+title: Notices
+site: { health: { path: /healthz, command: [CMD, /app, -healthcheck] } }
+data: { class: none }
+roles:
+  - { name: editor, label: Editor }
+routes:
+  - { path: /, methods: [GET], who: public }
+  - { path: /board, methods: [GET], who: user, readers: [person, network] }
+  - { path: /notices/**, methods: [GET], who: user }
+  - { path: /review/**, methods: [POST], who: editor }

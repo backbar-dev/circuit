@@ -5,8 +5,8 @@
 // Go code outside the kit must not make its own network clients: no
 // http.Get or its siblings, no http.DefaultClient or DefaultTransport, no
 // http.Client or http.Transport literals, no net.Dial or tls.Dial, and no
-// os/exec. Outside services are reached through egress.New, so app.yaml
-// stays the complete list.
+// os/exec. Outside services are reached through egress.New, so outbound in
+// backbar.yaml stays the complete list.
 //
 // Nor may it read or write a cookie with net/http's own calls: a cookie is
 // kept through package device, which signs it and sets its attributes.
@@ -27,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -204,6 +205,10 @@ func lintGo(path, rel string) ([]finding, error) {
 			add(imp, "egress", "net/smtp sends mail outside the kit; use the mail package (s.mail)")
 		case "net/rpc", "net/rpc/jsonrpc":
 			add(imp, "egress", p+" opens connections outside the egress client")
+		case "net/http":
+			if imp.Name != nil && imp.Name.Name == "." {
+				add(imp, "router", "a dot import of net/http hides its handlers and servers from kitlint's checks; import it by name")
+			}
 		}
 	}
 	pkgOf := func(e ast.Expr) (string, string, bool) {
@@ -286,7 +291,188 @@ func lintGo(path, rel string) ([]finding, error) {
 		return true
 	})
 	lintSQL(f, add)
+	if isServerMain(rel) && inImageBuild(path) {
+		lintServerMux(f, pkgOf, add)
+		lintServerHandler(f, pkgOf, add)
+	}
 	return out, nil
+}
+
+// serverWrappers are net/http's muxes and the handlers that wrap another
+// handler. In cmd/server, each would put a handler of its own in front of
+// the kit's router, or beside it.
+var serverWrappers = map[string]bool{
+	"NewServeMux": true, "ServeMux": true, "DefaultServeMux": true, "Handle": true, "HandleFunc": true,
+	"StripPrefix": true, "TimeoutHandler": true, "MaxBytesHandler": true, "AllowQuerySemicolons": true,
+	"NewCrossOriginProtection": true,
+}
+
+// isServerMain reports whether rel is a file of the app's cmd/server, the
+// main package the Dockerfile builds.
+func isServerMain(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	return strings.HasPrefix(rel, "cmd/server/") && !strings.Contains(strings.TrimPrefix(rel, "cmd/server/"), "/")
+}
+
+// nonImageTags are the build tags that no image is built with: the
+// development build, the profiler and the test kit.
+var nonImageTags = map[string]bool{"dev": true, "perf": true, "kittest": true}
+
+// inImageBuild reports whether the file at path may be part of the image.
+// A file is left out only when its //go:build line needs one of
+// nonImageTags; every other tag is taken as set, so a file behind any
+// other tag is checked as though it ships.
+func inImageBuild(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if !constraint.IsGoBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return true
+		}
+		return expr.Eval(func(tag string) bool { return !nonImageTags[tag] })
+	}
+	return true
+}
+
+// lintServerHandler requires, in cmd/server, that the handler given to
+// http.Server's Handler field, http.ListenAndServe, ListenAndServeTLS,
+// Serve and ServeTLS is the kit's router itself: a call of router.New or of
+// a method named Routes, or a variable set from one. Anything else,
+// http.HandlerFunc wrappers and nil (the default mux) included, is
+// refused.
+func lintServerHandler(f *ast.File, pkgOf func(ast.Expr) (string, string, bool), add func(ast.Node, string, string)) {
+	const routerPkg = "github.com/backbar-dev/circuit/router"
+	isRouterCall := func(e ast.Expr) bool {
+		c, ok := e.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		if p, name, ok := pkgOf(c.Fun); ok {
+			return p == routerPkg && name == "New"
+		}
+		sel, ok := c.Fun.(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == "Routes" && len(c.Args) == 0
+	}
+	// routers holds the variables set only from the router.
+	routers := map[string]bool{}
+	others := map[string]bool{}
+	note := func(id *ast.Ident, v ast.Expr) {
+		if id == nil || id.Name == "_" {
+			return
+		}
+		if isRouterCall(v) {
+			routers[id.Name] = true
+		} else {
+			others[id.Name] = true
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Lhs) == len(x.Rhs) {
+				for i, l := range x.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						note(id, x.Rhs[i])
+					}
+				}
+			} else {
+				for _, l := range x.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						others[id.Name] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range x.Names {
+				if i < len(x.Values) {
+					note(id, x.Values[i])
+				} else {
+					others[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	isRouter := func(e ast.Expr) bool {
+		if isRouterCall(e) {
+			return true
+		}
+		id, ok := e.(*ast.Ident)
+		return ok && routers[id.Name] && !others[id.Name]
+	}
+	const msg = "cmd/server must serve the kit's router itself, the value router.New or a Routes method returns, so that the routes the server answers are the routes circuit routes -check compares with backbar.yaml"
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CompositeLit:
+			t := x.Type
+			if u, ok := t.(*ast.StarExpr); ok {
+				t = u.X
+			}
+			if p, name, ok := pkgOf(t); !ok || p != "net/http" || name != "Server" {
+				return true
+			}
+			var h ast.Expr
+			for _, el := range x.Elts {
+				if kv, ok := el.(*ast.KeyValueExpr); ok {
+					if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Handler" {
+						h = kv.Value
+					}
+				}
+			}
+			if h == nil || !isRouter(h) {
+				add(x, "router", "http.Server's Handler is not the kit's router: "+msg)
+			}
+		case *ast.CallExpr:
+			p, name, ok := pkgOf(x.Fun)
+			if !ok || p != "net/http" {
+				return true
+			}
+			arg := map[string]int{"ListenAndServe": 1, "Serve": 1, "ListenAndServeTLS": 3, "ServeTLS": 3}
+			i, served := arg[name]
+			if !served {
+				return true
+			}
+			if i >= len(x.Args) || !isRouter(x.Args[i]) {
+				add(x, "router", "http."+name+" is given a handler other than the kit's router: "+msg)
+			}
+		case *ast.AssignStmt:
+			// srv.Handler = h on a server built elsewhere in the file.
+			for i, l := range x.Lhs {
+				if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == "Handler" && i < len(x.Rhs) && !isRouter(x.Rhs[i]) {
+					add(x, "router", "a server's Handler is set to something other than the kit's router: "+msg)
+				}
+			}
+		}
+		return true
+	})
+}
+
+// lintServerMux refuses, in cmd/server, an http.ServeMux and every net/http
+// handler that wraps another. circuit routes -check compares the routes
+// the kit's router registers with backbar.yaml, so the server must serve
+// that router as it is, with nothing in front of it that answers other
+// paths or changes the ones it answers.
+func lintServerMux(f *ast.File, pkgOf func(ast.Expr) (string, string, bool), add func(ast.Node, string, string)) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if p, name, ok := pkgOf(sel); ok && p == "net/http" && serverWrappers[name] {
+			add(sel, "router", "http."+name+" puts a handler in front of or beside the kit's router in cmd/server, so the routes the server answers could differ from the routes circuit routes -check compares with backbar.yaml; serve the router itself")
+		}
+		return true
+	})
 }
 
 var (

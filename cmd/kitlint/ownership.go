@@ -34,7 +34,7 @@ func checkOwnership(root string, m *manifest.Manifest) ([]finding, error) {
 		_, atRoot := os.Stat(filepath.Join(root, "access-matrix.md"))
 		if inDocs != nil && atRoot != nil {
 			out = append(out, finding{"design-docs/access-matrix.md", "ownership",
-				"app.yaml declares records, but there is no access matrix saying who may read and change them; write design-docs/access-matrix.md with the author, and test it with the kit's testkit package"})
+				"backbar.yaml declares records under circuit.records, but there is no access matrix saying who may read and change them; write design-docs/access-matrix.md with the author, and test it with the kit's testkit package"})
 		}
 		out = append(out, checkRecordsPage(root)...)
 	}
@@ -443,7 +443,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 					continue
 				}
 				if re.MatchString(s) {
-					add(lit, fmt.Sprintf("this SQL reaches %s, which app.yaml declares under records, in %s, which takes no ownership.Grant or ownership.Scope and takes no condition for %s; take one, so that a handler cannot call it without checking first", table, fn.Name.Name, table))
+					add(lit, fmt.Sprintf("this SQL reaches %s, which backbar.yaml declares under circuit.records, in %s, which takes no ownership.Grant or ownership.Scope and takes no condition for %s; take one, so that a handler cannot call it without checking first", table, fn.Name.Name, table))
 				}
 			}
 			return true
@@ -479,7 +479,7 @@ func checkOwnerColumns(root string, m *manifest.Manifest) []finding {
 				return
 			}
 			out = append(out, finding{fmt.Sprintf("%s:%d", rel, lineAt(at)), "ownership",
-				fmt.Sprintf("%s.%s looks like the owner of each record, but records in app.yaml does not declare %s; declare it, with who may read and change the records", table, col, table)})
+				fmt.Sprintf("%s.%s looks like the owner of each record, but circuit.records in backbar.yaml does not declare %s; declare it, with who may read and change the records", table, col, table)})
 		}
 		for _, mm := range createTableRe.FindAllStringSubmatchIndex(src, -1) {
 			table := src[mm[2]:mm[3]]

@@ -69,8 +69,8 @@ func TestOwnerFromRequest(t *testing.T) {
 		}
 	}
 	exact := map[string]string{
-		"internal/web/lend.go:15:28": "CreateFor is given a value from the request, so anyone who can send this request can add a record in another person's name. Declare create: on_behalf:<role> and recorded_by in app.yaml, and take the grant from CreateOnBehalf.",
-		"internal/web/lend.go:21:28": "CreateUnderFor is given a value from the request, so anyone who can send this request can add a record in another person's name. Declare create: on_behalf:<role> and recorded_by in app.yaml, and take the grant from CreateOnBehalf.",
+		"internal/web/lend.go:15:28": "CreateFor is given a value from the request, so anyone who can send this request can add a record in another person's name. Declare create: on_behalf:<role> and recorded_by on the table under circuit.records in backbar.yaml, and take the grant from CreateOnBehalf.",
+		"internal/web/lend.go:21:28": "CreateUnderFor is given a value from the request, so anyone who can send this request can add a record in another person's name. Declare create: on_behalf:<role> and recorded_by on the table under circuit.records in backbar.yaml, and take the grant from CreateOnBehalf.",
 	}
 	for _, f := range fs {
 		if want, ok := exact[f.pos]; ok && f.msg != want {
