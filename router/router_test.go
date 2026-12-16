@@ -738,7 +738,9 @@ func TestRemovedTeamSettingsAreRefused(t *testing.T) {
 // around it and needs the folder's role, in the app and in the snippet:
 // the opening's matcher is its exact path, and Caddy keeps a final slash
 // when it cleans a path, so /admin/help/ matches only the folder's
-// /admin/* matcher.
+// /admin/* matcher. Checked against Caddy 2.11.9, Machine's pinned proxy,
+// on 16 December 2026: /admin/help/, /admin/HELP/, /admin/help%2F and
+// /admin/./help/ reach the admin guard.
 func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
 	rt := newTestRouter()
 	rt.HandleFunc("GET /admin/help", access.Public("help for administrators"), func(w http.ResponseWriter, r *http.Request) {
@@ -754,10 +756,21 @@ func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
 		{"/admin/help/", anon, 401, ""},
 		{"/admin/help/", user, 403, ""},
 		{"/admin/help/", admin, 200, "id:a@elsewhere.org"},
+		// Caddy's path matcher folds case and cleans the path, so the proxy
+		// gives these spellings to the opening, with no identity. The app
+		// answers the case forms with 404, and sends the others to the
+		// opening's exact address.
+		{"/ADMIN/help", anon, 404, ""},
+		{"/Admin/Help", anon, 404, ""},
+		{"/admin//help", anon, 307, ""},
+		{"/admin/help/.", anon, 307, ""},
 	} {
 		w := do(rt, "GET", c.path, c.who, nil)
 		if w.Code != c.want || c.body != "" && w.Body.String() != c.body {
 			t.Errorf("GET %s as %q: %d %q, want %d %q", c.path, c.who.roles, w.Code, w.Body.String(), c.want, c.body)
+		}
+		if w.Code == 307 && w.Header().Get("Location") != "/admin/help" {
+			t.Errorf("GET %s: redirected to %q, want /admin/help", c.path, w.Header().Get("Location"))
 		}
 	}
 	out, err := rt.Caddy(testSite)
