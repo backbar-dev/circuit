@@ -85,8 +85,11 @@ var (
 	user     = ident{"u@example.net", "user"}
 	reviewer = ident{"r@example.org", "reviewer"}
 	admin    = ident{"a@elsewhere.org", "admin"}
-	network  = ident{"", "user"}
-	card     = ident{"breakglass:Front desk", "user"}
+	// A network reader and a card, as A3 sends them: a network reader with
+	// no user, address or role, and a card as "card:" and its number in
+	// Remote-User, with no address.
+	network = ident{"", "network"}
+	card    = ident{"card:Front desk", "user"}
 )
 
 // Site is the test router's site, with the roles its routes name.
@@ -95,10 +98,18 @@ var testSite = Site{Name: "events", Host: "bookings.{$DOMAIN}", Label: "Event bo
 
 func do(rt http.Handler, method, path string, id ident, extra map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
-	if id.roles != "" {
+	switch {
+	case id == network:
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderNetwork)
+	case strings.HasPrefix(id.email, "card:"):
+		r.Header.Set(gateway.HeaderUser, id.email)
+		r.Header.Set(gateway.HeaderRoles, id.roles)
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderCard)
+	case id.roles != "":
 		r.Header.Set(gateway.HeaderEmail, id.email)
 		r.Header.Set(gateway.HeaderUser, id.email)
 		r.Header.Set(gateway.HeaderRoles, id.roles)
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 	}
 	if method != "GET" {
 		r.Header.Set("Origin", origin)
@@ -163,8 +174,8 @@ func TestUserOrNetworkCarriesUnnamedIdentity(t *testing.T) {
 	if w := do(rt, "GET", "/orders/", network, nil); w.Code != 200 {
 		t.Fatalf("network request: status %d", w.Code)
 	}
-	if !ok || got.Named() || !got.HasRole("user") {
-		t.Fatalf("handler saw %+v (ok %v), want an unnamed identity holding the user role", got, ok)
+	if !ok || got.Named() || got.Reader != gateway.ReaderNetwork || len(got.Roles) != 0 {
+		t.Fatalf("handler saw %+v (ok %v), want a network reader, who names nobody and holds no role (A3)", got, ok)
 	}
 	if w := do(rt, "GET", "/orders/", network, nil); w.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("Cache-Control %q: a gated response must not be cached", w.Header().Get("Cache-Control"))
@@ -587,7 +598,7 @@ func TestCardRoleAccess(t *testing.T) {
 	rt := New(Options{PublicOrigin: origin})
 	rt.HandleFunc("GET /c/", access.CardRole("emergency"), func(http.ResponseWriter, *http.Request) {})
 	rt.HandleFunc("GET /votes", access.Role("user"), func(http.ResponseWriter, *http.Request) {})
-	emergency := ident{"breakglass:ED trolley", "emergency"}
+	emergency := ident{"card:ED trolley", "emergency"}
 	for _, c := range []struct {
 		path string
 		who  ident
@@ -596,7 +607,7 @@ func TestCardRoleAccess(t *testing.T) {
 		{"/c/x", emergency, 200},
 		{"/c/x", user, 200},
 		{"/c/x", reviewer, 200},
-		{"/c/x", network, 200},
+		{"/c/x", network, 403}, // A3 admits a network reader only for user
 		{"/c/x", card, 200},
 		{"/c/x", anon, 401},
 		{"/votes", emergency, 403},
@@ -662,6 +673,7 @@ func TestTeamHeadersAndClaimsAreIgnored(t *testing.T) {
 			r.Header.Set(gateway.HeaderEmail, "u@example.net")
 			r.Header.Set(gateway.HeaderUser, "u@example.net")
 			r.Header.Set(gateway.HeaderRoles, "user")
+			r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 			base, err := json.Marshal(signedid.NewClaims("notes", "u@example.net", "user", "person", time.Now()))
 			if err != nil {
 				t.Fatal(err)
@@ -705,6 +717,7 @@ func TestRemovedTeamSettingsAreRefused(t *testing.T) {
 		r.Header.Set(gateway.HeaderEmail, "u@example.net")
 		r.Header.Set(gateway.HeaderUser, "u@example.net")
 		r.Header.Set(gateway.HeaderRoles, "user")
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 		w := httptest.NewRecorder()
 		rt.ServeHTTP(w, r)
 		return w.Code

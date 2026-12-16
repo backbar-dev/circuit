@@ -150,6 +150,7 @@ func New(opts Options) *Router {
 			http.Error(w, http.StatusText(status), status)
 		}
 	}
+	gateway.WarnSourceCheck(opts.Log)
 	if opts.Assertion == nil {
 		v, err := gateway.VerifierFromEnv(opts.App, opts.Log)
 		if err != nil {
@@ -331,7 +332,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
-		ctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id)), id.Email, id.Card, id.Roles)
+		ctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id)), id.Key(), id.Card, id.Roles)
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

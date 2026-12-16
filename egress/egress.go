@@ -36,9 +36,9 @@ var ErrRefused = errors.New("egress: refused")
 // allowPrivate is set only by this package's tests, which serve on loopback.
 var allowPrivate = false
 
-// ProxyEnv names the environment variable through which the server names
-// its egress proxy. When the server enforces outbound access, the app's
-// networks are internal and each declared host resolves, through the app's
+// ProxyEnv names the setting through which the platform names the egress
+// proxy (backbar.yaml version 1, A6, which keeps the name VPS_EGRESS_PROXY). When the server enforces outbound
+// access, the app's networks are internal and each declared host resolves, through the app's
 // /etc/hosts, to the proxy's address on the app's own network. That one
 // private address may then be dialled on port 443; the proxy forwards only
 // to the hosts the server grants the app (vps-base-template, docs/04

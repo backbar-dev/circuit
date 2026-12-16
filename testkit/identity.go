@@ -21,7 +21,9 @@ package testkit
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/backbar-dev/circuit/gateway"
@@ -39,8 +41,9 @@ const (
 	// Anonymous is a visitor who is not signed in. The gateway sends no
 	// identity.
 	Anonymous = "anonymous"
-	// Network is a request the gateway admitted because the organisation's
-	// network holds the user role, with nobody signed in.
+	// Network is a network reader: a request the sign-in service admitted
+	// from a network granted to the copy, with nobody signed in and no role
+	// (A3).
 	Network = "network"
 	// Card is a break-glass card's session.
 	Card = "card"
@@ -58,25 +61,44 @@ type Identity struct {
 	Email string
 	// Roles are the roles the gateway sends.
 	Roles []string
-	// CardLabel is the break-glass card's label, for Card.
-	CardLabel string
+	// CardNumber is the break-glass card's number, which the sign-in service
+	// sends after "card:" in Remote-User, for Card. The card's label stays
+	// at the sign-in service and is never sent (A3).
+	CardNumber string
 }
 
 // Named reports whether the identity is a signed-in person, who can own
 // records.
 func (i Identity) Named() bool { return i.Email != "" }
 
+// ProxyAddress is the proxy's address that Run supplies as
+// BACKBAR_PROXY_ADDRESS when the test has not set it. It is in a range
+// reserved for documentation, and differs from httptest's own client
+// address, so a request that Sign has not touched is not the proxy's.
+const ProxyAddress = "192.0.2.2"
+
 // Sign sets the identity headers the gateway would send, after deleting any
-// the request already carries.
+// the request already carries, and sends the request from the proxy's
+// address, BACKBAR_PROXY_ADDRESS, as every request through the proxy is.
 func (i Identity) Sign(r *http.Request) {
 	gateway.StripHeaders(r)
+	if a := strings.TrimSpace(os.Getenv(gateway.EnvProxyAddress)); a != "" {
+		r.RemoteAddr = net.JoinHostPort(a, "41000")
+	}
+	// The forms of A3: a card is "card:" and its number in Remote-User with
+	// no address, and a network reader has no user, address or role.
 	switch {
-	case i.CardLabel != "":
-		r.Header.Set(gateway.HeaderEmail, "breakglass:"+i.CardLabel)
-		r.Header.Set(gateway.HeaderUser, "breakglass:"+i.CardLabel)
+	case i.Key == Anonymous:
+		return
+	case i.CardNumber != "":
+		r.Header.Set(gateway.HeaderUser, "card:"+i.CardNumber)
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderCard)
 	case i.Email != "":
 		r.Header.Set(gateway.HeaderEmail, i.Email)
 		r.Header.Set(gateway.HeaderUser, i.Email)
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
+	default:
+		r.Header.Set(gateway.HeaderReader, gateway.ReaderNetwork)
 	}
 	if len(i.Roles) > 0 {
 		r.Header.Set(gateway.HeaderRoles, strings.Join(i.Roles, ","))
@@ -86,7 +108,16 @@ func (i Identity) Sign(r *http.Request) {
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...)}
+	g := gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardNumber, Roles: append([]string(nil), i.Roles...)}
+	switch {
+	case i.CardNumber != "":
+		g.Reader = gateway.ReaderCard
+	case i.Email != "":
+		g.Reader = gateway.ReaderPerson
+	case i.Key == Network:
+		g.Reader = gateway.ReaderNetwork
+	}
+	return g
 }
 
 // Context returns ctx carrying the identity, as a handler would receive it.
@@ -118,7 +149,7 @@ func Identities(userRoles []string, adminRole, cardRole string) map[string]Ident
 		Peer:      {Key: Peer, Email: "peer@example.org", Roles: append([]string(nil), userRoles...)},
 		Admin:     {Key: Admin, Email: "admin@example.org", Roles: adminRoles},
 		Anonymous: {Key: Anonymous},
-		Network:   {Key: Network, Roles: []string{gateway.RoleUser}},
-		Card:      {Key: Card, CardLabel: "Test card", Roles: []string{cardRole}},
+		Network:   {Key: Network},
+		Card:      {Key: Card, CardNumber: "1001", Roles: []string{cardRole}},
 	}
 }

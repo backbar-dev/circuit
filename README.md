@@ -31,7 +31,7 @@ at its next update.
 | [Refusing listed words in forms](#refusing-listed-words-in-forms) | The optional word filter and the `WORD_FILTER` setting |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
 | [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Whether the previous release survives a rollback](#whether-the-previous-release-survives-a-rollback) | The migration tests and the rollback promise |
-| [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
+| [Upgrading to backbar.yaml version 1](#upgrading-to-backbaryaml-version-1), [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
 | [CI for apps](#ci-for-apps) | The reusable workflow and its checks |
 | [Versions](#versions) | Semantic versioning and cutting a release |
 
@@ -47,7 +47,7 @@ app should be built some other way.
 
 | Package | What it does |
 |---|---|
-| `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Roles` into an `Identity`. Refuses a repeated or malformed header. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
+| `gateway` | Reads `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` into an `Identity`, in the forms `backbar.yaml` version 1 gives them (A3): a person, a network reader with no user, address or role, and a card as `card:` and its number in `Remote-User`. Reads them only on a connection from `BACKBAR_PROXY_ADDRESS`, the proxy's fixed address. Refuses a repeated or malformed header, headers that disagree with `Remote-Reader`, and a request without `Remote-Reader` unless `GATEWAY_PROFILE=authelia`. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
 | `access` | The five access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, caps the requests answered at once with a fast 503 beyond it, and generates the app's `.caddy` snippet from the route list. |
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, and `Limiter` with `AddrKey` limits a public form by it. |
@@ -57,7 +57,7 @@ app should be built some other way.
 | `lifecycle` | Tracks the app from starting through ready, active and draining to stopped, and starts background work only once the app is active. |
 | `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, how often a transaction was retried, the longest and slow transactions, the statements run and the WAL's size (`Counters`, `LogEvery`), runs numbered migrations and refuses an edited one, reports whether every migration has run, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. Every transaction begins `IMMEDIATE`, so a check and a write inside one transaction cannot be split, even by a second container on the same file; `RetryBusy` runs a transaction again when that container held the lock past the busy timeout. |
 | `seed` | Builds deterministic synthetic data for performance tests: a `Plan` gives each record's owner, time and text from its index alone, skewed so that a few owners hold most records; `ViaStore` seeds through the app's own store up to 10,000 records, `Bulk` writes larger sets and `Verify` reads a sample back through the store, and `Checksum` proves two datasets are the same. `seed.As(ctx, identity)` makes a context act as a verified person, for an offline seeding command (an app's `cmd/seed`). It exists only in a binary built with `-tags kitseed` (`go run -tags kitseed ./cmd/seed`) or `-tags kittest`, so a build without them cannot refer to it, and `kitlint` refuses the tag in a Dockerfile, a build input or beside `GOFLAGS`, and a call outside `cmd/seed` or a test file, and the server itself refuses to serve (`serve.RunWith`) when the binary carries `kittest` or `kitseed`, or `dev` on anything but a loopback address. A command that must act as a person in production, such as an admin tool or a back-fill, is deliberately not offered. |
-| `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address other than the server's egress proxy (`VPS_EGRESS_PROXY`). |
+| `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address other than the server's egress proxy (`VPS_EGRESS_PROXY`, which the platform supplies). |
 | `wallclock` | Loads the app's time zone from the embedded zone database, reads a date and time a person typed as an instant and refuses a time the clocks skip or repeat unless the app chooses one, gives a day's start and end (23 or 25 hours when the clocks change), and writes UTC stamps that sort as text and UTC times for calendar files. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
 | `lease` | Lets one process at a time run work that must not run twice, such as a scheduled job, when two versions of the app share one database during a deploy. |
@@ -86,7 +86,7 @@ app should be built some other way.
 | `access.Webhook(reason)` | `strip_public` | A delivery with a valid signature; no identity |
 | `access.Role(name)` | `import role "<app>" "<name>"` | A signed-in person who holds the role in the app; any of the app's roles satisfies `user` |
 | `access.UserOrNetwork()` | `import role "<app>" "user"` | Whoever `Role("user")` admits, and also a request with no address: one admitted by a network that holds the app's user role, or a break-glass card holding the user role |
-| `access.CardRole(name)` | `import role "<app>" "<name>"` | A break-glass card holding the card role or the user role, anyone holding any of the app's ordinary roles, and a network that holds the user role |
+| `access.CardRole(name)` | `import role "<app>" "<name>"` | A break-glass card holding the card role or the user role, and anyone holding any of the app's ordinary roles. A network reader is refused, because A3 admits one only on a route for `user` |
 
 Every app has the `user` role and needs it on at least one route. Any other
 role is declared under `roles` in `app.yaml`, with the label the gateway's
@@ -94,18 +94,22 @@ admin pages show. Those pages decide who holds each role: a domain group such
 as everyone at one organisation, a list, named people, a break-glass card or
 guests. A handler asks about the person with `id.HasRole("admin")`.
 
-A role given to a network admits a request with nobody signed in. Caddy
-passes such a request, but `access.Role` refuses it in the app, because a
-handler that keys data by the person's address would otherwise act for nobody.
-`access.UserOrNetwork()` admits it. Use that level only on routes whose
-handlers work without an address: there `id.Named()` may be false, and a
-handler that needs to tell one device from another keeps a `device` cookie.
-A network holds only the user role, so no other role has a network variant.
+A network reader is a request the sign-in service admitted from a network
+granted to the copy, with nobody signed in. It arrives with `Remote-Reader:
+network` and with `Remote-User`, `Remote-Email` and `Remote-Roles` empty, so
+`id.Reader` is `gateway.ReaderNetwork` and `id.Roles` is empty. `access.Role`
+refuses it, because a handler that keys data by the person's address would
+otherwise act for nobody. `access.UserOrNetwork()` admits it, and in
+`backbar.yaml` such a route is `who: user` with `readers: [person, network]`.
+Use that level only on routes whose handlers work without an address: there
+`id.Named()` may be false, and a handler that needs to tell one device from
+another keeps a `device` cookie. A handler that asks whether the reader is a
+network reader checks `id.Reader`, not `id.HasRole("user")`.
 
-A break-glass card's session reaches the app as a card, not a person:
-`id.IsCard()` is true, `id.Card` is the card's label, there is no address,
-and the card holds exactly one role. Never store the label as though it were
-an address. `access.Role` refuses every card, because its handlers may key
+A break-glass card reaches the app as a card, not a person: it arrives with
+`Remote-Reader: card` and `Remote-User: card:<number>`, `id.IsCard()` is
+true, `id.Card` is the card's number, there is no address, and the card holds
+exactly one role. Never store the number as though it were an address. `access.Role` refuses every card, because its handlers may key
 data by the address.
 
 A card holds either the user role, which opens the pages registered with
@@ -114,7 +118,7 @@ A card holds either the user role, which opens the pages registered with
 registered with `access.CardRole("emergency")`. The gateway gives a card role
 only to cards, and the generated snippet marks it with
 `# scaffold-card-roles:`. A card role is the lowest tier: its pages also
-admit everyone holding an ordinary role in the app and the organisation's network,
+admit everyone holding an ordinary role in the app, but not a network reader,
 so a card with a card role reaches exactly those pages and nothing else.
 
 ```yaml
@@ -1605,6 +1609,58 @@ migration runs and a rollback to the previous release still works.
 If the performance seeder uses `seed.As`, keep the call in `cmd/seed` and run
 `go run -tags perf,kitseed ./cmd/seed`. Build the server without `kitseed` or
 `kittest`. For a local `dev` build, bind the public listener to loopback.
+
+## Upgrading to backbar.yaml version 1
+
+This release reads the identity headers in the forms that `backbar.yaml`
+version 1 defines (Machine's `spec/backbar-yaml/v1`, A3 and A10.2), and needs
+the sign-in service of the same matched release.
+
+- **A network reader** arrives with `Remote-Reader: network` and no user,
+  address or role. A handler that recognised one by `id.HasRole("user")` with
+  `id.Named()` false checks `id.Reader == gateway.ReaderNetwork` instead.
+- **A card** arrives with `Remote-User: card:<number>`, no address and
+  `Remote-Reader: card`. `id.Card` holds the number. The `breakglass:` form
+  in `Remote-Email` is refused.
+- **`Remote-Reader` is required.** Backbar's sign-in service sends it on
+  every admitted request, and a request without it is refused, as is an
+  assertion without a `reader` claim. A server whose sign-in service is
+  Authelia, which admits people only and sends no `Remote-Reader`, sets
+  `GATEWAY_PROFILE=authelia` for the app; then a request with an address and
+  no `Remote-Reader` is read as a person. A network reader or a card always
+  needs an explicit `Remote-Reader`.
+- **Identity is read only from the proxy's address.** Machine gives each
+  copy's proxy a fixed address and supplies it as `BACKBAR_PROXY_ADDRESS`.
+  The app reads the identity headers only on a connection whose own source
+  address is that one, with an IPv4-mapped address compared as IPv4, and
+  never by a forwarded header. Any other request is a stranger's, so another
+  container of the copy cannot sign in as anyone. Without the setting, the
+  app reads no identity, except in Authelia's profile, whose servers do not
+  supply it. That exception is a known gap: on such a server, any container
+  that can reach the app can sign in as anyone, and the router logs a
+  warning once at start to say so. The gap closes when the server moves to
+  the fixed address and supplies the setting. `testkit.Run` sets the setting when a test has not, and
+  `Identity.Sign` sends each request from it. `Remote-Assertion` is still
+  verified as an extra check when `GATEWAY_ASSERTION` asks for it.
+- **`access.CardRole` refuses a network reader**, because A3 admits one only
+  on a route for `user`.
+- **Records are keyed by `Remote-User`** (A3), lower-cased, which the
+  router passes to package ownership as the person's key
+  (`Identity.Key()`). Interlock and oauth2-proxy with
+  `--user-id-claim=email` send the address in `Remote-User`, so records keyed
+  by the address need no migration. In Authelia's profile the key stays the
+  address. A person from Backbar's sign-in service without `Remote-User` is
+  refused.
+- **A card carries no label.** The sign-in service sends only the card's
+  number, `Identity.Display()` shows a card as "Card" and its number, and
+  testkit's `Identity.CardLabel` is now `CardNumber`.
+- **Framing behind Backbar is the copy's grant.** The proxy replaces the
+  app's own content security policy, so Circuit's `frame-ancestors` and
+  `FRAME_ANCESTOR` apply only where the app runs without Backbar. The proxy's
+  policy has no script nonce, so an inline `<script nonce>` does not run
+  behind Backbar unless `browser.inline_scripts` is granted.
+- **A card's prefix is `card:` in lower case.** A `Remote-User` that begins
+  with another case of it is refused.
 
 ## Upgrading from v0.28
 

@@ -25,9 +25,15 @@ func clock() time.Time { return now }
 // gateway answered and the assertion tok.
 func request(sub, roles, tok string) *http.Request {
 	r := httptest.NewRequest("GET", "/notes", nil)
+	reader := signedid.ReaderFor(sub)
 	r.Header.Set(gateway.HeaderUser, sub)
-	r.Header.Set(gateway.HeaderEmail, sub)
+	if reader == gateway.ReaderPerson {
+		r.Header.Set(gateway.HeaderEmail, sub)
+	} else {
+		r.Header.Set(gateway.HeaderEmail, "")
+	}
 	r.Header.Set(gateway.HeaderRoles, roles)
+	r.Header.Set(gateway.HeaderReader, reader)
 	if tok != "" {
 		r.Header.Set(gateway.HeaderAssertion, tok)
 	}
@@ -52,8 +58,8 @@ func TestVerifyAdmitsTheGatewaysAssertion(t *testing.T) {
 	v := verifier(t, gateway.AssertionEnforce, k)
 	for _, c := range []struct{ name, sub, roles, reader string }{
 		{"person", "ann@example.org", "user,admin", "person"},
-		{"network", "", "user", "network"},
-		{"card", "breakglass:Front desk", "user", "card"},
+		{"network", "", "", "network"},
+		{"card", "card:Front desk", "user", "card"},
 		{"address with non-ASCII", "zoë@example.org", "user", "person"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -160,6 +166,21 @@ func TestVerifyRefusals(t *testing.T) {
 			r.Header.Set(gateway.HeaderEmail, "Ann@example.org")
 			return r
 		}, gateway.ErrAssertionMismatch},
+		{"Remote-Reader differs", func() *http.Request {
+			r := request("ann@example.org", "user", tok)
+			r.Header.Set(gateway.HeaderReader, "network")
+			return r
+		}, gateway.ErrAssertionMismatch},
+		{"Remote-Reader missing for a card", func() *http.Request {
+			r := request("card:ED", "user", mint(func(c *signedid.Claims) { c.Sub = "card:ED"; c.Reader = "card" }))
+			r.Header.Del(gateway.HeaderReader)
+			return r
+		}, gateway.ErrAssertionMismatch},
+		{"a card with an address in Remote-Email", func() *http.Request {
+			r := request("card:ED", "user", mint(func(c *signedid.Claims) { c.Sub = "card:ED"; c.Reader = "card" }))
+			r.Header.Set(gateway.HeaderEmail, "a@example.org")
+			return r
+		}, gateway.ErrAssertionMismatch},
 		{"Remote-Roles widened", func() *http.Request {
 			return request("ann@example.org", "user,admin", tok)
 		}, gateway.ErrAssertionMismatch},
@@ -241,7 +262,7 @@ func TestVerifyAllowsSkew(t *testing.T) {
 func TestVerifyIgnoresUnknownClaims(t *testing.T) {
 	k := signedid.Generate()
 	v := verifier(t, gateway.AssertionEnforce, k)
-	body := `{"aud":"notes","sub":"ann@example.org","roles":"user","iat":` + itoa(now.Unix()) + `,"exp":` + itoa(now.Unix()+60) + `,"uid":42,"future":{"x":[1,2]}}`
+	body := `{"aud":"notes","sub":"ann@example.org","roles":"user","reader":"person","iat":` + itoa(now.Unix()) + `,"exp":` + itoa(now.Unix()+60) + `,"uid":42,"future":{"x":[1,2]}}`
 	if _, err := v.Verify(request("ann@example.org", "user", k.MintRaw(`{"alg":"EdDSA","typ":"JWT","kid":"`+k.KID+`"}`, []byte(body)))); err != nil {
 		t.Fatal(err)
 	}
@@ -462,3 +483,77 @@ func mustJSON(c signedid.Claims) []byte {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// FuzzVerifyBindsEveryHeader mints an assertion for each kind of reader,
+// sends any subset of the four identity headers with any values, in either
+// profile, and checks that Verify accepts only the headers the assertion
+// names, and that FromRequest then reads the kind the assertion names.
+// (Adopted from the independent review of #23.)
+func FuzzVerifyBindsEveryHeader(f *testing.F) {
+	k := signedid.FromSeed(bytes.Repeat([]byte{9}, 32))
+	type tc struct{ sub, roles, reader string }
+	toks := []tc{
+		{"ann@example.org", "user,admin", "person"},
+		{"", "", "network"},
+		{"card:ED", "user", "card"},
+		{"ann@example.org", "user", ""}, // no reader claim
+		{"card:ED", "user", "person"},   // a contradictory assertion
+		{"ann@example.org", "user", "network"},
+	}
+	var minted []string
+	for _, c := range toks {
+		cl := signedid.NewClaims("notes", c.sub, c.roles, c.reader, now)
+		cl.Jti = "fixed"
+		minted = append(minted, k.Mint(cl))
+	}
+	v, err := gateway.NewVerifier(gateway.VerifierOptions{Mode: gateway.AssertionEnforce, App: "notes",
+		Keys: gateway.KeySet{k.KID: k.Public()}, Now: clock})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(uint8(0), "ann@example.org", "ann@example.org", "user,admin", "person", uint8(15), false)
+	f.Add(uint8(0), "ann@example.org", "ann@example.org", "user,admin", "", uint8(7), true)
+	f.Add(uint8(1), "", "", "", "network", uint8(15), false)
+	f.Add(uint8(2), "card:ED", "", "user", "card", uint8(15), false)
+	f.Fuzz(func(t *testing.T, which uint8, user, email, roles, reader string, present uint8, authelia bool) {
+		defer gateway.SetReaderOptional(authelia)()
+		i := int(which) % len(toks)
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header[gateway.HeaderAssertion] = []string{minted[i]}
+		set := func(bit uint8, h, val string) {
+			if present&bit != 0 {
+				r.Header[h] = []string{val}
+			}
+		}
+		set(1, gateway.HeaderUser, user)
+		set(2, gateway.HeaderEmail, email)
+		set(4, gateway.HeaderRoles, roles)
+		set(8, gateway.HeaderReader, reader)
+		a, err := v.Verify(r)
+		if err != nil {
+			return
+		}
+		c := toks[i]
+		get := func(bit uint8, val string) string {
+			if present&bit != 0 {
+				return val
+			}
+			return ""
+		}
+		wantEmail := c.sub
+		if c.reader == "card" || c.reader == "network" {
+			wantEmail = ""
+		}
+		if get(1, user) != c.sub || get(2, email) != wantEmail || get(4, roles) != c.roles {
+			t.Fatalf("token %d accepted headers user=%q email=%q roles=%q", i, get(1, user), get(2, email), get(4, roles))
+		}
+		hr := get(8, reader)
+		if hr != c.reader && !(authelia && c.reader == "person" && present&8 == 0) {
+			t.Fatalf("token %d (reader %q) accepted Remote-Reader %q present=%v (Authelia profile %v)", i, c.reader, hr, present&8 != 0, authelia)
+		}
+		// Whatever Verify accepts, FromRequest must read as the claim's kind.
+		if id, err := gateway.FromRequest(r); err == nil && id.Reader != a.Reader {
+			t.Fatalf("token %d: FromRequest read %q, the assertion says %q", i, id.Reader, a.Reader)
+		}
+	})
+}

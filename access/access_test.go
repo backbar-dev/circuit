@@ -11,9 +11,13 @@ func TestAllowsMatrix(t *testing.T) {
 	admin := gateway.Identity{Email: "boss@example.org", Roles: []string{"admin"}}
 	both := gateway.Identity{Email: "cat@example.org", Roles: []string{"user", "admin"}}
 	editor := gateway.Identity{Email: "dan@example.net", Roles: []string{"editor"}}
-	network := gateway.Identity{Roles: []string{"user"}}
-	networkAdmin := gateway.Identity{Roles: []string{"admin"}}
-	networkBoth := gateway.Identity{Roles: []string{"user", "admin"}}
+	network := gateway.Identity{Reader: gateway.ReaderNetwork}
+	// Before A3, a network reader arrived holding the user role. Such a
+	// request, or one claiming a role, did not come from the sign-in
+	// service, and no level admits it.
+	networkOld := gateway.Identity{Roles: []string{"user"}}
+	networkAdmin := gateway.Identity{Reader: gateway.ReaderNetwork, Roles: []string{"admin"}}
+	networkBoth := gateway.Identity{Reader: gateway.ReaderNetwork, Roles: []string{"user", "admin"}}
 	card := gateway.Identity{Card: "Front desk", Roles: []string{"user"}}
 	emergency := gateway.Identity{Card: "ED trolley", Roles: []string{"emergency"}}
 	otherCard := gateway.Identity{Card: "Room 4", Roles: []string{"visitor"}}
@@ -28,12 +32,12 @@ func TestAllowsMatrix(t *testing.T) {
 		level Level
 		rows  []row
 	}{
-		{Role("user"), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, false}, {card, false}, {emergency, false}, {none, false}}},
+		{Role("user"), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, false}, {networkOld, false}, {card, false}, {emergency, false}, {none, false}}},
 		{Role("emergency"), []row{{emergency, false}, {user, false}}},
-		{CardRole("emergency"), []row{{emergency, true}, {otherCard, false}, {card, true}, {user, true}, {admin, true}, {editor, true}, {network, true}, {networkAdmin, false}, {personWithCardRole, false}, {none, false}}},
+		{CardRole("emergency"), []row{{emergency, true}, {otherCard, false}, {card, true}, {user, true}, {admin, true}, {editor, true}, {network, false}, {networkOld, false}, {networkAdmin, false}, {personWithCardRole, false}, {none, false}}},
 		{Role("admin"), []row{{admin, true}, {both, true}, {user, false}, {editor, false}, {network, false}}},
 		{Role("Editor"), []row{{editor, true}, {admin, false}}},
-		{UserOrNetwork(), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, true}, {card, true}, {emergency, false}, {networkAdmin, false}, {networkBoth, false}, {none, false}}},
+		{UserOrNetwork(), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, true}, {networkOld, false}, {card, true}, {emergency, false}, {networkAdmin, false}, {networkBoth, false}, {none, false}}},
 		{Public("landing page"), []row{{user, false}}},
 		{Webhook("github pushes"), []row{{user, false}}},
 	}

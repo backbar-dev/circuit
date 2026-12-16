@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/manifest"
 )
 
@@ -166,8 +168,15 @@ func fail(t *testing.T, format string, a ...any) {
 // Run checks the app against the matrix in matrixPath (usually
 // "../../design-docs/access-matrix.md" from internal/web). Every row needs an Action
 // under its id, and every Action a row.
+//
+// The app reads identity only from the proxy's address. When the test has
+// not set BACKBAR_PROXY_ADDRESS, Run sets it to ProxyAddress with
+// t.Setenv, so the test cannot run in parallel.
 func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) {
 	t.Helper()
+	if strings.TrimSpace(os.Getenv(gateway.EnvProxyAddress)) == "" {
+		t.Setenv(gateway.EnvProxyAddress, ProxyAddress)
+	}
 	m, err := LoadMatrix(matrixPath)
 	if err != nil {
 		t.Fatalf("access matrix: %v", err)
@@ -330,7 +339,7 @@ func roleIdentity(o Options, key string) (Identity, error) {
 		}
 		id := Identity{Key: key}
 		if role.Card {
-			id.CardLabel = "Test card " + role.Name
+			id.CardNumber = "test-" + role.Name
 			id.Roles = []string{role.Name}
 			return id, nil
 		}
@@ -618,7 +627,7 @@ func ownable(m *manifest.Manifest, a Action) bool {
 // holds mirrors package ownership: a person must be signed in, and a card
 // holds only its one role.
 func holds(who Identity, role string) bool {
-	if who.CardLabel != "" {
+	if who.CardNumber != "" {
 		return len(who.Roles) == 1 && who.Roles[0] == role
 	}
 	if !who.Named() {

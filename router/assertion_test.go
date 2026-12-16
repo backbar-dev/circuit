@@ -38,6 +38,7 @@ func signedRequest(path, sub, roles, tok string) *http.Request {
 	r.Header.Set(gateway.HeaderUser, sub)
 	r.Header.Set(gateway.HeaderEmail, sub)
 	r.Header.Set(gateway.HeaderRoles, roles)
+	r.Header.Set(gateway.HeaderReader, gateway.ReaderPerson)
 	if tok != "" {
 		r.Header.Set(gateway.HeaderAssertion, tok)
 	}
@@ -57,10 +58,10 @@ func TestAssertionModes(t *testing.T) {
 		wantReader, wantWarns string
 	}{
 		{"the gateway's assertion", good, "ann@example.org", "user", 200, 200, 200, "person", ""},
-		{"no assertion", "", "ann@example.org", "user", 200, 200, 401, "", "no signed identity assertion"},
-		{"another gateway's key", forged, "ann@example.org", "user", 200, 200, 401, "", "names a key"},
-		{"issued for another app", elsewhere, "ann@example.org", "user", 200, 200, 401, "", "another app"},
-		{"headers changed", good, "boss@example.org", "user", 200, 200, 401, "", "identity headers differ"},
+		{"no assertion", "", "ann@example.org", "user", 200, 200, 401, "person", "no signed identity assertion"},
+		{"another gateway's key", forged, "ann@example.org", "user", 200, 200, 401, "person", "names a key"},
+		{"issued for another app", elsewhere, "ann@example.org", "user", 200, 200, 401, "person", "another app"},
+		{"headers changed", good, "boss@example.org", "user", 200, 200, 401, "person", "identity headers differ"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
