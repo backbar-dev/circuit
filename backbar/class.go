@@ -26,9 +26,13 @@ import (
 //     everyone the other admits (repair of 16 December 2026).
 //  2. Addresses and folders in one folder whose names have the same stem
 //     share one who, readers and check.
-//  3. A route that allows POST admits no more than any route on its
-//     pattern, or on a folder that contains it, which allows another
-//     method.
+//  3. A POST is no more open than any route around it. A route that
+//     allows POST admits no more than every other route on the same
+//     pattern or on a folder that contains its pattern, whatever methods
+//     that route allows. A framework may keep actions for methods the file
+//     does not declare, and a POST body can name any of them with _method.
+//     In this comparison a webhook admits only its own senders, not
+//     everyone (repair 4, 16 December 2026).
 //  4. An opening contains no route. An opening answers only to its exact
 //     spelling, so a route inside an opening folder would see its own loose
 //     spellings answered by the opening (revision 17). The folder's own
@@ -577,11 +581,9 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 			if i == j || !(q.Path == r.Path || shapeOf(q.Path) == shapeFolder && containsWritten(q.Path, r.Path)) {
 				continue
 			}
-			others := expandMethods(q.Methods)
-			delete(others, "POST")
-			if len(others) > 0 && !admitsEvery(q, r) {
-				add(fmt.Sprintf("%s (who %s) allows POST and admits more than %s (who %s), and a POST can name that route's other methods (A3, rule 3)",
-					r.Path, r.Who, q.Path, q.Who))
+			if !postAdmits(q, r) {
+				add(fmt.Sprintf("%s (who %s) allows POST and admits more than %s (who %s), and a POST body can name any method with _method, including one the file does not declare: give %s a who that admits no more than %s (A3, rule 3)",
+					r.Path, r.Who, q.Path, q.Who, r.Path, q.Path))
 			}
 		}
 	}
@@ -612,6 +614,17 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 		}
 	}
 	return probs
+}
+
+// postAdmits reports whether route q admits everyone the POST route r
+// admits, as rule 3 compares them: as admitsEvery does, except that a
+// webhook q admits only its own senders, so it admits everyone r admits
+// only when r has its rule (repair 4).
+func postAdmits(q, r *Route) bool {
+	if q.Who == WhoWebhook {
+		return ruleOf(q) == ruleOf(r)
+	}
+	return admitsEvery(q, r)
 }
 
 // isOpening reports whether routes[i] admits someone that a route on its

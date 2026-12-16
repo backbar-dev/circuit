@@ -294,9 +294,11 @@ func TestWebhookChecks(t *testing.T) {
 	}{
 		{"L1 case 2, check: app", []Route{hook("/hooks", post, "app"), hook("/hooks.json", post, "app")}, nil, nil},
 		{"stem siblings, header checks", []Route{hook("/hooks", post, header), hook("/hooks.json", post, header)}, []int{2}, nil},
-		// Two headers on one address: a webhook counts as public, so each
-		// admits the other's senders.
-		{"one address, two headers", []Route{hook("/hooks/mail", []string{"GET"}, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, nil, nil},
+		// Two headers on one address: in rule 3 a webhook admits only its
+		// own senders, so the POST webhook admits more than the GET one
+		// (repair 4). With the checks unknown, both are check: app, and
+		// rule 3 compares them as one rule.
+		{"one address, two headers", []Route{hook("/hooks/mail", []string{"GET"}, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, []int{3}, nil},
 	} {
 		if got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.given) {
 			t.Errorf("%s, checks given: rules %v, want %v", c.name, got, c.given)
@@ -307,6 +309,32 @@ func TestWebhookChecks(t *testing.T) {
 		}
 		if got := rulesOf(checkRules(unknown, admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.unknown) {
 			t.Errorf("%s, checks unknown: rules %v, want %v", c.name, got, c.unknown)
+		}
+	}
+}
+
+// Repair 4: a route that allows POST admits no more than every route on its
+// pattern or on a folder around it, whatever methods that route allows,
+// and in that comparison a webhook admits only its own senders.
+func TestPostIsNoMoreOpenThanAnyRouteAroundIt(t *testing.T) {
+	hook := func(path string, methods []string, check string) Route {
+		r := rt(path, methods, WhoWebhook)
+		r.check = check
+		return r
+	}
+	for _, c := range []struct {
+		name   string
+		routes []Route
+		rules  []int
+	}{
+		{"a user POST inside an admin POST folder", []Route{rt("/admin/**", post, "admin"), rt("/admin/x", post, "user")}, []int{3}},
+		{"a public POST inside an admin POST folder", []Route{rt("/admin/**", post, "admin"), rt("/admin/x", post, "public")}, []int{3}},
+		{"an admin POST inside a user POST folder", []Route{rt("/admin/**", post, "user"), rt("/admin/x", post, "admin")}, nil},
+		{"a webhook POST beside a header webhook's GET", []Route{hook("/hooks/v", get, "header:X-A"), hook("/hooks/v", post, "header:X-B")}, []int{3}},
+	} {
+		got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery))
+		if fmt.Sprint(got) != fmt.Sprint(c.rules) {
+			t.Errorf("%s: refused by rules %v, want %v", c.name, got, c.rules)
 		}
 	}
 }

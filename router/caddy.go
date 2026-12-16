@@ -295,22 +295,30 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			}
 			w(2, "# scaffold-lint: open-path -- "+strings.Join(m.paths, " ")+": "+reason)
 		}
-		// An opening answers only its own methods. Caddy answers a request
-		// with another method 405, so it never reaches the app through
-		// strip_public: a POST to a public address inside an admin folder
-		// is refused at the proxy, where before it reached the app without
-		// the folder's guard. The handle keeps its one-line path matcher,
-		// from which Machine's renderer builds the gateway's roles, and
-		// holds no guard, because the renderer refuses a guard beside an
-		// open-path marker.
-		if ms := m.methodList(); gated && ms != nil && m.level.Anonymous() && !m.level.IsWebhook() {
+		// A route answers only its own methods: Caddy answers any other
+		// method at the route's address 405, and never hands it to another
+		// block (A3). A guard's snippet is a route block, which Caddy runs
+		// before a respond beside it, so in a guarded handle the 405 and the
+		// guard share one route block, where they run in the order written.
+		// The handle keeps its one-line path matcher, from which Machine's
+		// renderer builds the gateway's roles.
+		lines := m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody)
+		depth := 2
+		if ms := m.methodList(); ms != nil {
 			other := fmt.Sprintf("@r%d_other", i+1)
 			w(2, other+" not method "+strings.Join(ms, " "))
-			w(2, "header "+other+" Allow "+strconv.Quote(strings.Join(ms, ", ")))
-			w(2, "respond "+other+" 405")
+			if !m.level.Anonymous() {
+				w(2, "route {")
+				depth = 3
+			}
+			w(depth, "header "+other+" Allow "+strconv.Quote(strings.Join(ms, ", ")))
+			w(depth, "respond "+other+" 405")
 		}
-		for _, line := range m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody) {
-			w(2, line)
+		for _, line := range lines {
+			w(depth, line)
+		}
+		if depth == 3 {
+			w(2, "}")
 		}
 		w(1, "}")
 	}
