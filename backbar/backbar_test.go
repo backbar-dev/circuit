@@ -241,6 +241,37 @@ func TestRulesAllow(t *testing.T) {
 	}
 }
 
+// A plain key that a YAML 1.1 reader may read as a boolean, in any mapping
+// and any case, and a plain scalar PyYAML cannot construct, are refused.
+// envON, envYES and eq_title are the review's cases, which Machine's reader
+// refuses.
+func TestYAML11KeysAndScalars(t *testing.T) {
+	const head = "backbar: 1\nname: notices\ntitle: Notices\nsite:\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\n"
+	const route = "routes:\n  - { path: /**, methods: [GET], who: user }\n"
+	cases := map[string]string{
+		"envON":    head + "settings:\n  - { name: X, secret: false, required: false }\nrun:\n  environment:\n    ON: \"1\"\n" + route,
+		"envYES":   head + "services:\n  - name: worker\n    image: app\n    environment:\n      YES: \"1\"\n" + route,
+		"eq_title": strings.Replace(head, "title: Notices", "title: =", 1) + route,
+	}
+	for _, k := range []string{"y", "N", "oN", "Off", "yes", "NO", "True"} {
+		cases["key "+k] = head + "run:\n  environment:\n    " + k + ": \"1\"\n" + route
+	}
+	for name, src := range cases {
+		if _, err := Parse([]byte(src)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	for _, k := range []string{`"ON"`, `'YES'`, "ONE", "YESTERDAY"} {
+		src := head + "run:\n  environment:\n    " + k + ": \"1\"\n" + route
+		if _, err := Parse([]byte(src)); err != nil {
+			t.Errorf("key %s: %v", k, err)
+		}
+	}
+	if _, err := Parse([]byte(strings.Replace(head, "title: Notices", `title: "="`, 1) + route)); err != nil {
+		t.Errorf("a quoted = title: %v", err)
+	}
+}
+
 // YAML that a YAML 1.1 reader, such as Machine's, reads otherwise than
 // yaml.v3 is refused, so the two never disagree on a value.
 func TestYAMLReadersAgree(t *testing.T) {

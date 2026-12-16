@@ -144,7 +144,7 @@ func (c provisionalCount) String() string {
 		}
 		return fmt.Sprintf("%d %s", n, many)
 	}
-	return fmt.Sprintf("%s remain unconfirmed: %d in the decisions log (design-docs/_index.md), %d in app.yaml, %d in the access matrix and %d elsewhere. %s hard to undo",
+	return fmt.Sprintf("%s remain unconfirmed: %d in the decisions log (design-docs/_index.md), %d in the app's declaration (backbar.yaml or app.yaml), %d in the access matrix and %d elsewhere. %s hard to undo",
 		plural(c.total, "provisional decision", "provisional decisions"), c.log, c.manifest, c.matrix, c.other,
 		map[bool]string{true: "One is", false: fmt.Sprintf("%d are", c.hard)}[c.hard == 1])
 }
@@ -161,6 +161,6 @@ func summariseCount(c provisionalCount) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "## Provisional decisions\n\n| Where | Unconfirmed |\n|---|---|\n| The decisions log (`design-docs/_index.md`) | %d |\n| `app.yaml`, such as the table rules | %d |\n| The access matrix | %d |\n| Elsewhere | %d |\n| All, of which %d are hard to undo | %d |\n\n",
+	fmt.Fprintf(f, "## Provisional decisions\n\n| Where | Unconfirmed |\n|---|---|\n| The decisions log (`design-docs/_index.md`) | %d |\n| The app's declaration (`backbar.yaml` or `app.yaml`), such as the table rules | %d |\n| The access matrix | %d |\n| Elsewhere | %d |\n| All, of which %d are hard to undo | %d |\n\n",
 		c.log, c.manifest, c.matrix, c.other, c.hard, c.total)
 }

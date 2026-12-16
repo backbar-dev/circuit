@@ -474,6 +474,15 @@ func nodeValue(n *yaml.Node) (any, error) {
 			if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
 				return nil, fmt.Errorf("line %d: every key must be text", k.Line)
 			}
+			// A YAML 1.1 reader, such as Machine's PyYAML, reads a plain
+			// key such as ON or YES as a boolean, where yaml.v3 reads text,
+			// so the two would see different keys. Quoted, they agree.
+			if plainStyle(k) && (yaml11Key.MatchString(k.Value) || yaml11Plain.MatchString(k.Value)) {
+				return nil, fmt.Errorf("line %d: the key %q reads as a boolean or a number to a YAML 1.1 reader such as Machine's; quote it if it is text", k.Line, k.Value)
+			}
+			if plainStyle(k) && noConstructor[k.Value] {
+				return nil, fmt.Errorf("line %d: the plain key %q has no meaning to a YAML 1.1 reader such as Machine's; quote it", k.Line, k.Value)
+			}
 			if _, dup := out[k.Value]; dup {
 				return nil, fmt.Errorf("line %d: the key %q appears twice", k.Line, k.Value)
 			}
@@ -497,18 +506,23 @@ func nodeValue(n *yaml.Node) (any, error) {
 	case yaml.ScalarNode:
 		switch n.Tag {
 		case "!!str":
-			// A YAML 1.1 reader, such as Machine's, reads these plain
-			// words and sexagesimal numbers as a boolean or a number,
+			// A YAML 1.1 reader, such as Machine's PyYAML, reads these
+			// plain words and sexagesimal numbers as a boolean or a number,
 			// where yaml.v3 reads text. Quoted, they are text to both.
-			if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) == 0 && yaml11Plain.MatchString(n.Value) {
+			if plainStyle(n) && yaml11Plain.MatchString(n.Value) {
 				return nil, fmt.Errorf("%s: %q reads as a boolean or a number to some YAML readers; quote it if it is text", where(), n.Value)
+			}
+			// PyYAML resolves a plain = or << to a tag it cannot
+			// construct, and refuses the file.
+			if plainStyle(n) && noConstructor[n.Value] {
+				return nil, fmt.Errorf("%s: a plain %q has no meaning to a YAML 1.1 reader such as Machine's; quote it if it is text", where(), n.Value)
 			}
 			return n.Value, nil
 		case "!!null":
 			return nil, nil
 		case "!!int":
 			// yaml.v3 reads YAML 1.1 forms such as 08080 and 0o17620 as
-			// numbers, where a YAML 1.2 reader such as Machine's reads
+			// numbers, where a YAML 1.1 reader such as Machine's PyYAML reads
 			// text or another number. Only plain decimal is accepted.
 			if !plainInt.MatchString(n.Value) {
 				return nil, fmt.Errorf("%s: write the number %q in plain decimal, or quote it as text", where(), n.Value)
@@ -566,6 +580,21 @@ func refuseThirdParty(top map[string]any) []string {
 }
 
 var plainInt = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+// yaml11Key is every YAML 1.1 boolean spelling, in any case, which a key
+// may not be unquoted: PyYAML reads some of them as booleans, and the rest
+// are refused so that no spelling is left to chance.
+var yaml11Key = regexp.MustCompile(`(?i)^(?:y|n|yes|no|on|off|true|false)$`)
+
+// noConstructor holds the plain scalars that PyYAML resolves to a tag it
+// cannot construct: = is the value tag, and << is the merge key.
+var noConstructor = map[string]bool{"=": true, "<<": true}
+
+// plainStyle reports whether a scalar is written plain, neither quoted nor
+// as a block.
+func plainStyle(n *yaml.Node) bool {
+	return n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) == 0
+}
 
 var yaml11Plain = regexp.MustCompile(`^(?:yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?)$`)
 

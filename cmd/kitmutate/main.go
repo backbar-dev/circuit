@@ -544,8 +544,14 @@ func outsideMatrix(m mutation, out string) string {
 }
 
 func mutate(o options, w io.Writer) ([]result, error) {
+	// A root that holds both backbar.yaml and app.yaml is refused, whatever
+	// -manifest names.
+	file, err := backbar.ManifestFile(o.dir)
+	if err != nil {
+		return nil, err
+	}
 	if o.manifest == "" {
-		o.manifest = backbar.ManifestFile(o.dir)
+		o.manifest = file
 	}
 	rootManifest := filepath.Join(o.dir, o.manifest)
 	rootDeclaration = filepath.ToSlash(o.manifest)

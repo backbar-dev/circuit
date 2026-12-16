@@ -133,11 +133,22 @@ func isRoot(dir string) bool {
 	return false
 }
 
+// bothDeclarations reports whether dir holds both backbar.yaml and
+// app.yaml, which an app root may not.
+func bothDeclarations(dir string) bool {
+	_, errB := os.Stat(filepath.Join(dir, "backbar.yaml"))
+	_, errA := os.Stat(filepath.Join(dir, "app.yaml"))
+	return errB == nil && errA == nil
+}
+
 // BuildIn is Build for the app whose source is under root: it lists the
 // hard-to-undo decisions still marked provisional there. It refuses a root
 // that holds neither backbar.yaml nor app.yaml, so that a declaration is never built from the
 // wrong directory with nothing listed.
 func BuildIn(root string, m *manifest.Manifest, rt *router.Router) (Declaration, error) {
+	if bothDeclarations(root) {
+		return Declaration{}, fmt.Errorf("declaration: %s holds both backbar.yaml and app.yaml, and an app is declared by one file: remove app.yaml, because backbar.yaml replaces it", root)
+	}
 	if !isRoot(root) {
 		return Declaration{}, fmt.Errorf("declaration: %s is not the app's root: it holds neither backbar.yaml nor app.yaml", root)
 	}

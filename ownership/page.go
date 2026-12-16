@@ -49,7 +49,7 @@ func Page(m *manifest.Manifest) string {
 	w("summary: Who can read and who can change each kind of record the app keeps.")
 	w("---")
 	w("")
-	w("This page is generated from the app's manifest (`app.yaml`) and its code. Do not edit it by hand.")
+	w("This page is generated from the app's declaration (`" + m.FileName() + "`) and its code. Do not edit it by hand.")
 	w("")
 	if len(m.Records) == 0 {
 		w("The app declares no records that belong to people.")

@@ -104,6 +104,15 @@ func FromBackbar(m Manifest) (*Manifest, error) {
 // FromBackbarFile reports whether the manifest was built from backbar.yaml.
 func (m *Manifest) FromBackbarFile() bool { return m.fromBackbar }
 
+// FileName names the file the manifest was read from: backbar.yaml, or
+// app.yaml for an app not yet moved to it. The generated pages name it.
+func (m *Manifest) FileName() string {
+	if m.fromBackbar {
+		return "backbar.yaml"
+	}
+	return "app.yaml"
+}
+
 // Record declares one table of records that belong to people.
 //
 // Read and Change each take one of four modes:
@@ -774,7 +783,7 @@ func (m *Manifest) ConnectionsPage() string {
 	w("summary: Every service that sends information to the app, and every service the app sends information to.")
 	w("---")
 	w("")
-	w("This page is generated from the app's manifest (`app.yaml`). Do not edit it by hand.")
+	w("This page is generated from the app's declaration (`" + m.FileName() + "`). Do not edit it by hand.")
 	w("")
 	w("## What reaches the app")
 	w("")

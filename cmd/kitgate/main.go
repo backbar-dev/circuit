@@ -113,6 +113,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kitgate:", err)
 		os.Exit(2)
 	}
+	// A root that holds both backbar.yaml and app.yaml is refused before
+	// anything runs, whatever -manifest and -matrix say.
+	if _, err := backbar.ManifestFile("."); err != nil {
+		fmt.Fprintln(os.Stderr, "kitgate:", err)
+		os.Exit(2)
+	}
 	sweep()
 	if err := newRun(); err != nil {
 		fmt.Fprintln(os.Stderr, "kitgate:", err)
@@ -220,9 +226,15 @@ func (t *tester) compareMatrix(table string) {
 		return
 	}
 	var man *manifest.Manifest
+	// main has already refused a root that holds both declarations.
+	file, err := backbar.ManifestFile(".")
+	if err != nil {
+		t.failf("%v", err)
+		return
+	}
 	path := *manifestPath
 	if path == "" {
-		path = backbar.ManifestFile(".")
+		path = file
 	}
 	if b, err := os.ReadFile(path); err == nil {
 		if filepath.Base(path) == backbar.FileName {

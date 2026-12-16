@@ -1,6 +1,7 @@
 package backbar
 
 import (
+	"github.com/backbar-dev/circuit/ownership"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -85,5 +86,28 @@ circuit:
 	_, err = f.Manifest()
 	if err == nil || !strings.Contains(err.Error(), "backbar.yaml: ") {
 		t.Fatalf("a private table with no owner column: %v", err)
+	}
+}
+
+// The generated connections and records pages name backbar.yaml for an app
+// built from it, and never app.yaml.
+func TestGeneratedPagesNameBackbarYAML(t *testing.T) {
+	f, err := parse(t, `routes:
+  - { path: /, methods: [GET], who: user }
+circuit:
+  records:
+    - { table: notes, label: Notes, owner: owner_email, read: private, change: private }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := f.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, page := range map[string]string{"connections": m.ConnectionsPage(), "records": ownership.Page(m)} {
+		if !strings.Contains(page, "(`backbar.yaml`)") || strings.Contains(page, "app.yaml") {
+			t.Errorf("the %s page:\n%s", name, page)
+		}
 	}
 }
