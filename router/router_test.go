@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -729,5 +730,44 @@ func TestRemovedTeamSettingsAreRefused(t *testing.T) {
 	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) { called = true })
 	if got := get(rt, "/home"); got != http.StatusOK || !called {
 		t.Errorf("no setting: %d, called %t; want 200", got, called)
+	}
+}
+
+// An opening answers only its exact address as written, with no final
+// slash (the repair of 16 December 2026). /admin/help/ falls to the folder
+// around it and needs the folder's role, in the app and in the snippet:
+// the opening's matcher is its exact path, and Caddy keeps a final slash
+// when it cleans a path, so /admin/help/ matches only the folder's
+// /admin/* matcher.
+func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
+	rt := newTestRouter()
+	rt.HandleFunc("GET /admin/help", access.Public("help for administrators"), func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("help"))
+	})
+	for _, c := range []struct {
+		path string
+		who  ident
+		want int
+		body string
+	}{
+		{"/admin/help", anon, 200, "help"},
+		{"/admin/help/", anon, 401, ""},
+		{"/admin/help/", user, 403, ""},
+		{"/admin/help/", admin, 200, "id:a@elsewhere.org"},
+	} {
+		w := do(rt, "GET", c.path, c.who, nil)
+		if w.Code != c.want || c.body != "" && w.Body.String() != c.body {
+			t.Errorf("GET %s as %q: %d %q, want %d %q", c.path, c.who.roles, w.Code, w.Body.String(), c.want, c.body)
+		}
+	}
+	out, err := rt.Caddy(testSite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\t@r\d+ path /admin/help$`).MatchString(out) || strings.Contains(out, "/admin/help/") {
+		t.Errorf("the opening's matcher is not its exact address:\n%s", out)
+	}
+	if !strings.Contains(out, "path /admin /admin/*\n") {
+		t.Errorf("the folder's matcher is missing:\n%s", out)
 	}
 }

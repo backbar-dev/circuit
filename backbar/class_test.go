@@ -315,7 +315,8 @@ func TestWebhookChecks(t *testing.T) {
 // found (round 17's proof, gaps.log), with the two repairs the owner
 // approved on 16 December 2026: two routes on one address or folder are
 // comparable, and a webhook's address carries no other route. Each gap
-// was accepted before the repairs; the control is accepted still.
+// was accepted before the repairs; the control is accepted still. Two
+// webhooks may not share an address either.
 func TestRouteRuleRepairs(t *testing.T) {
 	put := []string{"PUT"}
 	getPut := []string{"GET", "PUT"}
@@ -332,6 +333,8 @@ func TestRouteRuleRepairs(t *testing.T) {
 			"/a/** has a route for who admin and a route for who staff, and neither admits everyone the other admits"},
 		{"gap2-webhook-get", []Route{rt("/hooks/verify", get, "webhook"), rt("/hooks/verify", post, "admin")},
 			"/hooks/verify: the webhook's address also carries a route for who admin, and a webhook's address carries no other route"},
+		{"two webhooks on one address", []Route{rt("/hooks/verify", get, "webhook"), rt("/hooks/verify", post, "webhook")},
+			"/hooks/verify: the webhook's address also carries a route for who webhook, and a webhook's address carries no other route"},
 		{"control-comparable", []Route{rt("/**", get, "public"), rt("/a", get, "user"), rt("/a", post, "admin")}, ""},
 	} {
 		probs := checkPatterns(append([]Route(nil), c.routes...))
