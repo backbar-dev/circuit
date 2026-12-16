@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/backbar-dev/circuit/access"
@@ -294,21 +295,19 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			}
 			w(2, "# scaffold-lint: open-path -- "+strings.Join(m.paths, " ")+": "+reason)
 		}
-		// An opening answers only its own methods. A request with another
-		// method meets the guard of the block that would take it without
-		// the opening, as ServeMux sends it to a less specific pattern: a
-		// POST to a public address inside an admin folder meets the
-		// folder's guard, and never strip_public. The handle keeps its
-		// one-line path matcher, from which the server builds the gateway's
-		// roles.
+		// An opening answers only its own methods. Caddy answers a request
+		// with another method 405, so it never reaches the app through
+		// strip_public: a POST to a public address inside an admin folder
+		// is refused at the proxy, where before it reached the app without
+		// the folder's guard. The handle keeps its one-line path matcher,
+		// from which Machine's renderer builds the gateway's roles, and
+		// holds no guard, because the renderer refuses a guard beside an
+		// open-path marker.
 		if ms := m.methodList(); gated && ms != nil && m.level.Anonymous() && !m.level.IsWebhook() {
 			other := fmt.Sprintf("@r%d_other", i+1)
 			w(2, other+" not method "+strings.Join(ms, " "))
-			w(2, "route "+other+" {")
-			for _, line := range enclosingLines(matches[i+1:], m.paths, site.Name, upstream, rt.opts.MaxWebhookBody) {
-				w(3, line)
-			}
-			w(2, "}")
+			w(2, "header "+other+" Allow "+strconv.Quote(strings.Join(ms, ", ")))
+			w(2, "respond "+other+" 405")
 		}
 		for _, line := range m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody) {
 			w(2, line)
@@ -330,23 +329,6 @@ func (rt *Router) Caddy(site Site) (string, error) {
 		return "", err
 	}
 	return out, nil
-}
-
-// enclosingLines are the guard lines of the first of later, the blocks after
-// an opening in Caddy's order, that covers every one of paths: the block
-// that would take the opening's requests without it. With none, they are
-// the catch-all's.
-func enclosingLines(later []*caddyMatch, paths []string, app, upstream string, maxWebhookBody int64) []string {
-next:
-	for _, c := range later {
-		for _, p := range paths {
-			if !caddyCovers(c.paths, strings.TrimSuffix(p, "*")) {
-				continue next
-			}
-		}
-		return c.level.CaddyLines(app, upstream, maxWebhookBody)
-	}
-	return []string{fmt.Sprintf("import role_gate %q %q", app, "user"), "respond 404"}
 }
 
 // checkCardPages refuses a card page that a card could not open: one that
