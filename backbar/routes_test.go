@@ -1,7 +1,6 @@
 package backbar
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -32,7 +31,7 @@ func fixtureRouter() *router.Router {
 const fixtureFile = `backbar: 1
 name: requests
 title: Equipment requests
-site: { subdomain: requests, port: 8080, health: { path: /healthz, command: [CMD, /app, -healthcheck] } }
+site: { health: { path: /healthz, command: [CMD, /app, -healthcheck] } }
 data: { class: personal }
 roles:
   - { name: admin, label: Approver }
@@ -47,40 +46,8 @@ routes:
   - { path: /hooks/mail, methods: [POST], who: webhook }
 `
 
-// parseFixture parses a fixture as Parse does. At stalePin, whose schema is
-// revision 16's and requires card in a card page's readers, which revision
-// 17 refuses, it skips the schema and runs the file check alone, so that
-// the fixtures can be written as revision 17 has them.
-func parseFixture(t *testing.T, b []byte) (*File, error) {
-	t.Helper()
-	if SchemaCommit != stalePin {
-		return Parse(b)
-	}
-	doc, err := decodeYAML(b)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	f := &File{}
-	if err := json.Unmarshal(raw, f); err != nil {
-		return nil, err
-	}
-	for i := range f.Routes {
-		if len(f.Routes[i].Readers) == 0 {
-			f.Routes[i].Readers = []string{ReaderPerson}
-		}
-	}
-	if probs := f.check(); len(probs) > 0 {
-		return nil, &Error{probs}
-	}
-	return f, nil
-}
-
 func TestCheckRouterAgrees(t *testing.T) {
-	f, err := parseFixture(t, []byte(fixtureFile))
+	f, err := Parse([]byte(fixtureFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +74,7 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 			if src == fixtureFile {
 				t.Fatal("the fixture did not change")
 			}
-			f, err := parseFixture(t, []byte(src))
+			f, err := Parse([]byte(src))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,13 +87,13 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 }
 
 func TestFromRouterRoundTrips(t *testing.T) {
-	f, _ := parseFixture(t, []byte(fixtureFile))
+	f, _ := Parse([]byte(fixtureFile))
 	got, err := FromRouter(fixtureRouter().Routes(), f.CardPages())
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := FormatRoutes(got)
-	again, err := parseFixture(t, []byte(strings.SplitAfter(fixtureFile, "routes:\n")[0]+strings.TrimPrefix(out, "routes:\n")))
+	again, err := Parse([]byte(strings.SplitAfter(fixtureFile, "routes:\n")[0] + strings.TrimPrefix(out, "routes:\n")))
 	if err != nil {
 		t.Fatalf("the printed routes do not parse: %v\n%s", err, out)
 	}
@@ -216,13 +183,14 @@ func TestCardRoleNeedsCardTrue(t *testing.T) {
 	src := `backbar: 1
 name: x
 title: X
+site: { health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 roles: [{ name: oncall, label: On call, card: true }]
 routes:
   - { path: /list/**, methods: [GET], who: oncall }
   - { path: /today, methods: [GET], who: oncall, card_page: Today }
 `
-	f, err := parseFixture(t, []byte(src))
+	f, err := Parse([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,13 +227,13 @@ func TestFolderAndHealthDeclarations(t *testing.T) {
 	src := `backbar: 1
 name: x
 title: X
-site: { subdomain: x, port: 8080, health: { command: [CMD, /app, -healthcheck] } }
+site: { health: { command: [CMD, /app, -healthcheck] } }
 data: { class: none }
 routes:
   - { path: /calendar/**, methods: [GET], who: public }
   - { path: /healthz, methods: [GET], who: public }
 `
-	f, err := parseFixture(t, []byte(src))
+	f, err := Parse([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +249,7 @@ routes:
 			"POST /healthz: backbar.yaml declares it"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, err := parseFixture(t, []byte(strings.Replace(src, c.from, c.to, 1)))
+			f, err := Parse([]byte(strings.Replace(src, c.from, c.to, 1)))
 			if err != nil {
 				t.Fatal(err)
 			}
