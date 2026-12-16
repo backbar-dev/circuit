@@ -27,6 +27,9 @@ import (
 //  3. A route that allows POST admits no more than any route on its
 //     pattern, or on a folder that contains it, which allows another
 //     method.
+//  4. An opening may not lie inside a looser opening. An opening answers
+//     only to its exact spelling, and its loose spellings fall to the route
+//     around it, which must therefore be stricter (round 17).
 //
 // This file ports the file check of the bench's render16.py, which is the
 // reference.
@@ -528,5 +531,42 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 			}
 		}
 	}
+	// Rule 4, once the other rules pass: an opening r may not lie inside
+	// an opening c that admits everyone r admits and more.
+	if len(probs) == 0 {
+		for i := range routes {
+			r := &routes[i]
+			for j := range routes {
+				c := &routes[j]
+				if i == j || c.Path == r.Path || !containsWritten(c.Path, r.Path) {
+					continue
+				}
+				if ruleOf(c) == ruleOf(r) || !admitsEvery(c, r) || admitsEvery(r, c) {
+					continue
+				}
+				if isOpening(routes, i) && isOpening(routes, j) {
+					add(fmt.Sprintf("%s (who %s) is an opening inside the looser opening %s (who %s), and an opening may not lie inside a looser opening, because its loose spellings fall to the route around it: give %s the same who, readers and check as %s, or declare it outside %s (A3, rule 4)",
+						r.Path, r.Who, c.Path, c.Who, r.Path, c.Path, c.Path))
+				}
+			}
+		}
+	}
 	return probs
+}
+
+// isOpening reports whether routes[i] admits someone that a route on its
+// pattern, or on a folder that contains it as written, does not admit
+// (render16.py's is_opening).
+func isOpening(routes []Route, i int) bool {
+	r := &routes[i]
+	for j := range routes {
+		c := &routes[j]
+		if j == i || ruleOf(c) == ruleOf(r) || !canNameSamePath(r.Path, c.Path) {
+			continue
+		}
+		if (c.Path == r.Path || containsWritten(c.Path, r.Path)) && !admitsEvery(c, r) {
+			return true
+		}
+	}
+	return false
 }

@@ -54,8 +54,8 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "57491977baacdd57488bd9321ff37e946964c620"
-	SchemaSHA256 = "8678673764f8f1da958134d41bbf6487c46c108a3689bc70b04405edd4aa7b3a"
+	SchemaCommit = "9ad84adb5cc79d000f90771871f41c3804e748cd"
+	SchemaSHA256 = "440153b9e8f13ef7cb82e17d61a3fd5a5c6ad1755ebc485056a2d4849bea8841"
 )
 
 // MaxFileBytes caps the file. A declaration is a few kilobytes.
@@ -585,6 +585,24 @@ func memoryProblem(v string) string {
 
 var postgresDBRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
+// databaseEngines are A2.2's known database engines, as repositories
+// without docker.io/ or library/.
+var databaseEngines = []string{
+	"postgres", "postgis/postgis", "timescale/timescaledb", "mariadb", "mysql", "percona", "percona/percona-server",
+	"mongo", "mongodb/mongodb-community-server", "redis", "redis/redis-stack-server", "valkey/valkey", "couchdb",
+	"cassandra", "neo4j", "influxdb", "clickhouse/clickhouse-server", "elasticsearch", "opensearchproject/opensearch",
+	"bitnami/postgresql", "bitnami/mariadb", "bitnami/mysql", "bitnami/mongodb", "bitnami/redis", "bitnami/valkey",
+	"bitnami/cassandra", "bitnami/elasticsearch",
+}
+
+// databaseEngine reports whether an image's repository is on A2.2's list
+// of known database engines, whose data folder may not use backup: files.
+func databaseEngine(image string) bool {
+	repo := strings.TrimPrefix(imageRepo(image), "docker.io/")
+	repo = strings.TrimPrefix(repo, "library/")
+	return slices.Contains(databaseEngines, repo)
+}
+
 // imageRepo is an image reference without its tag or digest.
 func imageRepo(image string) string {
 	repo := image
@@ -707,6 +725,8 @@ func (f *File) check() []string {
 				postgresFolders++
 			case st.Backup == "sqlite" && s.ownImage():
 				bad("%s: %s has backup: sqlite, which is for the app's own SQLite files, not a service with its own image (A2.2)", where, st.Path)
+			case st.Backup == "files" && databaseEngine(s.Image):
+				bad("%s: %s has backup: files, and the image %s is a database engine, whose files cannot be copied safely while it runs, so database: false is refused; use postgres where it applies, or none with its grant (A2.2)", where, st.Path, imageRepo(s.Image))
 			case st.Backup == "files" && s.ownImage() && (st.Database == nil || *st.Database):
 				bad("%s: %s has backup: files, which on a service with its own image needs database: false, by which the author states that the folder holds no database (A2.2)", where, st.Path)
 			}
@@ -755,10 +775,11 @@ const MaxRoutes = 512
 //   - each pattern is an address or a folder, of at most 16 segments;
 //   - no method is allowed by two routes on one pattern, where [any]
 //     includes every method (GET includes HEAD, which is not declared);
-//   - once those pass, the three rules of class.go: a role changes only at
+//   - once those pass, the four rules of class.go: a role changes only at
 //     a folder or an address, and only where one of the two routes admits
 //     everyone the other admits; names that differ only in a suffix share
-//     one rule; and a POST is no more open than the route around it.
+//     one rule; a POST is no more open than the route around it; and an
+//     opening may not lie inside a looser opening.
 func checkPatterns(routes []Route) []string {
 	var probs []string
 	bad := func(format string, a ...any) { probs = append(probs, fmt.Sprintf(format, a...)) }

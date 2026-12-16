@@ -1,5 +1,5 @@
+# check: file
 # breaks: A5, a service's environment may name one of the copy's declared settings as ${NAME}.
-# check: tool
 backbar: 1
 name: notices
 title: Notices
@@ -11,4 +11,4 @@ data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
 services:
-  - { name: db, image: postgres:16-alpine, environment: { POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" } }
+  - { name: db, image: postgres:16-alpine, environment: { POSTGRES_DB: records, POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" } }

@@ -53,6 +53,11 @@ var ruleCases = []struct {
 	{"user address inside webhook folder", []Route{rt("/hooks/**", post, "webhook"), rt("/hooks/r-1", get, "user")}, []int{1}},
 	{"webhook address inside admin folder", []Route{rt("/admin/**", getPost, "admin"), rt("/admin/hook", post, "webhook")}, []int{1, 3}},
 	{"editor folder inside admin folder", []Route{rt("/admin/**", get, "admin"), rt("/admin/edit/**", get, "editor")}, []int{1}},
+	// Rule 4 (round 17): an opening may not lie inside a looser opening.
+	{"user folder inside a public opening", []Route{rt("/admin/**", get, "admin"), rt("/admin/pub/**", get, "public"), rt("/admin/pub/team/**", get, "user")}, []int{4}},
+	{"user address inside a public opening", []Route{rt("/admin/**", get, "admin"), rt("/admin/pub/**", get, "public"), rt("/admin/pub/team", get, "user")}, []int{4}},
+	{"a stricter folder inside an opening", []Route{rt("/**", get, "public"), rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user")}, nil},
+	{"two openings side by side", []Route{rt("/admin/**", get, "admin"), rt("/admin/pub/**", get, "public"), rt("/admin/team/**", get, "user")}, nil},
 	// A role changes through a suffix.
 	{"admin folder and admin.json", []Route{rt("/admin/**", get, "admin"), rt("/admin.json", get, "user")}, []int{1, 2}},
 	{"report pair, same who", []Route{rt("/report", get, "user"), rt("/report.json", get, "user")}, nil},
@@ -65,7 +70,7 @@ var ruleCases = []struct {
 
 func rulesOf(probs []string) []int {
 	var out []int
-	for n := 1; n <= 3; n++ {
+	for n := 1; n <= 4; n++ {
 		for _, p := range probs {
 			if strings.Contains(p, fmt.Sprintf("(A3, rule %d)", n)) {
 				out = append(out, n)

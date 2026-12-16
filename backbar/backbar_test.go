@@ -316,6 +316,9 @@ func TestRevision11FileRules(t *testing.T) {
 		"a capability outside seven":    {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Relax: []string{"root"}, Capabilities: []string{"DAC_READ_SEARCH"}}}}, "not one of the seven"},
 		"web capabilities without root": {File{Name: "a", Routes: route, Capabilities: []string{"SETUID"}}, "capabilities: capabilities needs relax: [root]"},
 		"relax on image app":            {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Relax: []string{"root"}}}}, "image: app"},
+		"files on mariadb":              {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: hc, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
+		"files on bitnami redis":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7@sha256:00", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
+		"files on library postgres":     {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "library/postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &no}}}}}, "is a database engine"},
 		"storage on image app":          {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "image: app"},
 	} {
 		probs := c.f.check()
@@ -387,10 +390,10 @@ func TestReadersNeedPersonWithoutTheSchema(t *testing.T) {
 
 // breaksRule is the rule an example's # breaks: line names, such as
 // "# breaks: A3, rule 2: …", or 0.
-var breaksRule = regexp.MustCompile(`(?m)^# breaks: A3, rule ([123])\b`)
+var breaksRule = regexp.MustCompile(`(?m)^# breaks: A3, rule ([1-4])\b`)
 
 // Every invalid example marked file whose # breaks: line names one of A3's
-// three rules is refused by that rule, so an example that a syntax error or
+// four rules is refused by that rule, so an example that a syntax error or
 // another rule refuses first does not pass for the rule it was written for.
 func TestSharedExamplesBreakTheirRule(t *testing.T) {
 	invalid, _ := filepath.Glob("testdata/examples/invalid/*.backbar.yaml")
