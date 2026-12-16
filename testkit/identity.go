@@ -22,7 +22,6 @@ package testkit
 import (
 	"context"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/backbar-dev/circuit/gateway"
@@ -69,15 +68,10 @@ func (i Identity) Named() bool { return i.Email != "" }
 
 // ProxyAddress is the proxy's address in tests. A router believes the
 // identity headers only from its proxy's address (BACKBAR_PROXY_ADDRESS), so
-// importing testkit sets that variable to this address, unless the test
-// environment already sets it, and Sign makes each request come from it.
+// in a test built with the kittest tag, importing testkit sets that variable
+// to this address, unless the environment already sets it,
+// and Sign makes each request come from it.
 const ProxyAddress = "10.232.1.2"
-
-func init() {
-	if os.Getenv(gateway.EnvProxyAddress) == "" {
-		_ = os.Setenv(gateway.EnvProxyAddress, ProxyAddress)
-	}
-}
 
 // Sign sets the identity headers the gateway would send, after deleting any
 // the request already carries, and makes the request come from the proxy's

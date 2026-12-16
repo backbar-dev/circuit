@@ -30,7 +30,7 @@ func TestProxyTrusts(t *testing.T) {
 	}
 	none, _ := ParseProxy("")
 	r := httptest.NewRequest("GET", "/", nil)
-	if none.Trusts(r) != DevEnabled {
-		t.Errorf("no proxy address trusts %v, want %v", none.Trusts(r), DevEnabled)
+	if !none.Trusts(r) {
+		t.Error("with no proxy address, the headers are trusted from any source, as before")
 	}
 }

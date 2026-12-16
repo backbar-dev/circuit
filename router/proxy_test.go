@@ -1,9 +1,12 @@
 package router
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/backbar-dev/circuit/access"
@@ -76,15 +79,18 @@ func TestStrangerHeadersAreDeleted(t *testing.T) {
 	}
 }
 
-func TestUnsetProxyAddressMeansStrangers(t *testing.T) {
+func TestUnsetProxyAddressKeepsTodaysBehaviourAndLogsOnce(t *testing.T) {
 	t.Setenv(gateway.EnvProxyAddress, "")
-	rt := proxyRouter("")
-	want := 401
-	if gateway.DevEnabled {
-		want = 200 // the dev stand-in has no proxy
+	var buf bytes.Buffer
+	rt := New(Options{PublicOrigin: origin, MaxInFlight: -1, Log: slog.New(slog.NewTextHandler(&buf, nil))})
+	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {})
+	for _, remote := range []string{"10.232.1.2:5000", "10.232.1.9:5000"} {
+		if got := fromAddr(rt, remote, nil).Code; got != 200 {
+			t.Errorf("no BACKBAR_PROXY_ADDRESS, from %s: %d, want 200", remote, got)
+		}
 	}
-	if got := fromAddr(rt, "10.232.1.2:5000", nil).Code; got != want {
-		t.Errorf("no BACKBAR_PROXY_ADDRESS: %d, want %d", got, want)
+	if n := strings.Count(buf.String(), "BACKBAR_PROXY_ADDRESS is not set"); n != 1 {
+		t.Errorf("the start-up log names the unset address %d times, want 1: %s", n, buf.String())
 	}
 }
 

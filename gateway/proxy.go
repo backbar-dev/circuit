@@ -13,8 +13,7 @@ import (
 const EnvProxyAddress = "BACKBAR_PROXY_ADDRESS"
 
 // Proxy is the one address from which an app accepts the identity headers.
-// The zero value has no address, which trusts nobody unless the binary is a
-// development build (see Trusts).
+// The zero value has no address, which trusts every source (see Trusts).
 type Proxy struct {
 	addr netip.Addr
 }
@@ -41,12 +40,12 @@ func (p Proxy) Set() bool { return p.addr.IsValid() }
 // forwarded header, which any client can write. An IPv4-mapped IPv6 address
 // such as ::ffff:10.232.1.2 is compared as its IPv4 address.
 //
-// With no proxy address, only a development build (-tags dev) trusts the
-// headers, because its stand-in has no proxy; every other binary trusts
-// nobody, so each request is a stranger's.
+// With no proxy address, Trusts is true for every source, as before the
+// check existed. The platform supplies the address only to copies rendered
+// from backbar.yaml; an app wired by hand has none to compare with.
 func (p Proxy) Trusts(r *http.Request) bool {
 	if !p.Set() {
-		return DevEnabled
+		return true
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

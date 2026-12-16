@@ -90,9 +90,9 @@ type Options struct {
 	// from which the identity headers are believed. A request from any other
 	// address is a stranger's: its Remote-* headers are deleted and it is
 	// refused on a gated route. Empty reads BACKBAR_PROXY_ADDRESS, which the
-	// platform supplies. With neither set, a development build (-tags dev)
-	// believes the headers, as before, and every other binary refuses gated
-	// requests, and logs that once at start-up.
+	// platform supplies to copies rendered from backbar.yaml. With neither
+	// set, the router believes the headers from any source, as it did before
+	// the check, and logs that once at start-up.
 	ProxyAddress string
 	// Log receives the start-up line that names the assertion's mode, and
 	// the verifier's reports when Assertion is nil. Default slog.Default().
@@ -177,12 +177,12 @@ func New(opts Options) *Router {
 	if err != nil {
 		panic("router: " + err.Error())
 	}
-	if !proxy.Set() && !gateway.DevEnabled {
+	if !proxy.Set() {
 		log := opts.Log
 		if log == nil {
 			log = slog.Default()
 		}
-		log.Error("router: " + gateway.EnvProxyAddress + " is not set, so no request is believed to come from the proxy and every gated route refuses it")
+		log.Warn("router: " + gateway.EnvProxyAddress + " is not set, so identity headers are accepted from any source on the app's network")
 	}
 	if opts.WordFilter == nil {
 		wf, err := wordfilter.FromEnv()
