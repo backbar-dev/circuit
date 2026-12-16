@@ -332,22 +332,26 @@ func TestCaddySnippet(t *testing.T) {
 	}
 }
 
-// An app that backbar.yaml declares carries no role markers: Machine
-// renders its roles from backbar.yaml.
+// An app that backbar.yaml declares carries the same snippet, role
+// markers included, as the same app declared in app.yaml: Machine's
+// released route renderer reads the roles from the markers. The card
+// markers are compared end to end in package declaration.
 func TestCaddySnippetDeclared(t *testing.T) {
+	legacy, err := newTestRouter().Caddy(testSite)
+	if err != nil {
+		t.Fatal(err)
+	}
 	site := testSite
 	site.Declared = true
 	out, err := newTestRouter().Caddy(site)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, marker := range []string{"scaffold-roles", "scaffold-card-roles", "scaffold-card-pages"} {
-		if strings.Contains(out, marker) {
-			t.Errorf("a declared app's snippet carries %s:\n%s", marker, out)
-		}
+	if out != legacy {
+		t.Errorf("a declared app's snippet differs:\n%s\nwant:\n%s", out, legacy)
 	}
-	if !strings.Contains(out, `import role "events" "admin" events:8080`) {
-		t.Errorf("the routes are missing:\n%s", out)
+	if !strings.Contains(out, `# scaffold-roles: admin "Administrator" reviewer "Reviewer"`) {
+		t.Errorf("a declared app's snippet lacks its scaffold-roles marker:\n%s", out)
 	}
 }
 

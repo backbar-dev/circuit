@@ -1524,20 +1524,21 @@ back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.34
 
-This section describes v0.35.0. In that release Circuit reads `backbar.yaml`, version 1, as Machine's `spec/backbar-yaml/v1/` defines it. An app that still has `app.yaml` and no `backbar.yaml` builds as before and needs no change.
+This section describes v0.35.0 and v0.35.1. In v0.35.0 Circuit reads `backbar.yaml`, version 1, as Machine's `spec/backbar-yaml/v1/` defines it. An app that still has `app.yaml` and no `backbar.yaml` builds as before and needs no change.
 
 Package `backbar` checks the file against a pinned copy of Machine's schema and applies the rules that one file can show: the four route rules, webhook addresses and where they may sit, cards, the storage and engine rules, and the YAML 1.1 spellings that Machine's reader would read differently. `kitlint all`, `kitgate` and `kitmutate` read `backbar.yaml` when the app's root holds one, and `app.yaml` otherwise.
 
 The new command `circuit routes` prints the routes the app registers as the `roles` and `routes` keys of `backbar.yaml`. `circuit routes -check` lists every difference from the file and fails. The app CI runs the check whenever the app has a `backbar.yaml`. kitlint has a new rule, `router`: in `cmd/server`, every server is given the kit's router itself, and `net/http` may not be dot-imported.
 
-An app that moves to `backbar.yaml` must change four things:
+An app that moves to `backbar.yaml` must change three things:
 
 - A root that holds both `backbar.yaml` and `app.yaml` is refused by kitlint, kitgate, kitmutate and the declaration. Remove `app.yaml` once `backbar.yaml` is in place.
-- For an app with `backbar.yaml`, the generated Caddy snippet no longer carries the `scaffold-roles`, `scaffold-card-roles` and `scaffold-card-pages` markers, because Machine renders the roles from `backbar.yaml`. Such an app needs a server on a Machine release that reads `backbar.yaml`. An app on `app.yaml` keeps its markers.
 - The app's server must print its route table with `go run ./cmd/server -routes`, which `circuit routes` and the app CI read. Every route of a role marked `card: true` must be registered with `access.CardRole`.
 - The connections and records pages now begin "This page is generated from the app's declaration", followed by the file's name. Run `make generate` and commit the result, or the CI's check of generated files fails.
 
-To move, write `backbar.yaml`, run `circuit routes -check` until it agrees, regenerate the pages and remove `app.yaml`. In `ci.yml` and `mutation.yml`, point the shared workflows at v0.35.0.
+An app with `backbar.yaml` works on current Machine releases. From v0.35.1, the generated Caddy snippet carries the `scaffold-roles`, `scaffold-card-roles` and `scaffold-card-pages` markers, derived from `backbar.yaml`'s roles and card pages, exactly as it does for an app on `app.yaml`. v0.35.0 left the markers out, and Machine's released route renderer refuses such a snippet. A later release will remove the markers once Machine's renderer reads `backbar.yaml`.
+
+To move, write `backbar.yaml`, run `circuit routes -check` until it agrees, regenerate the pages and remove `app.yaml`. In `ci.yml` and `mutation.yml`, point the shared workflows at v0.35.1.
 
 ## Upgrading from v0.33
 

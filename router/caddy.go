@@ -33,12 +33,12 @@ type Site struct {
 	// a GET route whose level admits a card (access.UserOrNetwork or
 	// access.CardRole).
 	CardPages []CardPage
-	// Declared is true when backbar.yaml declares the app. Machine then
-	// renders the roles, card roles and card pages from backbar.yaml, and
-	// the snippet carries none of the scaffold-roles, scaffold-card-roles
-	// and scaffold-card-pages markers, so that no server reads the app's
-	// roles from two places. Roles and CardPages are still checked against
-	// the routes.
+	// Declared is true when backbar.yaml declares the app. The snippet
+	// carries the scaffold-roles, scaffold-card-roles and
+	// scaffold-card-pages markers either way, derived from Roles and
+	// CardPages, because Machine's released route renderer still reads the
+	// roles from those markers. A later release removes the markers for a
+	// declared app once Machine's renderer reads backbar.yaml.
 	Declared bool
 }
 
@@ -215,17 +215,17 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			}
 			w(0, fmt.Sprintf("# scaffold-app-label: %q", site.Label))
 		}
-		if len(site.Roles) > 0 && !site.Declared {
+		if len(site.Roles) > 0 {
 			var decl []string
 			for _, r := range site.Roles {
 				decl = append(decl, fmt.Sprintf("%s %q", r.Name, r.Label))
 			}
 			w(0, "# scaffold-roles: "+strings.Join(decl, " "))
 		}
-		if len(cardRoles) > 0 && !site.Declared {
+		if len(cardRoles) > 0 {
 			w(0, "# scaffold-card-roles: "+strings.Join(cardRoles, " "))
 		}
-		if len(site.CardPages) > 0 && !site.Declared {
+		if len(site.CardPages) > 0 {
 			var decl []string
 			for _, cp := range site.CardPages {
 				decl = append(decl, fmt.Sprintf("%s %q", cp.Path, cp.Label))
