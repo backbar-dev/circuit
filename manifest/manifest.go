@@ -51,7 +51,9 @@ type Manifest struct {
 	DataClass DataClass `yaml:"data_class"`
 	// HealthAttestation is the repo-relative path of the file recording
 	// that the health-information safeguards are in place on the target
-	// server. Until it exists, a health app warns and shows a banner.
+	// server. Until it exists, a health app warns and shows a banner. An
+	// app declared in backbar.yaml, which has no such key, uses
+	// DefaultHealthAttestation.
 	HealthAttestation string `yaml:"health_attestation"`
 	// Outbound lists every outside service the app calls over HTTPS.
 	Outbound []Outbound `yaml:"outbound"`
@@ -758,6 +760,10 @@ func (m *Manifest) SiteHost() string {
 	}
 	return m.Subdomain + ".{$DOMAIN}"
 }
+
+// DefaultHealthAttestation is the attestation file of a health app that
+// backbar.yaml declares.
+const DefaultHealthAttestation = "compliance/health-attestation.md"
 
 // HealthUnattested reports whether the app holds health information and the
 // attestation file named in the manifest does not exist under repoRoot.
