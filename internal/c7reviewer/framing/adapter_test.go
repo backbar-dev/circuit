@@ -38,14 +38,14 @@ const (
 	envFrameAncestor = "FRAME_ANCESTOR"
 	envBuiltURL      = "BUILT_URL"
 	headerAssertion  = "X-Gateway-Assertion"
-	scriptPath       = "/kit-frame.js" // no longer a route (revision)
+	scriptPath       = "/kit-frame.js" // a route only while framing is on (r11, addendum 1)
 )
 
 // current is the frame.Config the last successful startup built.
 var current frame.Config
 
-// frameTag is Config.Tag(ctx) on the running app's Config.
-func frameTag(ctx context.Context) string { return string(current.Tag(ctx)) }
+// frameTag is Config.Tag() on the running app's Config.
+func frameTag(context.Context) string { return string(current.Tag()) }
 
 // builtURL is Config.BuiltURL() on the running app's Config.
 func builtURL() string { return current.BuiltURL() }

@@ -72,7 +72,7 @@ app should be built some other way.
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit act as a verified person, and without it a test that asks for one stops with a message that says so. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `wordfilter` | An optional check that refuses a submitted form when any text field holds a word from a short built-in list. An app switches it on with `WORD_FILTER=on`; with the setting absent it does nothing. |
-| `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
+| `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, no inline `<script>` (with or without a nonce) unless `backbar.yaml` sets `browser.inline_scripts`, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitcompat` | Runs the previous release's tests with this release's migrations, the proof behind `vps-scaffold.deploy.migration: compatible`. |
 | `cmd/kitgate` | Compares the level each route declares with the access matrix's Route column, then tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
 | `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn, and with the assertion's signature check switched off. The tables are those of the root `app.yaml` and of every nested `app.yaml` that a package of the app embeds or reads, such as a second store's; a run on a nested declaration names its file, and every run also tests that declaration's packages. |
@@ -572,10 +572,20 @@ nothing changes.
 - `FRAME_ANCESTOR` is the one origin that may frame the app, such as
   `https://frontdesk.example.org`: lower case, no path, not the app's own
   origin, and on the app's own registrable domain. The CSP's
-  `frame-ancestors` then names it. `cfg.Tag(ctx)` gives the layout's
-  `<head>` an inline script, carrying the response's nonce, that tells the
-  parent frame the page's path, query and title by `postMessage` to that
-  origin only, and listens for nothing. A top-level visit (a GET the browser
+  `frame-ancestors` then names it. The router serves a script at
+  `/kit-frame.js`, and `cfg.Tag()` gives the layout's `<head>` the element
+  that loads it. The script tells the parent frame the page's path, query
+  and title by `postMessage` to that origin only, and listens for nothing.
+  The script is a file rather than inline, because the proxy in front of an
+  app on Backbar keeps no nonce from the app's own policy. The route is a
+  public `GET`, an ordinary route of the app rather than a reserved path.
+  An app that turns framing on declares it in `backbar.yaml` as
+  `{ path: /kit-frame.js, methods: [GET], who: public }`. Like every public
+  route, it needs the owner's grant, which `backbar grant` proposes with
+  the copy's framing grant.
+  A service worker, if an app keeps one, sits in a folder such as
+  `/static/`, never at the root, because the proxy refuses a worker script
+  in the root folder. A top-level visit (a GET the browser
   marks as a document navigation) is sent with 303 to
   `<origin>/<app>/<path>?<query>`, so a shared link opens beside the visit's
   column; framed loads, other methods, requests without Sec-Fetch headers,
@@ -1520,6 +1530,32 @@ migration has been edited or removed, or when an app with migrations declares
 keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
+
+## Upgrading from v0.34
+
+The next release serves the framing script as a file, because the proxy in
+front of an app on Backbar keeps no nonce from the app's own policy. Three
+changes fall to an app.
+
+- `frame.Config.Tag` takes no argument. A layout that calls
+  `cfg.Tag(r.Context())` changes to `cfg.Tag()`. The element it gives now
+  loads the script from `/kit-frame.js` rather than carrying it inline.
+- While framing is on, the router serves `GET /kit-frame.js` as a public
+  route. An app that turns framing on adds this route to `backbar.yaml`:
+  `{ path: /kit-frame.js, methods: [GET], who: public }`. Like every public
+  route, it needs the owner's grant, which `backbar grant` proposes as
+  `public: [{ path: /kit-frame.js, methods: [GET], why: "the script that a framed page loads" }]`
+  with the copy's framing grant.
+- kitlint refuses every inline `<script>`, with or without a nonce, unless
+  `backbar.yaml` sets `browser.inline_scripts`. A script that runs in the
+  browser moves to a file under `static/`. A `<script>` with a type the
+  browser does not run, such as `application/json`, is still allowed.
+
+kitlint now reads `.htm`, `.gohtml` and `.svg` files as well as `.html` and
+`.tmpl`, and reads markup written in Go strings. Its markup checks decode
+entities as a browser does, so an event handler after `/` or a
+`javascript:` URL written with entities or tabs is refused too. The checks
+are an aid, not exhaustive: the proxy's policy is the enforcement.
 
 ## Upgrading from v0.33
 

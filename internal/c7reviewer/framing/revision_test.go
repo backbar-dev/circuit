@@ -5,6 +5,7 @@
 package framing
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -12,16 +13,38 @@ import (
 	"github.com/backbar-dev/circuit/router"
 )
 
-// With no script route, the Caddy snippet is the same with framing on.
-func TestCaddySnippetUnchangedWithFramingOn(t *testing.T) {
+// With framing on, the Caddy snippet differs from the one with framing off
+// only in the lines that name the script's public route.
+func TestCaddySnippetWithFramingOnAddsOnlyTheScript(t *testing.T) {
 	site := router.Site{Name: appName, Host: "bookings.{$DOMAIN}", Label: "Bookings"}
 	off, err := mustStart(t, cfg{CatchAll: true}).router.Caddy(site)
 	if err != nil {
 		t.Fatal(err)
 	}
 	on, err := mustStart(t, cfg{CatchAll: true, FrameAncestor: val(desk)}).router.Caddy(site)
-	if err != nil || on != off {
-		t.Fatalf("the snippet changes with framing on (%v):\n%s", err, on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Take out the script's block and number the matchers afresh.
+	var kept []string
+	skip := false
+	for _, l := range strings.Split(on, "\n") {
+		if strings.Contains(l, "# GET "+scriptPath+":") {
+			skip = true
+		}
+		if !skip {
+			kept = append(kept, l)
+		}
+		if skip && l == "\t}" {
+			skip = false
+		}
+	}
+	renumber := regexp.MustCompile(`@r[0-9]+`)
+	if !strings.Contains(on, " path "+scriptPath) {
+		t.Fatalf("the snippet with framing on lacks the script's route:\n%s", on)
+	}
+	if renumber.ReplaceAllString(strings.Join(kept, "\n"), "@r") != renumber.ReplaceAllString(off, "@r") {
+		t.Fatalf("the snippet with framing on is not the snippet with framing off and the script's route:\n%s\n---\n%s", on, off)
 	}
 }
 
