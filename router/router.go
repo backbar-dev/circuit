@@ -86,6 +86,14 @@ type Options struct {
 	// enforce; default off) and GATEWAY_SIGNING_KEYS_FILE (default
 	// /etc/vps-auth/signing-keys.pub).
 	Assertion *gateway.Verifier
+	// ProxyAddress is the address of the proxy, the only connection source
+	// from which the identity headers are believed. A request from any other
+	// address is a stranger's: its Remote-* headers are deleted and it is
+	// refused on a gated route. Empty reads BACKBAR_PROXY_ADDRESS, which the
+	// platform supplies. With neither set, a development build (-tags dev)
+	// believes the headers, as before, and every other binary refuses gated
+	// requests, and logs that once at start-up.
+	ProxyAddress string
 	// Log receives the start-up line that names the assertion's mode, and
 	// the verifier's reports when Assertion is nil. Default slog.Default().
 	Log *slog.Logger
@@ -132,6 +140,8 @@ type Router struct {
 	shed *shedder
 	// assert checks the signed identity assertion; its mode may be off.
 	assert *gateway.Verifier
+	// proxy is the one source the identity headers are believed from.
+	proxy gateway.Proxy
 }
 
 // New returns a Router with /healthz already registered as public.
@@ -159,6 +169,21 @@ func New(opts Options) *Router {
 	} else if opts.Assertion.Mode() != gateway.AssertionOff && opts.App != "" && opts.Assertion.App() != opts.App {
 		panic("router: Options.Assertion checks the audience " + opts.Assertion.App() + ", but Options.App is " + opts.App)
 	}
+	pa := opts.ProxyAddress
+	if pa == "" {
+		pa = os.Getenv(gateway.EnvProxyAddress)
+	}
+	proxy, err := gateway.ParseProxy(pa)
+	if err != nil {
+		panic("router: " + err.Error())
+	}
+	if !proxy.Set() && !gateway.DevEnabled {
+		log := opts.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Error("router: " + gateway.EnvProxyAddress + " is not set, so no request is believed to come from the proxy and every gated route refuses it")
+	}
 	if opts.WordFilter == nil {
 		wf, err := wordfilter.FromEnv()
 		if err != nil {
@@ -173,7 +198,7 @@ func New(opts Options) *Router {
 		}
 		log.Info("signed identity: "+m.String(), "app", opts.Assertion.App(), "keys", len(opts.Assertion.KeyIDs()), "file", opts.Assertion.KeysFile())
 	}
-	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion}
+	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion, proxy: proxy}
 	gateway.NoteRouterMode(opts.Assertion.Mode())
 	if os.Getenv(frame.EnvAncestor) != "" && !opts.Frame.On() {
 		lg := opts.Log
@@ -308,6 +333,11 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			})
 			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
 			return
+		}
+		if !rt.proxy.Trusts(r) {
+			// A stranger: the connection is not from the proxy, so every
+			// identity header on it is the sender's own writing.
+			gateway.StripHeaders(r)
 		}
 		id, err := gateway.FromRequest(r)
 		if err != nil {

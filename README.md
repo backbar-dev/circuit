@@ -1522,6 +1522,10 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
+## Unreleased
+
+An app now believes the identity headers `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` only on a connection whose source address is the proxy's, which the platform gives it as `BACKBAR_PROXY_ADDRESS`. The router compares the connection's own address, as an IP address, so that `::ffff:10.232.1.2` matches `10.232.1.2`, and it never consults `X-Forwarded-For` or any other header. A request from any other address is a stranger's: the router deletes its identity headers and refuses it on a gated route. With the setting unset, only a binary built with `-tags dev` keeps its present behaviour; every other binary treats every request as a stranger's and logs that once at start-up. Tests that build their own requests set the variable, or import `testkit`, whose `Sign` makes each request come from `testkit.ProxyAddress`.
+
 ## Upgrading from v0.35
 
 v0.36.0 changes which `backbar.yaml` files are valid and what the generated Caddy snippet answers.
