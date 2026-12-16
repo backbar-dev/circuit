@@ -144,31 +144,31 @@ func TestRefusals(t *testing.T) {
 			"  - { path: /report, methods: [GET], who: admin }\n  - { path: /report.json, methods: [GET], who: public }\n",
 		"suffix cover, after **": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /a/b/**, methods: [GET], who: admin }\n  - { path: /a/b.json, methods: [GET], who: public }\n",
-		"suffix cover, glob": "roles: [{ name: editor, label: E }]\nroutes:\n" +
-			"  - { path: /maps/*/edits, methods: [GET], who: editor }\n  - { path: /maps/*/*.geojson, methods: [GET], who: public }\n",
+		"a wildcard route": "roles: [{ name: editor, label: E }]\nroutes:\n" +
+			"  - { path: /maps/*/edits, methods: [GET], who: editor }\n",
 		"suffix cover, webhook": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /hooks/x, methods: [GET], who: admin }\n  - { path: /hooks/x.gh, methods: [POST], who: webhook }\n",
 		"method twice": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /x, methods: [GET, POST], who: user }\n  - { path: /x, methods: [POST], who: admin }\n",
 		"delete readers differ from post": "routes:\n" +
-			"  - { path: /notes/*, methods: [POST], who: user, readers: [person, network] }\n  - { path: /notes/*, methods: [DELETE], who: user }\n",
+			"  - { path: /notes/**, methods: [POST], who: user, readers: [person, network] }\n  - { path: /notes/**, methods: [DELETE], who: user }\n",
 		// The method rule (revision 12, A3).
 		"GET for a role beside POST for user": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /notes/*, methods: [POST], who: user }\n  - { path: /notes/*, methods: [GET], who: admin }\n",
+			"  - { path: /notes/**, methods: [POST], who: user }\n  - { path: /notes/**, methods: [GET], who: admin }\n",
 		"DELETE for a role on a covering pattern": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /notes/*, methods: [POST], who: user }\n  - { path: /notes/**, methods: [DELETE], who: admin }\n",
+			"  - { path: /notes/a, methods: [POST], who: user }\n  - { path: /notes/**, methods: [DELETE], who: admin }\n",
 		"DELETE for a role through a suffix": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /report.json, methods: [POST], who: user }\n  - { path: /report, methods: [DELETE], who: admin }\n",
 		"GET for a role beside a public POST": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /form, methods: [POST], who: public }\n  - { path: /form, methods: [GET], who: admin }\n",
 		"GET with fewer readers than the POST": "routes:\n" +
-			"  - { path: /n/*, methods: [POST], who: user, readers: [person, network] }\n  - { path: /n/*, methods: [GET], who: user }\n",
+			"  - { path: /n/**, methods: [POST], who: user, readers: [person, network] }\n  - { path: /n/**, methods: [GET], who: user }\n",
 		"too many routes": "routes:\n" + manyRoutes(MaxRoutes+1),
 		// F1: a POST on a pattern within a DELETE's pattern must match it.
 		"delete across patterns": "roles: [{ name: admin, label: A }]\nroutes:\n" +
-			"  - { path: /notes/*, methods: [GET, POST], who: user }\n  - { path: /notes/**, methods: [DELETE], who: admin }\n",
+			"  - { path: /notes/a, methods: [GET, POST], who: user }\n  - { path: /notes/**, methods: [DELETE], who: admin }\n",
 		"delete readers across patterns": "routes:\n" +
-			"  - { path: /n/*, methods: [POST], who: user, readers: [person, network] }\n  - { path: /n/**, methods: [DELETE], who: user }\n",
+			"  - { path: /n/a, methods: [POST], who: user, readers: [person, network] }\n  - { path: /n/**, methods: [DELETE], who: user }\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parse(t, rest)
@@ -178,6 +178,10 @@ func TestRefusals(t *testing.T) {
 			var e *Error
 			if name != "alias" && name != "tag" && name != "two documents" && !errors.As(err, &e) {
 				t.Fatalf("not an *Error: %v", err)
+			}
+			// Each case is refused for its own rule, not for a wildcard.
+			if name != "a wildcard route" && strings.Contains(err.Error(), "is an address or a folder") {
+				t.Fatalf("refused for its syntax: %v", err)
 			}
 		})
 	}
