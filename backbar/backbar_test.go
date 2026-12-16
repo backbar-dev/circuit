@@ -327,7 +327,6 @@ func TestRevision11FileRules(t *testing.T) {
 		// Revision 17's engines: a data folder, backup postgres or none, and no cache.
 		"engine default backup":             {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data"}}}}}, "takes the default backup, files"},
 		"sqlite on an engine":               {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "redis:7", Storage: []Storage{{Path: "/data", Kind: "data", Backup: "sqlite"}}}}}, "has backup: sqlite"},
-		"an engine without data":            {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "redis:7"}}}, "declares its data folder"},
 		"a cache on an engine":              {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "redis:7", Storage: []Storage{{Path: "/data", Kind: "data", Backup: "none"}, {Path: "/c", Kind: "cache"}}}}}, "is a cache folder"},
 		"postgres folder needs POSTGRES_DB": {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "ghcr.io/x/postgres:14", Storage: []Storage{{Path: "/d", Kind: "data", Backup: "postgres"}}}}}, "sets POSTGRES_DB"},
 		"relax no_health":                   {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Relax: []string{"no_health"}}}}, "relax no_health is not root or writable_root"},
@@ -413,6 +412,10 @@ func TestRevision11FileRules(t *testing.T) {
 			{Name: "cache", Image: "redis:7", Storage: []Storage{{Path: "/data", Kind: "data", Backup: "none"}}},
 			{Name: "prod", Image: "img:2", Relax: []string{"root", "writable_root"}, Capabilities: []string{"DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"}},
 		}}
+	// An engine with no data folder keeps nothing, and is allowed.
+	if probs := (&File{Name: "a", Routes: route, Services: []Service{{Name: "cache", Image: "redis:7"}}}).check(); len(probs) != 0 {
+		t.Errorf("an engine with no data folder: %v", probs)
+	}
 	if probs := fine.check(); len(probs) != 0 {
 		t.Errorf("revision 17's accepted storage, cards and capabilities: %v", probs)
 	}

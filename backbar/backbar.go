@@ -810,12 +810,9 @@ func (f *File) check() []string {
 		for _, p := range capabilityProblems(where, s.Relax, s.Capabilities) {
 			bad("%s", p)
 		}
-		postgresFolders, dataFolders := 0, 0
+		postgresFolders := 0
 		engine := s.ownImage() && databaseEngine(s.Image)
 		for _, st := range s.Storage {
-			if st.Kind == "data" {
-				dataFolders++
-			}
 			if st.Backup == "postgres" {
 				postgresFolders++
 			}
@@ -829,9 +826,6 @@ func (f *File) check() []string {
 				}
 				bad("%s: %s %s, and the image %s is a known database engine, whose files cannot be copied safely while it runs: use postgres where it applies, or none with its grant (A2.2)", where, st.Path, how, imageRepo(s.Image))
 			}
-		}
-		if engine && dataFolders == 0 {
-			bad("%s: the image %s is a known database engine, so the service declares its data folder, with backup: postgres, or none with its grant (A2.2)", where, imageRepo(s.Image))
 		}
 		if postgresFolders > 1 {
 			bad("%s: %d folders have backup: postgres, and a service has at most one (A2.2)", where, postgresFolders)

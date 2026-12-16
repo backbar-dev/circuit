@@ -55,6 +55,11 @@ var ruleCases = []struct {
 	{"webhook stem with a user address", []Route{rt("/report", get, "user"), rt("/report.json", post, "webhook")}, []int{2}},
 	// Rule 4: an opening contains no route.
 	{"an opening contains an address", []Route{rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user"), rt("/admin/team/x", get, "user")}, []int{4}},
+	// The opening's own address is exempt with the folder's rule and methods.
+	{"an opening's own address", []Route{rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user"), rt("/admin/team", get, "user")}, nil},
+	{"an opening's own address for another who", []Route{rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user"), rt("/admin/team", get, "admin")}, []int{2}},
+	{"an opening's own address with POST", []Route{rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user"), rt("/admin/team", getPost, "user")}, []int{3}},
+	{"an opening's own address with other methods", []Route{rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user"), rt("/admin/team", []string{"DELETE"}, "user")}, []int{4}},
 	{"a public opening contains an address", []Route{rt("/**", get, "user"), rt("/static/**", get, "public"), rt("/static/a", get, "public")}, []int{4}},
 	{"editor folder inside admin folder", []Route{rt("/admin/**", get, "admin"), rt("/admin/edit/**", get, "editor")}, []int{1}},
 	// Rule 4 (round 17): an opening may not lie inside a looser opening.

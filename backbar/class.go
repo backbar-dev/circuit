@@ -29,7 +29,9 @@ import (
 //     method.
 //  4. An opening contains no route. An opening answers only to its exact
 //     spelling, so a route inside an opening folder would see its own loose
-//     spellings answered by the opening (revision 17).
+//     spellings answered by the opening (revision 17). The folder's own
+//     address, such as /admin/team beside /admin/team/**, is exempt when its
+//     who, readers, check and methods are the folder's.
 //
 // A webhook is a public route with a check: its pattern is an address, and
 // the rules count it as public wherever one route is asked to admit
@@ -175,6 +177,21 @@ func expandMethods(ms []string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// sameMethods reports whether two routes allow the same methods, with
+// [any] and GET expanded as expandMethods expands them.
+func sameMethods(a, b []string) bool {
+	x, y := expandMethods(a), expandMethods(b)
+	if len(x) != len(y) {
+		return false
+	}
+	for m := range x {
+		if !y[m] {
+			return false
+		}
+	}
+	return true
 }
 
 // admitsEvery reports whether route a admits every request that route b
@@ -554,8 +571,15 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 			if shapeOf(o.Path) != shapeFolder || !isOpening(routes, i) {
 				continue
 			}
+			own := strings.TrimSuffix(o.Path, "/**")
+			if own == "" {
+				own = "/"
+			}
 			for j := range routes {
 				r := &routes[j]
+				if r.Path == own && ruleOf(r) == ruleOf(o) && sameMethods(r.Methods, o.Methods) {
+					continue // the opening's own address, with the folder's rule and methods
+				}
 				if r.Path != o.Path && containsWritten(o.Path, r.Path) {
 					add(fmt.Sprintf("%s (who %s) lies inside the opening %s (who %s), and an opening contains no route, because a route inside it would see its own loose spellings answered by the opening: declare %s outside %s, or give %s the rule of the folder around it (A3, rule 4)",
 						r.Path, r.Who, o.Path, o.Who, r.Path, o.Path, o.Path))
