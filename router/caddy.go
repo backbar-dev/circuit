@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -70,6 +71,50 @@ type caddyMatch struct {
 	key   string // the literal prefix, for ordering
 	exact bool
 	from  []string
+	// methods are the methods the block's routes allow, GET bringing HEAD,
+	// as ServeMux matches them; anyMethod is set when a route names none.
+	methods   map[string]bool
+	anyMethod bool
+}
+
+// addMethod records the method of one route of the block.
+func (m *caddyMatch) addMethod(method string) {
+	switch method {
+	case "":
+		m.anyMethod = true
+	case http.MethodGet:
+		m.methods[http.MethodGet], m.methods[http.MethodHead] = true, true
+	default:
+		m.methods[method] = true
+	}
+}
+
+// methodList is the block's methods in a fixed order, or nil when a route
+// of the block allows every method.
+func (m *caddyMatch) methodList() []string {
+	if m.anyMethod {
+		return nil
+	}
+	out := make([]string, 0, len(m.methods))
+	for meth := range m.methods {
+		out = append(out, meth)
+	}
+	order := []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+	rank := func(x string) int {
+		for i, o := range order {
+			if o == x {
+				return i
+			}
+		}
+		return len(order)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if rank(out[i]) != rank(out[j]) {
+			return rank(out[i]) < rank(out[j])
+		}
+		return out[i] < out[j]
+	})
+	return out
 }
 
 // Caddy renders the app's .caddy snippet. Every registered path gets a named
@@ -115,9 +160,12 @@ func (rt *Router) Caddy(site Site) (string, error) {
 				}
 			}
 			m.from = append(m.from, r.Pattern)
+			m.addMethod(r.Method)
 			continue
 		}
-		byKey[id] = &caddyMatch{paths: paths, level: r.Level, key: key, exact: exact, from: []string{r.Pattern}}
+		m := &caddyMatch{paths: paths, level: r.Level, key: key, exact: exact, from: []string{r.Pattern}, methods: map[string]bool{}}
+		m.addMethod(r.Method)
+		byKey[id] = m
 	}
 	matches := make([]*caddyMatch, 0, len(byKey))
 	for _, m := range byKey {
@@ -237,7 +285,18 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	for i, m := range matches {
 		name := fmt.Sprintf("@r%d", i+1)
 		w(1, "# "+commentSafe(strings.Join(m.from, ", "))+": "+m.level.String())
-		w(1, name+" path "+strings.Join(m.paths, " "))
+		// The matcher carries the block's methods, so that a request with
+		// another method falls to the blocks after it, as ServeMux sends it
+		// to a less specific pattern: a POST to a public address inside an
+		// admin folder meets the folder's guard, and never the address's.
+		if ms := m.methodList(); ms != nil {
+			w(1, name+" {")
+			w(2, "path "+strings.Join(m.paths, " "))
+			w(2, "method "+strings.Join(ms, " "))
+			w(1, "}")
+		} else {
+			w(1, name+" path "+strings.Join(m.paths, " "))
+		}
 		w(1, "handle "+name+" {")
 		if gated && m.level.Anonymous() {
 			reason := m.level.Reason()
@@ -251,9 +310,10 @@ func (rt *Router) Caddy(site Site) (string, error) {
 		}
 		w(1, "}")
 	}
-	w(1, "# Any path the app did not register: answered 404 by Caddy, so nothing")
-	w(1, "# undeclared reaches the app. On a site with roles it is answered only")
-	w(1, "# to a holder of the user role, as the renderer requires of a catch-all.")
+	w(1, "# Any request that no block above matches by path and method: answered")
+	w(1, "# 404 by Caddy, so nothing undeclared reaches the app. On a site with roles")
+	w(1, "# it is answered only to a holder of the user role, as the renderer")
+	w(1, "# requires of a catch-all.")
 	w(1, "handle {")
 	if gated {
 		w(2, fmt.Sprintf("import role_gate %q %q", site.Name, "user"))

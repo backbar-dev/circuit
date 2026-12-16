@@ -201,6 +201,12 @@ func sameMethods(a, b []string) bool {
 // public route with a check (revision 17, render17.py's adm): a is public;
 // or b is platform; or a has b's who and at least b's readers; or a is for
 // user, b is for a role, and a has at least b's readers.
+//
+// It does not ask whether a role is a card role, and compares a card role
+// as it compares any other role. The review of 16 December 2026 (Low 3)
+// found that this errs on the side of refusing: the rules may refuse a
+// file that a card-aware comparison would accept, and never accept one
+// that it would refuse.
 func admitsEvery(a, b *Route) bool {
 	aw, bw := publicWho(a.Who), publicWho(b.Who)
 	switch {

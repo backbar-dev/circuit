@@ -777,10 +777,44 @@ func TestOpeningAnswersOnlyItsExactAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^\t@r\d+ path /admin/help$`).MatchString(out) || strings.Contains(out, "/admin/help/") {
+	if !regexp.MustCompile(`(?m)^\t@r\d+ \{\n\t\tpath /admin/help\n\t\tmethod GET HEAD\n\t\}$`).MatchString(out) || strings.Contains(out, "/admin/help/") {
 		t.Errorf("the opening's matcher is not its exact address:\n%s", out)
 	}
 	if !strings.Contains(out, "path /admin /admin/*\n") {
 		t.Errorf("the folder's matcher is missing:\n%s", out)
+	}
+}
+
+// Each matcher carries its routes' methods, so a request with another
+// method falls to the blocks after it, as ServeMux sends it to a less
+// specific pattern. A POST, PUT or DELETE to a public address inside an
+// admin folder therefore meets the folder's guard or the catch-all, and
+// never strip_public (the 16 December 2026 review, Medium 2). Checked
+// against Caddy 2.11.9, Machine's pinned proxy.
+func TestMatchersCarryTheirMethods(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin})
+	h := func(http.ResponseWriter, *http.Request) {}
+	rt.HandleFunc("GET /{$}", access.Role("user"), h)
+	rt.HandleFunc("GET /admin/help", access.Public("help for administrators"), h)
+	rt.HandleFunc("GET /admin/", access.Role("admin"), h)
+	rt.HandleFunc("POST /admin/{id}", access.Role("admin"), h)
+	rt.HandleFunc("/kit-any", access.Role("user"), h)
+	out, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{Name: "admin", Label: "Admin"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\t@r1 {\n\t\tpath /admin/help\n\t\tmethod GET HEAD\n\t}\n\thandle @r1 {\n\t\t# scaffold-lint: open-path",
+		"\t\tpath /admin /admin/*\n\t\tmethod GET HEAD POST\n\t}\n",
+		"\t\tpath /\n\t\tmethod GET HEAD\n\t}\n",
+		// A route that names no method allows every method.
+		"@r3 path /kit-any\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the snippet lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "{") != strings.Count(out, "}") {
+		t.Error("unbalanced braces")
 	}
 }
