@@ -54,8 +54,8 @@ const FileName = "backbar.yaml"
 // digest differs.
 const (
 	SchemaSource = "github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json"
-	SchemaCommit = "9ad84adb5cc79d000f90771871f41c3804e748cd"
-	SchemaSHA256 = "440153b9e8f13ef7cb82e17d61a3fd5a5c6ad1755ebc485056a2d4849bea8841"
+	SchemaCommit = "141879ee7ed4c9148d7593df30ce6193abe883c3"
+	SchemaSHA256 = "5913a79c941c340592c473421cde85a59892854206c8b0e0fa5d13e901de358e"
 )
 
 // MaxFileBytes caps the file. A declaration is a few kilobytes.
