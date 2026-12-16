@@ -30,13 +30,23 @@
 // router does not know about can be reached only by the people the route
 // around it admits.
 //
-// Exit status: 0 when the routes were printed or agree, 1 when they differ
-// from backbar.yaml, 2 on a usage or setup error.
+//	circuit label [-predicate] [-circuit VERSION] [dir]
+//
+// label checks backbar.yaml in dir and prints the value of the image label
+// run.backbar.declaration: the file as one line of JSON. With -predicate it
+// prints the attestation's predicate for that label instead, naming the
+// version of Circuit's tools (-circuit, or the version this command was
+// built from). The app CI's publish job uses both.
+//
+// Exit status: 0 when the routes were printed or agree, or the label was
+// printed; 1 when the routes differ from backbar.yaml; 2 on a usage or
+// setup error, or a backbar.yaml that fails its checks.
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -44,6 +54,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"github.com/backbar-dev/circuit/access"
@@ -53,7 +64,8 @@ import (
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
-const usage = `usage: circuit routes [-server ./cmd/server] [-table FILE] [-check] [dir]`
+const usage = `usage: circuit routes [-server ./cmd/server] [-table FILE] [-check] [dir]
+       circuit label [-predicate] [-circuit VERSION] [dir]`
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -63,6 +75,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "routes":
 		return routes(args[1:], stdin, stdout, stderr)
+	case "label":
+		return label(args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "circuit: %q is not a command\n%s\n", args[0], usage)
 	return 2
@@ -192,4 +206,53 @@ func ParseTable(b []byte) ([]router.Route, error) {
 		return nil, errors.New("the route table is empty")
 	}
 	return out, sc.Err()
+}
+
+func label(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("label", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	predicate := fs.Bool("predicate", false, "print the attestation's predicate for the label")
+	version := fs.String("circuit", "", "the version of Circuit's tools to name in the predicate (default: this command's)")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 1 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	dir := "."
+	if fs.NArg() == 1 {
+		dir = fs.Arg(0)
+	}
+	f, err := backbar.LoadDir(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "circuit label:", err)
+		return 2
+	}
+	l, err := f.Label()
+	if err != nil {
+		fmt.Fprintln(stderr, "circuit label:", err)
+		return 2
+	}
+	if !*predicate {
+		fmt.Fprintf(stdout, "%s\n", l)
+		return 0
+	}
+	v := *version
+	if v == "" {
+		v = ownVersion()
+	}
+	b, err := json.Marshal(backbar.NewPredicate(l, v))
+	if err != nil {
+		fmt.Fprintln(stderr, "circuit label:", err)
+		return 2
+	}
+	fmt.Fprintf(stdout, "%s\n", b)
+	return 0
+}
+
+// ownVersion is the module version this command was built from, as
+// go run github.com/backbar-dev/circuit/cmd/circuit@v0.35.0 records it.
+func ownVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
+		return bi.Main.Version
+	}
+	return "(devel)"
 }
