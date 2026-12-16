@@ -27,6 +27,20 @@ func TestVendoredSchemaDigest(t *testing.T) {
 // (B16). An example marked tool needs the decisions file or the server, so
 // only Machine can judge it, and Circuit skips it, valid or invalid. An
 // invalid example marked schema or file is refused from backbar.yaml alone.
+// stalePin is the Machine commit whose examples are revision 16's. The
+// reader follows revision 17 while the pin waits for Machine #30's
+// revision 17 head, and staleAtPin lists the examples whose verdict
+// revision 17 reverses. The list applies only at stalePin, so the repin
+// cannot leave an example skipped.
+const stalePin = "c83f32a56c4269e481e76594cb674128badd2391"
+
+var staleAtPin = map[string]string{
+	"valid/cards":               "card is no longer written in readers",
+	"valid/role-opening":        "an opening contains no route",
+	"invalid/database-on-app":   "database: false is removed",
+	"invalid/sqlite-on-service": "sqlite is allowed on any container",
+}
+
 // A valid example not marked tool is accepted.
 func TestSharedExamples(t *testing.T) {
 	valid, _ := filepath.Glob("testdata/examples/valid/*.backbar.yaml")
@@ -45,6 +59,9 @@ func TestSharedExamples(t *testing.T) {
 				t.Fatal(err)
 			}
 			check, marked := marking(b)
+			if why, ok := staleAtPin[kind+name]; ok && SchemaCommit == stalePin {
+				t.Skip("revision 16's example, which revision 17 changes: " + why)
+			}
 			switch {
 			case check == "tool":
 				t.Skip("marked tool: only Machine can judge it")
@@ -292,8 +309,8 @@ func TestRevision11FileRules(t *testing.T) {
 	route := []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson}}}
 	v := "redis:6379"
 	pg := map[string]string{"POSTGRES_DB": "notes"}
+	pgData := []Storage{{Path: "/var/lib/postgresql/data", Kind: "data", Backup: "postgres"}}
 	hc := &ServiceHealth{Command: []string{"CMD", "/health"}}
-	yes, no := true, false
 	for name, c := range map[string]struct {
 		f    File
 		want string
@@ -306,27 +323,34 @@ func TestRevision11FileRules(t *testing.T) {
 		"POSTGRES_DB template1":      {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "template1"}}}}, "must be a plain name"},
 		"POSTGRES_DB with a capital": {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "Notes"}}}}, "must be a plain name"},
 		// Revision 16's A2.2 and A5.
-		"two postgres folders":          {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: pg, Storage: []Storage{{Path: "/a", Kind: "data", Backup: "postgres"}, {Path: "/b", Kind: "data", Backup: "postgres"}}}}}, "at most one"},
-		"sqlite on a service":           {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "sqlite"}}}}}, "backup: sqlite"},
-		"files without database false":  {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "needs database: false"},
-		"database true":                 {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &yes}}}}}, "only as false"},
-		"database on postgres":          {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "postgres", Database: &no}}}}}, "only as false"},
-		"database on the app":           {File{Name: "a", Routes: route, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &no}}}, "only on a data folder of a service"},
-		"capabilities without root":     {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Capabilities: []string{"CHOWN"}}}}, "needs relax: [root]"},
-		"a capability outside seven":    {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Relax: []string{"root"}, Capabilities: []string{"DAC_READ_SEARCH"}}}}, "not one of the seven"},
-		"web capabilities without root": {File{Name: "a", Routes: route, Capabilities: []string{"SETUID"}}, "capabilities: capabilities needs relax: [root]"},
-		"relax on image app":            {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Relax: []string{"root"}}}}, "image: app"},
-		"POSTGRES_DB of 35 characters":  {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": strings.Repeat("a", 35)}}}}, "at most 34 characters"},
-		"a service named files":         {File{Name: "a", Routes: route, Services: []Service{{Name: "files", Image: "img:1", Health: hc}}}, "a name the platform keeps"},
-		"a service named app":           {File{Name: "a", Routes: route, Services: []Service{{Name: "app", Image: "img:1", Health: hc}}}, "a name the platform keeps"},
-		"-- in a service's name":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db--x", Image: "img:1", Health: hc}}}, "the name holds --"},
-		"a copy named deploy-":          {File{Name: "deploy-notes", Routes: route}, "begins deploy-"},
-		"a copy named egress-":          {File{Name: "egress-x", Routes: route}, "begins egress-"},
-		"a copy named caddy":            {File{Name: "caddy", Routes: route}, "keeps for its own containers"},
-		"files on mariadb":              {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: hc, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "files", Database: &no}}}}}, "is a known database engine"},
-		"files on bitnami redis":        {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7@sha256:00", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files", Database: &no}}}}}, "is a known database engine"},
-		"files on library postgres":     {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "library/postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files", Database: &no}}}}}, "is a known database engine"},
-		"storage on image app":          {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "image: app"},
+		"two postgres folders": {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: pg, Storage: []Storage{{Path: "/a", Kind: "data", Backup: "postgres"}, {Path: "/b", Kind: "data", Backup: "postgres"}}}}}, "at most one"},
+		// Revision 17's engines: a data folder, backup postgres or none, and no cache.
+		"engine default backup":             {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data"}}}}}, "takes the default backup, files"},
+		"sqlite on an engine":               {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "redis:7", Storage: []Storage{{Path: "/data", Kind: "data", Backup: "sqlite"}}}}}, "has backup: sqlite"},
+		"an engine without data":            {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "redis:7"}}}, "declares its data folder"},
+		"a cache on an engine":              {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "redis:7", Storage: []Storage{{Path: "/data", Kind: "data", Backup: "none"}, {Path: "/c", Kind: "cache"}}}}}, "is a cache folder"},
+		"postgres folder needs POSTGRES_DB": {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "ghcr.io/x/postgres:14", Storage: []Storage{{Path: "/d", Kind: "data", Backup: "postgres"}}}}}, "sets POSTGRES_DB"},
+		"relax no_health":                   {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Relax: []string{"no_health"}}}}, "relax no_health is not root or writable_root"},
+		"card in readers":                   {File{Name: "a", Routes: []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson, ReaderCard}}}}, "card is never written in readers"},
+		"a card page on a folder":           {File{Name: "a", Routes: []Route{{Path: "/c/**", Methods: []string{"GET"}, Who: WhoUser, CardPage: "Card"}}}, "a card page is an address"},
+		"a card page for a plain role":      {File{Name: "a", Roles: []Role{{Name: "admin"}}, Routes: []Route{{Path: "/c", Methods: []string{"GET"}, Who: "admin", CardPage: "Card"}}}, "a card page is an address"},
+		"a card role without a page":        {File{Name: "a", Roles: []Role{{Name: "porter", Card: true}}, Routes: route}, "declares a card page"},
+		"an outbound port":                  {File{Name: "a", Routes: route, Outbound: []Outbound{{Host: "smtp.example.org:587"}}}, "names a port"},
+		"capabilities without root":         {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Capabilities: []string{"CHOWN"}}}}, "needs relax: [root]"},
+		"a capability outside seven":        {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Relax: []string{"root"}, Capabilities: []string{"DAC_READ_SEARCH"}}}}, "not one of the seven"},
+		"web capabilities without root":     {File{Name: "a", Routes: route, Capabilities: []string{"SETUID"}}, "capabilities: capabilities needs relax: [root]"},
+		"relax on image app":                {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Relax: []string{"root"}}}}, "image: app"},
+		"POSTGRES_DB of 35 characters":      {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": strings.Repeat("a", 35)}}}}, "at most 34 characters"},
+		"a service named files":             {File{Name: "a", Routes: route, Services: []Service{{Name: "files", Image: "img:1", Health: hc}}}, "a name the platform keeps"},
+		"a service named app":               {File{Name: "a", Routes: route, Services: []Service{{Name: "app", Image: "img:1", Health: hc}}}, "a name the platform keeps"},
+		"-- in a service's name":            {File{Name: "a", Routes: route, Services: []Service{{Name: "db--x", Image: "img:1", Health: hc}}}, "the name holds --"},
+		"a copy named deploy-":              {File{Name: "deploy-notes", Routes: route}, "begins deploy-"},
+		"a copy named egress-":              {File{Name: "egress-x", Routes: route}, "begins egress-"},
+		"a copy named caddy":                {File{Name: "caddy", Routes: route}, "keeps for its own containers"},
+		"files on mariadb":                  {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: hc, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "files"}}}}}, "is a known database engine"},
+		"files on bitnami redis":            {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7@sha256:00", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files"}}}}}, "is a known database engine"},
+		"files on library postgres":         {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "library/postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "is a known database engine"},
+		"storage on image app":              {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "image: app"},
 	} {
 		probs := c.f.check()
 		if !strings.Contains(strings.Join(probs, "\n"), c.want) {
@@ -348,7 +372,7 @@ func TestRevision11FileRules(t *testing.T) {
 	// platform setting may not.
 	proxy := File{Name: "a", Routes: route,
 		Run:      &Run{Environment: map[string]string{"TRUSTED": "${BACKBAR_PROXY_ADDRESS}"}},
-		Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "GF_AUTH_PROXY_WHITELIST": "${BACKBAR_PROXY_ADDRESS}"}}}}
+		Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "GF_AUTH_PROXY_WHITELIST": "${BACKBAR_PROXY_ADDRESS}"}, Storage: pgData}}}
 	if probs := proxy.check(); len(probs) != 0 {
 		t.Errorf("${BACKBAR_PROXY_ADDRESS} in run and a service: %v", probs)
 	}
@@ -369,37 +393,34 @@ func TestRevision11FileRules(t *testing.T) {
 	}
 	// A POSTGRES_DB of 34 characters, and names beside the kept ones.
 	edge := File{Name: "deployer", Routes: route, Services: []Service{{Name: "files-store", Image: "img:1", Health: hc},
-		{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": strings.Repeat("a", 34)}}}}
+		{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": strings.Repeat("a", 34)}, Storage: pgData}}}
 	if probs := edge.check(); len(probs) != 0 {
 		t.Errorf("names beside the kept ones: %v", probs)
 	}
-	// What revision 16 accepts: files with database: false on a service,
-	// one postgres folder, and the web service and a service keeping some
-	// of the seven capabilities as root.
-	fine := File{Name: "a", Routes: route, Relax: []string{"root"}, Capabilities: []string{"CHOWN", "SETUID", "SETGID"},
+	// What revision 17 accepts: a service's data folder with the default
+	// backup, sqlite on a service, an engine backed up by postgres or none,
+	// a service with no health, a card role with its card page, and the web
+	// service and a service keeping some of the seven capabilities as root.
+	fine := File{Name: "a", Relax: []string{"root"}, Capabilities: []string{"CHOWN", "SETUID", "SETGID"},
+		Roles: []Role{{Name: "porter", Card: true}},
+		Routes: []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson}},
+			{Path: "/card", Methods: []string{"GET"}, Who: "porter", Readers: []string{ReaderPerson}, CardPage: "Porter card"}},
+		Outbound: []Outbound{{Host: "api.example.org"}},
 		Services: []Service{
-			{Name: "store", Image: "img:1", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files", Database: &no}}},
+			{Name: "store", Image: "img:1", Storage: []Storage{{Path: "/data", Kind: "data"}}},
+			{Name: "lite", Image: "img:3", Storage: []Storage{{Path: "/db", Kind: "data", Backup: "sqlite"}}},
 			{Name: "db", Image: "postgres:16", Environment: pg, Storage: []Storage{{Path: "/var/lib/postgresql/data", Kind: "data", Backup: "postgres"}}},
-			{Name: "prod", Image: "img:2", Health: hc, Relax: []string{"root", "no_health"}, Capabilities: []string{"DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"}},
+			{Name: "cache", Image: "redis:7", Storage: []Storage{{Path: "/data", Kind: "data", Backup: "none"}}},
+			{Name: "prod", Image: "img:2", Relax: []string{"root", "writable_root"}, Capabilities: []string{"DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"}},
 		}}
 	if probs := fine.check(); len(probs) != 0 {
-		t.Errorf("revision 16's accepted storage and capabilities: %v", probs)
+		t.Errorf("revision 17's accepted storage, cards and capabilities: %v", probs)
 	}
-	// A service's health is required, except for postgres, once the schema
-	// lets a service declare one.
-	defer func(v bool) { requireServiceHealth = v }(requireServiceHealth)
-	requireServiceHealth = true
-	for image, want := range map[string]bool{"postgres:16-alpine": false, "docker.io/library/postgres@sha256:00": false, "redis:7": true, "app": true, "example.org/postgres-tools:1": true} {
-		f := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: image}}}
-		if got := strings.Contains(strings.Join(f.check(), "\n"), "health is required"); got != want {
-			t.Errorf("image %s: health required %v, want %v", image, got, want)
-		}
+	if got := (Storage{Kind: "data"}).BackupMethod(); got != "files" {
+		t.Errorf("a data folder's default backup is %q, want files", got)
 	}
-	// A service that relaxes no_health needs none (A5); Machine checks the
-	// grant.
-	f := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "redis:7", Relax: []string{"no_health"}}}}
-	if probs := f.check(); strings.Contains(strings.Join(probs, "\n"), "health is required") {
-		t.Errorf("relax no_health: %v", probs)
+	if got := (Site{}).PortOrDefault(); got != 8080 {
+		t.Errorf("the default port is %d, want 8080", got)
 	}
 }
 

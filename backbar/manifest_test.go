@@ -49,10 +49,13 @@ func TestManifestFromEveryValidExample(t *testing.T) {
 }
 
 func TestManifestCardPagesAndRecords(t *testing.T) {
+	if SchemaCommit == stalePin {
+		t.Skip("revision 16's schema requires card in a card page's readers, which revision 17 refuses")
+	}
 	f, err := parse(t, `roles: [{ name: oncall, label: On call, card: true }]
 routes:
   - { path: /, methods: [GET], who: user }
-  - { path: /today, methods: [GET], who: oncall, readers: [person, card], card_page: "Today's list" }
+  - { path: /today, methods: [GET], who: oncall, card_page: "Today's list" }
 circuit:
   records:
     - { table: notes, label: Notes, owner: owner_email, read: private, change: private }

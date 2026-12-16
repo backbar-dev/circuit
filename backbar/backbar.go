@@ -93,24 +93,6 @@ var schemas = func() (s struct {
 	return s
 }()
 
-// requireServiceHealth is true when the vendored schema lets a service
-// declare health (A5). The copy pinned at SchemaCommit carries revision 11,
-// so it is true, and a service whose image is not postgres must declare
-// one. The check reads the schema so that the rule and the copy cannot
-// disagree.
-var requireServiceHealth = func() bool {
-	var doc struct {
-		Defs struct {
-			Service struct {
-				Properties map[string]json.RawMessage `json:"properties"`
-			} `json:"service"`
-		} `json:"$defs"`
-	}
-	_ = json.Unmarshal(schemaJSON, &doc)
-	_, ok := doc.Defs.Service.Properties["health"]
-	return ok
-}()
-
 // Who values that are not role names (A2.3).
 const (
 	WhoUser     = "user"
@@ -158,9 +140,25 @@ type File struct {
 
 // Site is where the app is served.
 type Site struct {
-	Subdomain string  `json:"subdomain"`
-	Port      int     `json:"port"`
-	Health    *Health `json:"health,omitempty"`
+	// Port is optional, and 8080 when absent (A2.1); PortOrDefault gives
+	// the port the app listens on. A copy's subdomain is the tool's, in the
+	// decisions file, and never written here (revision 17).
+	Port int `json:"port,omitempty"`
+	// Health is optional. When it is absent, Docker runs no check, and the
+	// deploy waits until a request for / from the proxy answers below 500
+	// (A2.1, round 19).
+	Health *Health `json:"health,omitempty"`
+}
+
+// DefaultPort is site.port when the file leaves it out (A2.1).
+const DefaultPort = 8080
+
+// PortOrDefault is the port the app listens on: site.port, or 8080.
+func (s Site) PortOrDefault() int {
+	if s.Port == 0 {
+		return DefaultPort
+	}
+	return s.Port
 }
 
 // Health is the container's health check.
@@ -184,14 +182,26 @@ type Data struct {
 
 // Storage is one folder the app writes.
 type Storage struct {
-	Path   string `json:"path"`
-	Kind   string `json:"kind"`
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+	// Backup is optional on a data folder, and files when absent (A2.2);
+	// BackupMethod gives the method that applies.
 	Backup string `json:"backup,omitempty"`
 	Size   string `json:"size,omitempty"`
-	// Database is accepted only as false, on a data folder of a service
-	// with its own image that uses backup: files, where the author states
-	// that the folder holds no database (A2.2).
-	Database *bool `json:"database,omitempty"`
+}
+
+// BackupMethod is the method that backs a data folder up: its backup, or
+// files, the default, which copies SQLite databases through SQLite's online
+// backup and every other file as it stands (A2.2). A cache or temp folder
+// has none.
+func (st Storage) BackupMethod() string {
+	switch {
+	case st.Kind != "data":
+		return ""
+	case st.Backup == "":
+		return "files"
+	}
+	return st.Backup
 }
 
 // Role is one role beyond user.
@@ -279,12 +289,12 @@ type Service struct {
 	Storage     []Storage         `json:"storage,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
 	Memory      string            `json:"memory,omitempty"`
-	// Health is the service's own check, required except for an image
-	// whose repository is postgres, or a service that relaxes no_health
-	// (A5).
+	// Health is the service's own check, and optional: Machine writes
+	// pg_isready for an image whose repository is postgres, and Docker runs
+	// no check on any other service that leaves it out (A5).
 	Health *ServiceHealth `json:"health,omitempty"`
-	// Relax lists the protections the service goes without: root,
-	// writable_root and no_health. Capabilities lists the Linux
+	// Relax lists the protections the service goes without: root and
+	// writable_root. Capabilities lists the Linux
 	// capabilities it keeps, from seven, and needs root. Each needs a
 	// grant in the decisions file, which Machine checks (A5).
 	Relax        []string `json:"relax,omitempty"`
@@ -307,6 +317,11 @@ var keptCapabilities = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KI
 // capabilityProblems checks one container's relax and capabilities (A5).
 func capabilityProblems(where string, relax, caps []string) []string {
 	var out []string
+	for _, r := range relax {
+		if r != "root" && r != "writable_root" {
+			out = append(out, fmt.Sprintf("%s: relax %s is not root or writable_root (A2.3)", where, r))
+		}
+	}
 	for _, c := range caps {
 		if !slices.Contains(keptCapabilities, c) {
 			out = append(out, fmt.Sprintf("%s: capability %s is not one of the seven a container may keep, %s (A5)", where, c, strings.Join(keptCapabilities, ", ")))
@@ -706,13 +721,33 @@ func (f *File) check() []string {
 			}
 		}
 		if !r.Admits(ReaderPerson) {
-			bad("routes[%d] (%s): readers must include person, and network and card add kinds of reader to the people the route admits (A3)", i, r.Path)
+			bad("routes[%d] (%s): readers must include person, and network adds network readers to the people the route admits (A3)", i, r.Path)
 		}
-		if r.Admits(ReaderCard) && r.Who != WhoUser && !roles[r.Who].Card {
-			bad("routes[%d] (%s): a route that admits card readers must be for user or for a role with card: true, not %s", i, r.Path, r.Who)
+		if slices.Contains(r.Readers, ReaderCard) {
+			bad("routes[%d] (%s): card is never written in readers; mark the role card: true and declare a card page, and Machine adds card to the routes of that role and of user (A3)", i, r.Path)
 		}
-		if (r.Who == WhoPublic || r.Who == WhoWebhook || r.Who == WhoPlatform) && (r.Admits(ReaderNetwork) || r.Admits(ReaderCard)) {
+		if (r.Who == WhoPublic || r.Who == WhoWebhook || r.Who == WhoPlatform) && r.Admits(ReaderNetwork) {
 			bad("routes[%d] (%s): a %s route names no readers", i, r.Path, r.Who)
+		}
+		if r.CardPage != "" {
+			methods := slices.Clone(r.Methods)
+			if shapeOf(r.Path) != shapeAddress || len(methods) != 1 || methods[0] != "GET" || r.Who != WhoUser && !roles[r.Who].Card {
+				bad("routes[%d] (%s): a card page is an address whose methods are exactly [GET], for user or for a role with card: true (A3)", i, r.Path)
+			}
+		}
+	}
+	cardPages := false
+	for _, r := range f.Routes {
+		cardPages = cardPages || r.CardPage != ""
+	}
+	for _, r := range f.Roles {
+		if r.Card && !cardPages {
+			bad("roles: %s has card: true, and a card can be made only for an app that declares a card page (A3)", r.Name)
+		}
+	}
+	for _, o := range f.Outbound {
+		if strings.Contains(o.Host, ":") {
+			bad("outbound: %s names a port, and an outbound host has none; mail goes through email alone (A2.6)", o.Host)
 		}
 	}
 	probs = append(probs, checkPatterns(f.Routes)...)
@@ -761,14 +796,15 @@ func (f *File) check() []string {
 		if p := memoryProblem(s.Memory); p != "" {
 			bad("%s: memory %s", where, p)
 		}
-		if requireServiceHealth && s.Health == nil && !postgresImage(s.Image) && !s.relaxes("no_health") {
-			bad("%s: health is required for every service whose image is not postgres, unless the service relaxes no_health (A5)", where)
+		usesPostgres := false
+		for _, st := range s.Storage {
+			usesPostgres = usesPostgres || st.Backup == "postgres"
 		}
-		if postgresImage(s.Image) {
+		if postgresImage(s.Image) || usesPostgres {
 			db, ok := s.Environment["POSTGRES_DB"]
 			switch {
 			case !ok:
-				bad("%s: a PostgreSQL service sets POSTGRES_DB, because a restore into the default database fails while the server holds it (A5)", where)
+				bad("%s: a PostgreSQL service sets POSTGRES_DB, the database the backup dumps, because a restore into the default database fails while the server holds it (A2.2, A5)", where)
 			case !postgresDBRe.MatchString(db) || db == "postgres" || db == "template0" || db == "template1":
 				bad("%s: POSTGRES_DB %q must be a plain name of at most 34 characters, and not postgres, template0 or template1 (A5)", where, db)
 			}
@@ -779,21 +815,28 @@ func (f *File) check() []string {
 		for _, p := range capabilityProblems(where, s.Relax, s.Capabilities) {
 			bad("%s", p)
 		}
-		postgresFolders := 0
+		postgresFolders, dataFolders := 0, 0
+		engine := s.ownImage() && databaseEngine(s.Image)
 		for _, st := range s.Storage {
-			switch {
-			case st.Backup == "postgres":
+			if st.Kind == "data" {
+				dataFolders++
+			}
+			if st.Backup == "postgres" {
 				postgresFolders++
-			case st.Backup == "sqlite" && s.ownImage():
-				bad("%s: %s has backup: sqlite, which is for the app's own SQLite files, not a service with its own image (A2.2)", where, st.Path)
-			case st.Backup == "files" && databaseEngine(s.Image):
-				bad("%s: %s has backup: files, and the image %s is a known database engine, whose files cannot be copied safely while it runs, so database: false is refused; use postgres where it applies, or none with its grant (A2.2)", where, st.Path, imageRepo(s.Image))
-			case st.Backup == "files" && s.ownImage() && (st.Database == nil || *st.Database):
-				bad("%s: %s has backup: files, which on a service with its own image needs database: false, by which the author states that the folder holds no database (A2.2)", where, st.Path)
 			}
-			if st.Database != nil && (*st.Database || !s.ownImage() || st.Kind != "data" || st.Backup != "files") {
-				bad("%s: %s declares database, which is allowed only as false, on a data folder of a service with its own image that uses backup: files (A2.2)", where, st.Path)
+			switch m := st.BackupMethod(); {
+			case engine && st.Kind == "cache":
+				bad("%s: %s is a cache folder, and the image %s is a known database engine, which keeps its data in a data folder with backup: postgres, or none with its grant (A2.2)", where, st.Path, imageRepo(s.Image))
+			case engine && (m == "files" || m == "sqlite"):
+				how := "has backup: " + m
+				if st.Backup == "" {
+					how = "takes the default backup, files"
+				}
+				bad("%s: %s %s, and the image %s is a known database engine, whose files cannot be copied safely while it runs: use postgres where it applies, or none with its grant (A2.2)", where, st.Path, how, imageRepo(s.Image))
 			}
+		}
+		if engine && dataFolders == 0 {
+			bad("%s: the image %s is a known database engine, so the service declares its data folder, with backup: postgres, or none with its grant (A2.2)", where, imageRepo(s.Image))
 		}
 		if postgresFolders > 1 {
 			bad("%s: %d folders have backup: postgres, and a service has at most one (A2.2)", where, postgresFolders)
@@ -803,22 +846,8 @@ func (f *File) check() []string {
 		bad("%s", p)
 	}
 	for _, st := range f.Storage {
-		if st.Database != nil {
-			bad("storage %s: database is allowed only on a data folder of a service with its own image (A2.2)", st.Path)
-		}
-	}
-	if requireServiceHealth { // revision 11's schema names each service's image
-		for _, st := range f.Storage {
-			if st.Backup == "postgres" {
-				bad("storage %s: backup: %s is for a database service's data folder, not the app's own (A2.2)", st.Path, st.Backup)
-			}
-		}
-		for _, sv := range f.Services {
-			for _, st := range sv.Storage {
-				if st.Backup == "postgres" && !postgresImage(sv.Image) {
-					bad("services %s: %s has backup: postgres, but the service's image is not postgres (A2.2)", sv.Name, st.Path)
-				}
-			}
+		if st.Backup == "postgres" {
+			bad("storage %s: backup: postgres is for a PostgreSQL service's data folder, not the app's own (A2.2)", st.Path)
 		}
 	}
 	return probs
@@ -830,6 +859,32 @@ var allMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 // MaxRoutes is the most routes a file may declare. The rules compare every
 // pair of patterns, and 512 is far beyond any app's need.
 const MaxRoutes = 512
+
+// checkWebhooks refuses a webhook on a folder, because a webhook is an
+// address matched by its exact spelling (revision 17), and a webhook inside
+// a folder for anyone but public, because a webhook sits only in a public
+// folder or outside every folder (round 19).
+func checkWebhooks(routes []Route) []string {
+	var probs []string
+	for _, w := range routes {
+		if w.Who != WhoWebhook {
+			continue
+		}
+		if shapeOf(w.Path) == shapeFolder {
+			probs = append(probs, fmt.Sprintf("%s: a webhook is an address, never a folder, because it answers only to its exact spelling (A3)", w.Path))
+			continue
+		}
+		seen := map[string]bool{}
+		for _, f := range routes {
+			if shapeOf(f.Path) != shapeFolder || f.Who == WhoPublic || !containsWritten(f.Path, w.Path) || seen[f.Path] {
+				continue
+			}
+			seen[f.Path] = true
+			probs = append(probs, fmt.Sprintf("%s (who webhook) lies inside %s (who %s), and a webhook sits only in a public folder or outside every folder: declare the webhook outside %s, such as under /hooks/ (A3)", w.Path, f.Path, f.Who, f.Path))
+		}
+	}
+	return probs
+}
 
 // checkPatterns applies A3's rules on patterns, which compare routes with
 // each other (revision 16):
@@ -879,6 +934,7 @@ func checkPatterns(routes []Route) []string {
 			bad("%v", err)
 		}
 	}
+	probs = append(probs, checkWebhooks(routes)...)
 	if len(probs) == 0 {
 		probs = checkRules(routes, admitsEvery)
 	}

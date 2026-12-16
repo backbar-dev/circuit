@@ -30,7 +30,7 @@ var ruleCases = []struct {
 	// Round 12's H1 to H3, and round 11's F1 and G1, as folders.
 	{"sfxrep", []Route{rt("/", get, "public"), rt("/report", getPost, "user"), rt("/report.json", get, "admin")}, []int{2}},
 	{"sfxovr", []Route{rt("/", get, "public"), rt("/report", post, "user"), rt("/report.json", []string{"GET", "DELETE"}, "admin")}, []int{2}},
-	{"hookovr", []Route{rt("/", get, "public"), rt("/notes/**", post, "webhook"), rt("/notes/**", []string{"GET", "DELETE"}, "admin")}, []int{3}},
+	{"hookovr", []Route{rt("/", get, "public"), rt("/notes", post, "webhook"), rt("/notes", []string{"GET", "DELETE"}, "admin")}, []int{3}},
 	{"g1", []Route{rt("/notes/**", post, "user"), rt("/notes/**", get, "admin")}, []int{3}},
 	{"f1", []Route{rt("/notes/a", post, "user"), rt("/notes/**", []string{"DELETE"}, "admin")}, []int{3}},
 	// A2.4's example: approval for managers is a folder of its own.
@@ -50,8 +50,12 @@ var ruleCases = []struct {
 	{"public feeds inside user", []Route{rt("/**", get, "user"), rt("/calendar/feeds/**", get, "public")}, nil},
 	{"network readers inside user", []Route{rt("/**", get, "user"), rt("/board/**", get, "user", "person", "network")}, nil},
 	// Two nested routes neither of which admits everyone the other admits.
-	{"user address inside webhook folder", []Route{rt("/hooks/**", post, "webhook"), rt("/hooks/r-1", get, "user")}, []int{1}},
-	{"webhook address inside admin folder", []Route{rt("/admin/**", getPost, "admin"), rt("/admin/hook", post, "webhook")}, []int{1, 3}},
+	// A webhook is a public route with a check (revision 17).
+	{"webhook beside a user address", []Route{rt("/hooks/mail", get, "user"), rt("/hooks/mail", post, "webhook")}, []int{3}},
+	{"webhook stem with a user address", []Route{rt("/report", get, "user"), rt("/report.json", post, "webhook")}, []int{2}},
+	// Rule 4: an opening contains no route.
+	{"an opening contains an address", []Route{rt("/admin/**", get, "admin"), rt("/admin/team/**", get, "user"), rt("/admin/team/x", get, "user")}, []int{4}},
+	{"a public opening contains an address", []Route{rt("/**", get, "user"), rt("/static/**", get, "public"), rt("/static/a", get, "public")}, []int{4}},
 	{"editor folder inside admin folder", []Route{rt("/admin/**", get, "admin"), rt("/admin/edit/**", get, "editor")}, []int{1}},
 	// Rule 4 (round 17): an opening may not lie inside a looser opening.
 	{"user folder inside a public opening", []Route{rt("/admin/**", get, "admin"), rt("/admin/pub/**", get, "public"), rt("/admin/pub/team/**", get, "user")}, []int{4}},
@@ -94,9 +98,31 @@ func TestRules(t *testing.T) {
 // Two nested routes neither of which admits everyone the other admits get
 // a message of their own, which says why no spelling can be given to either.
 func TestNeitherAdmitsTheOther(t *testing.T) {
-	probs := checkRules([]Route{rt("/hooks/**", post, "webhook"), rt("/hooks/r-1", get, "user")}, admitsEvery)
+	probs := checkRules([]Route{rt("/team/**", get, "admin"), rt("/team/r-1", get, "porter")}, admitsEvery)
 	if len(probs) != 1 || !strings.Contains(probs[0], "neither admits everyone the other admits") {
-		t.Errorf("a user address inside a webhook folder: %v", probs)
+		t.Errorf("a porter address inside an admin folder: %v", probs)
+	}
+}
+
+// A webhook is an address, and sits only in a public folder or outside
+// every folder (revision 17, round 19). The verdicts are render17.py's.
+func TestWebhookPlacement(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		routes []Route
+		want   string
+	}{
+		{"a webhook folder", []Route{rt("/hooks/**", post, "webhook")}, "a webhook is an address, never a folder"},
+		{"inside an admin folder", []Route{rt("/admin/**", getPost, "admin"), rt("/admin/hook", post, "webhook")}, "lies inside /admin/** (who admin)"},
+		{"inside the user root", []Route{rt("/**", get, "user"), rt("/hooks/mail", post, "webhook")}, "lies inside /** (who user)"},
+		{"in a public folder inside the user root", []Route{rt("/**", get, "user"), rt("/hooks/**", get, "public"), rt("/hooks/mail", post, "webhook")}, "lies inside /** (who user)"},
+		{"outside every folder", []Route{rt("/", get, "user"), rt("/hooks/mail", post, "webhook")}, ""},
+		{"in a public folder", []Route{rt("/", get, "user"), rt("/hooks/**", get, "public"), rt("/hooks/mail", post, "webhook")}, ""},
+	} {
+		got := strings.Join(checkPatterns(append([]Route(nil), c.routes...)), "\n")
+		if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
@@ -255,22 +281,17 @@ func TestWebhookChecks(t *testing.T) {
 		r.check = check
 		return r
 	}
-	gp := []string{"GET", "POST"}
 	const header = "header:X-Hook-Token\x00S"
 	for _, c := range []struct {
 		name           string
 		routes         []Route
 		given, unknown []int
 	}{
-		// An address inside a webhook folder is an opening when the two
-		// share a check, so the POST names nothing the folder's GET keeps.
-		{"L1 case 1, header checks", []Route{hook("/hooks/**", gp, header), hook("/hooks/mail", post, header)}, nil, nil},
 		{"L1 case 2, check: app", []Route{hook("/hooks", post, "app"), hook("/hooks.json", post, "app")}, nil, nil},
 		{"stem siblings, header checks", []Route{hook("/hooks", post, header), hook("/hooks.json", post, header)}, []int{2}, nil},
-		{"folder and address, check: app", []Route{hook("/hooks/**", gp, "app"), hook("/hooks/mail", post, "app")}, nil, nil},
-		// Different headers on a folder and an address inside it: neither
+		// Two headers on one address: a webhook counts as public, so each
 		// admits the other's senders.
-		{"folder and address, two headers", []Route{hook("/hooks/**", gp, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, []int{1, 3}, nil},
+		{"one address, two headers", []Route{hook("/hooks/mail", []string{"GET"}, "header:X-A"), hook("/hooks/mail", post, "header:X-B")}, nil, nil},
 	} {
 		if got := rulesOf(checkRules(append([]Route(nil), c.routes...), admitsEvery)); fmt.Sprint(got) != fmt.Sprint(c.given) {
 			t.Errorf("%s, checks given: rules %v, want %v", c.name, got, c.given)

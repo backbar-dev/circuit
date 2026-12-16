@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// The route rules of revision 16 (A3).
+// The route rules of revision 17 (A3).
 //
 // A pattern is an address, of literal segments, or a folder, of literal
 // segments then /**; version 1 has no wildcard routes. A request's owner is
@@ -27,11 +27,15 @@ import (
 //  3. A route that allows POST admits no more than any route on its
 //     pattern, or on a folder that contains it, which allows another
 //     method.
-//  4. An opening may not lie inside a looser opening. An opening answers
-//     only to its exact spelling, and its loose spellings fall to the route
-//     around it, which must therefore be stricter (round 17).
+//  4. An opening contains no route. An opening answers only to its exact
+//     spelling, so a route inside an opening folder would see its own loose
+//     spellings answered by the opening (revision 17).
 //
-// This file ports the file check of the bench's render16.py, which is the
+// A webhook is a public route with a check: its pattern is an address, and
+// the rules count it as public wherever one route is asked to admit
+// everyone another admits.
+//
+// This file ports the file check of the bench's render17.py, which is the
 // reference.
 
 // MaxSegments is the most segments a pattern may have (A3).
@@ -57,7 +61,7 @@ const (
 	shapeOther   = "other"
 )
 
-// shapeOf is a pattern's shape (render16.py's kind).
+// shapeOf is a pattern's shape (render17.py's kind).
 func shapeOf(p string) string {
 	ss := segsOf(p)
 	literal := func(ss []string) bool {
@@ -174,20 +178,29 @@ func expandMethods(ms []string) map[string]bool {
 }
 
 // admitsEvery reports whether route a admits every request that route b
-// admits (A3): a is public; or b is platform; or a has b's who, at least
-// b's readers and the same check; or a is for user, b is for a role, and a
-// has at least b's readers. Checks are compared as render16.py's
-// admits_all compares them, raw (see webhookCheck).
+// admits (A3), with a webhook counted as public, because a webhook is a
+// public route with a check (revision 17, render17.py's adm): a is public;
+// or b is platform; or a has b's who and at least b's readers; or a is for
+// user, b is for a role, and a has at least b's readers.
 func admitsEvery(a, b *Route) bool {
+	aw, bw := publicWho(a.Who), publicWho(b.Who)
 	switch {
-	case b.Who == WhoPlatform || a.Who == WhoPublic:
+	case bw == WhoPlatform || aw == WhoPublic:
 		return true
-	case a.Who == WhoPlatform:
+	case aw == WhoPlatform:
 		return false
-	case a.Who == b.Who:
-		return superset(a.Readers, b.Readers) && webhookCheck(a) == webhookCheck(b)
+	case aw == bw:
+		return superset(a.Readers, b.Readers)
 	}
-	return a.Who == WhoUser && b.Who != WhoPublic && b.Who != WhoWebhook && b.Who != WhoUser && superset(a.Readers, b.Readers)
+	return aw == WhoUser && bw != WhoPublic && bw != WhoUser && superset(a.Readers, b.Readers)
+}
+
+// publicWho is who, with webhook read as public.
+func publicWho(who string) string {
+	if who == WhoWebhook {
+		return WhoPublic
+	}
+	return who
 }
 
 // webhookCheck is a route's check as the rules compare it. A route that is
@@ -230,7 +243,7 @@ func superset(a, b []string) bool {
 }
 
 // ruleOf is a route's who, readers and check, which rules 1 and 2 compare
-// (render16.py's req). A header check is compared together with its path,
+// (render17.py's req). A header check is compared together with its path,
 // because each grant holds its own secret; check: app is compared alone.
 func ruleOf(r *Route) string {
 	rd := append([]string(nil), r.Readers...)
@@ -356,7 +369,7 @@ func candidates(ms []segMatcher) []string {
 }
 
 // canNameSamePath reports whether patterns p and q can name the same path
-// (render16.py's overlap): segment by segment, a literal meets an equal
+// (render17.py's overlap): segment by segment, a literal meets an equal
 // literal in any case and /** any rest, with final segments compared by
 // stem.
 func canNameSamePath(p, q string) bool {
@@ -531,31 +544,21 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 			}
 		}
 	}
-	// Rule 4, once the other rules pass: an opening r may not lie inside
-	// an opening c that admits everyone r admits and more.
+	// Rule 4, once the other rules pass: an opening contains no route. An
+	// opening answers only to its exact spelling, so a route declared inside
+	// an opening folder would see its own loose spellings answered by the
+	// opening (revision 17).
 	if len(probs) == 0 {
-		known := map[int]bool{}
-		opening := func(i int) bool {
-			v, ok := known[i]
-			if !ok {
-				v = isOpening(routes, i)
-				known[i] = v
-			}
-			return v
-		}
 		for i := range routes {
-			r := &routes[i]
+			o := &routes[i]
+			if shapeOf(o.Path) != shapeFolder || !isOpening(routes, i) {
+				continue
+			}
 			for j := range routes {
-				c := &routes[j]
-				if i == j || c.Path == r.Path || !containsWritten(c.Path, r.Path) {
-					continue
-				}
-				if ruleOf(c) == ruleOf(r) || !admitsEvery(c, r) || admitsEvery(r, c) {
-					continue
-				}
-				if opening(i) && opening(j) {
-					add(fmt.Sprintf("%s (who %s) is an opening inside the looser opening %s (who %s), and an opening may not lie inside a looser opening, because its loose spellings fall to the route around it: give %s the same who, readers and check as %s, or declare it outside %s (A3, rule 4)",
-						r.Path, r.Who, c.Path, c.Who, r.Path, c.Path, c.Path))
+				r := &routes[j]
+				if r.Path != o.Path && containsWritten(o.Path, r.Path) {
+					add(fmt.Sprintf("%s (who %s) lies inside the opening %s (who %s), and an opening contains no route, because a route inside it would see its own loose spellings answered by the opening: declare %s outside %s, or give %s the rule of the folder around it (A3, rule 4)",
+						r.Path, r.Who, o.Path, o.Who, r.Path, o.Path, o.Path))
 				}
 			}
 		}
@@ -565,7 +568,7 @@ func checkRules(routes []Route, admits func(a, b *Route) bool) []string {
 
 // isOpening reports whether routes[i] admits someone that a route on its
 // pattern, or on a folder that contains it as written, does not admit
-// (render16.py's is_opening).
+// (render17.py's is_opening).
 func isOpening(routes []Route, i int) bool {
 	r := &routes[i]
 	for j := range routes {

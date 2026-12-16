@@ -1,10 +1,6 @@
 package backbar
 
-import (
-	"strings"
-
-	"github.com/backbar-dev/circuit/manifest"
-)
+import "github.com/backbar-dev/circuit/manifest"
 
 // Manifest returns the declaration as a manifest.Manifest, the type the rest
 // of the kit reads (egress, ownership, declaration, testkit and the
@@ -14,10 +10,13 @@ import (
 // The keys map as follows:
 //
 //	name, title                  Name, Title
-//	site.subdomain, site.port    Subdomain, Port
+//	name                         Subdomain: a copy's subdomain is
+//	                             the tool's, and its default is the
+//	                             copy's name (A12), so a standalone
+//	                             build serves <name>.{$DOMAIN}
+//	site.port                    Port, 8080 when absent
 //	data.class                   DataClass
-//	outbound[]                   Outbound, without a mail port: the egress
-//	                             client reaches HTTPS hosts only
+//	outbound[]                   Outbound
 //	email.purpose                Email.Purpose
 //	roles[]                      Roles
 //	routes[] with who: webhook   Webhooks, by path
@@ -33,16 +32,13 @@ func (f *File) Manifest() (*manifest.Manifest, error) {
 	m := manifest.Manifest{
 		Name:      f.Name,
 		Title:     f.Title,
-		Subdomain: f.Site.Subdomain,
-		Port:      f.Site.Port,
+		Subdomain: f.Name,
+		Port:      f.Site.PortOrDefault(),
 		DataClass: manifest.DataClass(f.Data.Class),
 		Records:   f.Circuit.Records,
 		Libraries: f.Circuit.Libraries,
 	}
 	for _, o := range f.Outbound {
-		if strings.Contains(o.Host, ":") {
-			continue
-		}
 		m.Outbound = append(m.Outbound, manifest.Outbound{Host: o.Host, Purpose: o.Purpose})
 	}
 	if f.Email != nil {
