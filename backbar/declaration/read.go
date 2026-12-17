@@ -156,7 +156,7 @@ func nodeValue(n *yaml.Node) (any, error) {
 	if n.Anchor != "" {
 		return nil, fmt.Errorf("%s: it uses a YAML anchor or alias; write each value out in full", where())
 	}
-	if n.Style&yaml.TaggedStyle != 0 {
+	if tagged(n) {
 		return nil, fmt.Errorf("%s: it uses the YAML tag %s; write plain values", where(), clip(clean(n.Tag), 40))
 	}
 	switch n.Kind {
@@ -166,6 +166,14 @@ func nodeValue(n *yaml.Node) (any, error) {
 		out := make(map[string]any, len(n.Content)/2)
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
+			// A key is held to the rules of a value: no anchor, alias or
+			// tag, which Machine's reader refuses on a key as on a value.
+			if k.Anchor != "" || k.Kind == yaml.AliasNode {
+				return nil, fmt.Errorf("line %d: it uses a YAML anchor or alias; write each value out in full", k.Line)
+			}
+			if tagged(k) {
+				return nil, fmt.Errorf("line %d: it uses the YAML tag %s; write plain values", k.Line, clip(clean(k.Tag), 40))
+			}
 			if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
 				return nil, fmt.Errorf("line %d: the key %q is not text", k.Line, clip(clean(k.Value), 40))
 			}
@@ -239,6 +247,11 @@ func nodeValue(n *yaml.Node) (any, error) {
 	}
 	return nil, fmt.Errorf("%s: unexpected YAML", where())
 }
+
+// tagged reports whether a node is written with an explicit tag. The
+// non-specific tag ! is not one: yaml.v3 and Machine's PyYAML both read it
+// as no tag at all, and both accept it.
+func tagged(n *yaml.Node) bool { return n.Style&yaml.TaggedStyle != 0 }
 
 var plainInt = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})$`)
 

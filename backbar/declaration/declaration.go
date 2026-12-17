@@ -40,6 +40,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/backbar-dev/circuit/internal/jsonschema"
@@ -215,14 +216,36 @@ type Options struct {
 	// DefaultMemory is the server's default memory ceiling; "" is A8's
 	// 256m.
 	DefaultMemory string
+	// Copy is the copy's name, its folder under apps/ in the server
+	// repository, when the caller knows it. CheckCopy then checks the name,
+	// and that browser.framable does not name the copy itself; with no
+	// name, the second is a question for the server.
+	Copy string
 }
 
 // Check validates backbar.yaml, and with decisions not nil the copy that
 // backbar.yaml and backbar-decisions.yaml make together, as Machine's
-// check_files does. With no decisions file, a form of A4 is refused,
-// because only a third_party grant allows it.
+// check_files does. With no decisions file, it judges the declaration, never
+// a copy: a form of A4 is refused, because only a third_party grant allows
+// it. To judge a copy, which always has a decisions file, call CheckCopy.
 func Check(declaration, decisions []byte, opts ...Options) Report {
 	return check(declaration, decisions, decisions == nil, opts)
+}
+
+// CheckCopy validates a copy, as Machine's check_copy does with the files
+// alone: a copy without a decisions file is refused, because that file
+// says what the server allows the copy.
+func CheckCopy(declaration, decisions []byte, opts ...Options) Report {
+	r := Check(declaration, decisions, opts...)
+	if decisions == nil {
+		copy := "the copy"
+		if len(opts) > 0 && opts[0].Copy != "" {
+			copy = "apps/" + clean(opts[0].Copy)
+		}
+		r.Problems = append(r.Problems, Problem{StagePair, fmt.Sprintf("%s has %s and no %s, which says what this server allows the copy.", copy, FileName, DecisionsName)})
+		r.Server = nil
+	}
+	return r
 }
 
 // CheckFile validates backbar.yaml on its own, as a declaration of any
@@ -263,6 +286,7 @@ func check(declaration, decisions []byte, noDecisions bool, opts []Options) Repo
 	switch {
 	case d != nil && x != nil:
 		add(StagePair, checkPair(d, x, o.DefaultMemory))
+		add(StagePair, checkCopyOffline(x, o.Copy))
 		// The rules read the webhook checks the decisions file grants. A
 		// problem the rules raise from backbar.yaml alone is the file's.
 		alone := map[string]bool{}
@@ -287,7 +311,7 @@ func check(declaration, decisions []byte, noDecisions bool, opts []Options) Repo
 		}
 	}
 	if len(r.Problems) == 0 && d != nil && x != nil {
-		r.Server = serverQuestions(d, x)
+		r.Server = serverQuestions(d, x, o.Copy)
 	}
 	return r
 }
@@ -327,20 +351,65 @@ func readOne(r *Report, name string, b []byte, schema *jsonschema.Schema) map[st
 	return doc
 }
 
+// appName and reservedApp are A2.6's form for a copy's name and the names
+// the platform keeps, as backbarlib's APP_NAME and RESERVED_APP.
+var (
+	appName     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	reservedApp = regexp.MustCompile(`^(auth|auth-.*|caddy|caddy-.*|ci-smoke|deploy-.*|egress-.*)$`)
+)
+
+// checkCopyOffline makes the checks of Machine's check_server that need
+// no server: the subdomain auth belongs to the sign-in service whatever
+// the server holds, and, when the caller names the copy, the copy's name
+// and a framable grant that names the copy itself.
+func checkCopyOffline(x map[string]any, copy string) []string {
+	var out []string
+	if strOf(x["subdomain"]) == "auth" {
+		out = append(out, "The subdomain auth belongs to the sign-in service; choose another.")
+	}
+	if copy == "" {
+		return out
+	}
+	switch {
+	case !appName.MatchString(copy) || strings.HasSuffix(copy, "-") || strings.Contains(copy, "--"):
+		out = append(out, fmt.Sprintf("apps/%s: the folder's name is the copy's name, which must be lower-case letters, digits and -, starting with a letter (A2.6).", clean(copy)))
+	case reservedApp.MatchString(copy):
+		out = append(out, fmt.Sprintf("apps/%s: the name %s belongs to the platform; choose another (A2.6).", copy, copy))
+	}
+	if _, set := x["subdomain"]; !set && copy == "auth" {
+		out = append(out, "The subdomain auth belongs to the sign-in service; choose another.")
+	}
+	for _, c := range framers(x) {
+		if c == copy {
+			out = append(out, fmt.Sprintf("browser.framable names %s, the copy itself; name the other copies that frame it.", c))
+		}
+	}
+	return out
+}
+
+func framers(x map[string]any) []string {
+	return strs(mapOf(mapOf(mapOf(x["grants"])["browser"])["framable"])["copies"])
+}
+
 // serverQuestions are Machine's checks against the server (backbarlib's
 // check_server) that a pair's content raises, and that only the server can
-// answer. Two more of those checks apply to every copy whatever its
-// content, and are left to Machine: the copy's name is its folder's, and
-// its subdomain and container names must be free on the server.
-func serverQuestions(d, x map[string]any) []string {
+// answer: the server's data class, and whether it has each copy that may
+// frame this one. Two more apply to every copy whatever its content, and
+// are left to Machine: the subdomain and the containers' names must be free
+// among the server's other copies. The checks that need no server are
+// checkCopyOffline's.
+func serverQuestions(d, x map[string]any, copy string) []string {
 	var out []string
 	switch cls := strOf(mapOf(d["data"])["class"]); cls {
 	case "personal", "health":
 		out = append(out, fmt.Sprintf("backbar.yaml declares data.class: %s, and only the server can say whether its data class (provision_data_class, A8) allows %s.", cls, cls))
 	}
-	framers := strs(mapOf(mapOf(mapOf(x["grants"])["browser"])["framable"])["copies"])
-	if len(framers) > 0 {
-		out = append(out, fmt.Sprintf("browser.framable names the copies %s, and only the server can say whether it has each of them and whether any is this copy (A2.5).", strings.Join(framers, ", ")))
+	if fs := framers(x); len(fs) > 0 {
+		q := "whether it has each of them"
+		if copy == "" {
+			q += " and whether any is this copy"
+		}
+		out = append(out, fmt.Sprintf("browser.framable names the copies %s, and only the server can say %s (A2.5).", strings.Join(fs, ", "), q))
 	}
 	return out
 }

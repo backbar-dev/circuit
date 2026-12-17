@@ -1,0 +1,102 @@
+[
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\n&k title: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\n!!str title: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\n! title: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\n&k title: Notices\n*k : X\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: 1_0.5\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: 1.0_0\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: 0b1_0\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: 1__0\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: .5_5\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: 1_000.5\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: +0b1\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: 0x_1\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: Notices # c\u2028zzz: 1\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n# c\u2028title: Other\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n# c\u0085title: Other\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n# c\u2029title: Other\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: Notices\u2028extra: x\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: tool\n# A product's web service that starts as root to set up its folders and then\n# steps down to its own user: relax and capabilities at the top level, as a\n# service declares them (A4, A5), granted in the decisions file.\nbackbar: 1\nname: wiki\ntitle: Wiki\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [any], who: user }\nrelax: [root]\ncapabilities: [CHOWN, SETUID, SETGID]\nlogin: own\n",
+"dec": "# check: tool\n# The decisions file for web-root.backbar.yaml. The relax grant names no\n# service, so it is for the web service.\nbackbar-decisions: 1\nimage: ghcr.io/backbar-dev/wiki:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586\ngrants:\n  third_party: { why: \"a wiki product the department already uses\" }\n  relax: [{ relax: [root], capabilities: [SETGID, SETUID, CHOWN], why: \"the image starts as root and steps down to its own user\" }]\nsubdomain: auth\n"
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\n\ufefftitle: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Only the required keys, the health command included: an app for signed-in people that holds no\n# personal information and asks for nothing that needs a grant.\nbackbar: 1\nname: notices\ntitle: Notices\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\ny: 1\n",
+"dec": null
+},
+{
+"decl": "# check: file\n# Every browser use in A2.3, inline script and style, framing, and the\n# smallest memory ceiling, 16m.\nbackbar: 1\nname: charts\ntitle: Charts\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET], who: user }\nbrowser:\n  hosts:\n    - { host: cdn.jsdelivr.net, use: [script, style, font] }\n    - { host: tiles.example.org, use: [image, media] }\n    - { host: api.example.org, use: [connect, form] }\n    - { host: video.example.org, use: [frame] }\n  inline_scripts: true\n  inline_styles: true\n  framable: true\nresources: { memory: 16m }\n",
+"dec": "%YAML 1.2\n---\n# check: file\n# The decisions file for browser.backbar.yaml.\nbackbar-decisions: 1\nimage: ghcr.io/backbar-dev/charts:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586\ngrants:\n  browser:\n    hosts:\n      - { host: cdn.jsdelivr.net, use: [script, style, font], why: \"the charting library\" }\n      - { host: tiles.example.org, use: [image, media], why: \"map tiles\" }\n      - { host: api.example.org, use: [connect, form], why: \"the booking service\" }\n      - { host: video.example.org, use: [frame], why: \"training videos\" }\n    inline_scripts: { why: \"the vendor's widget\" }\n    inline_styles:  { why: \"the vendor's widget\" }\n    framable: { copies: [frontdesk, wardboard], why: \"shown inside the front desk and the ward board\" }\n"
+},
+{
+"decl": "# check: file\n# A public folder inside the site's user folder: each requester's calendar\n# feed is an opening, answered only by its exact spelling (A3).\nbackbar: 1\nname: requests\ntitle: Equipment requests\nsite:\n  port: 8080\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: none }\nroutes:\n  - { path: /**, methods: [GET, POST], who: user }\n  - { path: /calendar/feeds/**, methods: [GET], who: public }\n",
+"dec": "%YAML 1.2\n---\n# check: file\n# The decisions file for calendar-feeds.backbar.yaml.\nbackbar-decisions: 1\nimage: ghcr.io/backbar-dev/requests:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586\ngrants:\n  public: [{ path: /calendar/feeds/**, methods: [GET], why: \"each requester's calendar feed\" }]\n"
+},
+{
+"decl": "# check: file\n# A card page that is an opening: /admin/team for user lies inside /admin/** for admin.\n# The card page is matched by its exact spelling, so /admin/team/ goes to /admin/** (A3).\nbackbar: 1\nname: handover\ntitle: Theatre handover\nsite:\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: personal }\nroles:\n  - { name: admin, label: Administrator }\n  - { name: oncall, label: On call, card: true }\nroutes:\n  - { path: /admin/**, methods: [GET], who: admin }\n  - { path: /admin/team, methods: [GET], who: user, card_page: Team }\n",
+"dec": "%YAML 1.2\n---\n# check: file\n# The decisions file for card-page-opening.backbar.yaml.\nbackbar-decisions: 1\nimage: ghcr.io/backbar-dev/handover:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586\ngrants:\n  data:    { class: personal, why: \"the team on call today\" }\n  readers:\n    card: { why: \"on-call staff open the team page with a card\" }\n"
+},
+{
+"decl": "# check: file\n# An emergency card role and a card page, an address whose methods are\n# exactly [GET], where a scan lands (A3). The author writes no card reader:\n# Machine adds card to the readers of every oncall and user route.\n# card-role-pages.backbar-decisions.yaml grants the card readers.\nbackbar: 1\nname: handover\ntitle: Theatre handover\nsite:\n  health: { command: [CMD, /app/healthcheck] }\ndata: { class: personal }\nroles:\n  - { name: clinician, label: Clinician }\n  - { name: oncall, label: On call, card: true }\nroutes:\n  - { path: /, methods: [GET], who: user }\n  - { path: /today, methods: [GET], who: oncall, card_page: \"Today's list\" }\n  - { path: /today/notes/**, methods: [GET, POST], who: oncall }\n  - { path: /lists/**, methods: [GET, POST], who: clinician }\n",
+"dec": "%YAML 1.2\n---\n# check: file\n# The decisions file for cards.backbar.yaml. Card readers are granted for the\n# copy.\nbackbar-decisions: 1\nimage: ghcr.io/backbar-dev/handover:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586\ngrants:\n  data:    { class: personal, why: \"patients on today's list\" }\n  readers:\n    card: { why: \"on-call staff open today's list with a card\" }\n"
+},
+{
+"decl": "# check: tool\n# The complete example in A2.4. Its setting's default text is a neutral\n# stand-in. complete.backbar-decisions.yaml is\n# the decisions file for this app.\nbackbar: 1\nname: requests\ntitle: Equipment requests\nsite:\n  health: { command: [CMD, /app/requests, healthcheck] }\ndata: { class: personal, retention: 730d }\nstorage:\n  - { path: /data, kind: data, backup: sqlite }\n  - { path: /uploads, kind: data }                  # backed up as files, the default\n  - { path: /tmp, kind: temp, size: 64m }\nroles:\n  - { name: admin, label: Approver }\nroutes:\n  - { path: /, methods: [GET], who: public }\n  - { path: /requests/**, methods: [GET, POST], who: user }\n  - { path: /approvals/**, methods: [GET, POST], who: admin }\n  - { path: /attachments/**, methods: [GET, POST], who: user, max_body: 20m }\n  - { path: /exports/**, methods: [GET], who: admin, download: true }\n  - { path: /calendar/feeds/**, methods: [GET], who: public }\n  - { path: /board, methods: [GET], who: user, readers: [person, network] }\n  - { path: /live, methods: [GET], who: user, websocket: true }\n  - { path: /hooks/mail, methods: [POST], who: webhook }\nbrowser:\n  hosts: [{ host: cdn.jsdelivr.net, use: [script] }]\n  inline_scripts: true\n  framable: true\noutbound: [{ host: api.bom.gov.au, purpose: \"the forecast on the ward board\" }]\nemail: { purpose: \"Tell a requester that the request was answered\" }\ndirectory: [{ group: volunteers }]\nsettings:\n  - { name: SECRET_KEY, secret: true, required: true, purpose: \"signs the app's own cookies\" }\n  - { name: REPORT_FOOTER, secret: false, required: false, default: \"Printed by the equipment store\" }\nresources: { memory: 512m }\ndeploy: { migration: compatible }\n",
+"dec": "# check: tool\n# The decisions file in A7, for the app in complete.backbar.yaml. The digest is\n# a placeholder of the right form.\nbackbar-decisions: 1\nimage: ghcr.io/backbar-dev/requests:main@sha256:59aded4749ee34cfbcf2842851c9c025fa45ba1dc5ef900ed6f82a520fd7da21\nsubdomain: 0o7\n\ngrants:\n  data:     { class: personal, why: \"requesters' names and work addresses\" }\n  public:\n    - { path: /, methods: [GET], why: \"the landing page\" }\n    - { path: /calendar/feeds/**, methods: [GET], why: \"each requester's calendar feed\" }\n  webhooks: [{ path: /hooks/mail, methods: [POST], check: { header: X-Hook-Token }, why: \"delivery receipts\" }]\n  readers:\n    network: { networks: [ward-4], why: \"the ward's wall display\" }   # for the copy, not a route\n  outbound: [{ host: api.bom.gov.au, why: \"the forecast\" }]\n  browser:\n    hosts: [{ host: cdn.jsdelivr.net, use: [script], why: \"the charting library\" }]\n    inline_scripts: { why: \"the vendor's widget\" }\n    framable: { copies: [frontdesk], why: \"shown inside the front desk\" }\n  email:     { why: \"tells a requester the request was answered\" }\n  directory: [{ group: volunteers, why: \"the weekly roster email\" }]\n  max_body:  [{ path: /attachments/**, size: 20m, why: \"photographs of a fault\" }]\n  resources: { memory: 512m, why: \"the PDF export\" }   # a service's ceiling: services: { db: 512m }\n  # third_party: { why: \"the vendor's own monitoring product\" }   # a third-party product only (A4)\n  # a service's relaxations and unbacked folders, when it has them (A5):\n  # relax:    [{ service: search, relax: [writable_root], why: \"the index writes beside its binary\" },\n  #            { relax: [root], capabilities: [CHOWN, SETUID, SETGID], why: \"the image steps down to its own user\" }]   # no service: the web service\n  # unbacked: [{ service: mongo, path: /data/db, why: \"the product's own export is kept elsewhere\" }]\n\ndeploy: { strategy: recreate, tier: noswap }     # optional; these are the defaults\n"
+}
+]

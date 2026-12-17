@@ -65,9 +65,10 @@ jobs:
         run: go test -tags kittest -race -count=1 ./...
       # The shared validator's proof: Circuit's verdict on every one of
       # Machine's vendored backbar.yaml examples equals the verdict the
-      # example declares. scripts/vendor-machine-spec.sh moves the corpus.
-      - name: Machine's backbar.yaml examples
-        run: go test -count=1 -v -run '^TestMachine' ./backbar/declaration/
+      # example declares, and Circuit refuses every mutant of them that
+      # Machine's own checks refuse. scripts/vendor-machine-spec.sh moves both.
+      - name: Machine's backbar.yaml examples and the differential corpus
+        run: go test -count=1 -v -run '^(TestMachine|TestDifferential)' ./backbar/declaration/
       # Circuit's own capabilities.yaml must agree with the repository: every
       # path, decision and test it names exists, and nothing it lists has
       # been removed without being retired. A pull request that adds a unit
