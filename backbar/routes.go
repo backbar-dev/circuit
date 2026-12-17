@@ -239,6 +239,9 @@ func a3Pattern(path string) (string, error) {
 		case strings.ContainsAny(s, "{}"):
 			return "", fmt.Errorf("%s has a wildcard inside a segment", path)
 		default:
+			if s == "." || s == ".." || !a3Literal.MatchString(s) {
+				return "", fmt.Errorf("%s holds a character or segment that an A3 pattern does not allow: letters, digits and - . _ ~ only, and no . or .. segment", path)
+			}
 			capitals = capitals || s != strings.ToLower(s)
 			if !folder {
 				out = append(out, s)
@@ -260,14 +263,12 @@ func a3Pattern(path string) (string, error) {
 	if len(out) > 16 {
 		return "", fmt.Errorf("%s exceeds the A3 limit of 16 segments", path)
 	}
-	if !a3PatternRe.MatchString(p) {
-		return "", fmt.Errorf("%s holds a character or segment that an A3 pattern does not allow: letters, digits and - . _ ~ only, and no . or .. segment", path)
-	}
 	return p, nil
 }
 
-// a3PatternRe is the schema's $defs/pattern: an address or a folder.
-var a3PatternRe = regexp.MustCompile(`^/$|^(/([A-Za-z0-9_~-][A-Za-z0-9._~-]*|\.[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\.\.[A-Za-z0-9._~-]+))*(/\*\*)?$`)
+// A literal Go segment cannot stand for an A3 folder. Only a subtree or
+// a wildcard in the registration supplies the final **.
+var a3Literal = regexp.MustCompile("^[A-Za-z0-9._~-]+$")
 
 // CardPages returns the card page labels the file declares, by path, for
 // FromRouter.

@@ -129,10 +129,18 @@ func TestA3Pattern(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"/Admin/", "/Admin/{$}", "/Q/{code}", "/_Backbar", "/_Backbar/p", strings.Repeat("/p", 17), "/a/b@c", "/_backbar/x", "/_backbar/{id}", "/a/../b", "/a/{id}/Edit", "/a/x{id}"} {
+	for _, in := range []string{"/Admin/", "/Admin/{$}", "/Q/{code}", "/Requests/**", "/a/**", "/a/{id}/**", "/_Backbar", "/_Backbar/p", strings.Repeat("/p", 17), "/a/b@c", "/_backbar/x", "/_backbar/{id}", "/a/../b", "/a/{id}/Edit", "/a/x{id}"} {
 		if got, err := a3Pattern(in); err == nil {
 			t.Errorf("%s: accepted as %s", in, got)
 		}
+	}
+}
+
+func TestLiteralStarsAreNotASubtree(t *testing.T) {
+	rt := router.New(router.Options{PublicOrigin: "https://example.org"})
+	rt.HandleFunc("GET /Requests/**", access.Role("user"), ok)
+	if got, err := FromRouter(rt.Routes(), nil); err == nil {
+		t.Fatalf("a literal segment became a folder: %+v", got)
 	}
 }
 
