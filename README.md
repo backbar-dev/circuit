@@ -1522,6 +1522,18 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
+## Unreleased
+
+`app-ci.yml` now runs three more checks on every pull request and every push, which the starter's own self-test used to run before apps moved to this workflow. No change is needed in an app that has the starter's files.
+
+- `browser` opens each page in a real browser under the app's Content Security Policy, by running `e2e/browser_check.py` against `make run`. The workflow pins Playwright.
+- `standalone` builds the image and runs `scripts/standalone-check.sh`, which checks the standalone profile's boundary without the platform.
+- `brand-parity` runs on `ubuntu-latest` and on `ubuntu-24.04-arm`, runs the tests in `brand/`, and fails if `go run ./brand/gen` changes the committed files, so that `brand.css` comes out the same on both architectures.
+
+An app repository that requires status checks in its ruleset should add the contexts `ci / browser`, `ci / standalone`, `ci / brand-parity (ubuntu-latest)` and `ci / brand-parity (ubuntu-24.04-arm)`. The prefix `ci` is the name of the job that calls this workflow, so use the name your own `ci.yml` gives it.
+
+An app switches a check off only by passing the matching input as `false` in the `with:` block of its `ci.yml`: `browser-check`, `standalone-check` or `brand-parity-check`. Each defaults to `true`. An app that leaves a check on but lacks the file it needs fails the job with a sentence saying what to add: `e2e/browser_check.py` and a `run` target in the `Makefile` for `browser`, `scripts/standalone-check.sh` for `standalone`, and `brand/gen/main.go` for `brand-parity`.
+
 ## Upgrading from v0.36
 
 v0.37.0 changes where an app accepts identity from. No change is needed in an app.
@@ -1728,6 +1740,9 @@ repository. It runs the checks below.
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks; govulncheck too, on the daily schedule and on demand only | Every push and pull request, and the app's daily schedule |
 | `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities. | Every push and pull request |
 | `publish` | Refuses to publish while any `provisional: HARD:` line remains (see the provisional decisions above). Otherwise pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
+| `browser` (switch off with `browser-check: false`) | Starts the app with `make run` and runs `e2e/browser_check.py` in Chromium under the app's CSP, at desktop and phone width | Every push and pull request |
+| `standalone` (switch off with `standalone-check: false`) | Builds the image and runs `scripts/standalone-check.sh`: Caddy, Authelia and the app from `deploy/standalone/`, who is refused, who gets in, forged headers, and that only Caddy reaches the app | Every push and pull request |
+| `brand-parity` (switch off with `brand-parity-check: false`) | On `ubuntu-latest` and `ubuntu-24.04-arm`: the tests in `brand/`, and `go run ./brand/gen` must leave `brand/` unchanged | Every push and pull request |
 | `mutation` (only with the input `mutation-on-access-changes: true`) | `kitmutate`, as below, when the pull request changes `app.yaml`, `design-docs/access-matrix.md`, anything under `internal/store/`, or a Go line that names package `ownership` or package `access` | Pull requests only |
 | `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. A further run switches off the signature check on the signed identity assertion, and a matrix run with `testkit.SignedIdentity` must fail it too. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes. A child table's check that only matters over the whole table, on a list read through `VisibleUnder` under a parent the matrix's run of the parent's own check catches, is reported as guarded by parent and passes. A nested `app.yaml` that a package of the app embeds or reads is mutated in the same way, and its runs name the file | Weekly and on each release, from the app's own `mutation.yml` |
 
