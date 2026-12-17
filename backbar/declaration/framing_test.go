@@ -28,6 +28,7 @@ func TestFramableProductIsRefusedFromTheFile(t *testing.T) {
 		"routes:\n  - { path: /**, methods: [GET], who: user }\nlogin: own\n",
 		"routes:\n  - { path: /**, methods: [GET], who: user }\noutbound: any\n",
 		"routes:\n  - { path: /**, methods: [GET], who: user }\nwebsocket: true\n",
+		"routes:\n  - { path: /**, methods: [GET], who: user }\nmax_body: 25m\n",
 	} {
 		app := []byte(base + form + "browser:\n  framable: true\n")
 		r := CheckFile(app)
