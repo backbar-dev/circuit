@@ -114,6 +114,8 @@ func TestA3Pattern(t *testing.T) {
 		"/":                         "/**",
 		"/{$}":                      "/",
 		"/static/":                  "/static/**",
+		"/Q/Ab7":                    "/Q/Ab7",
+		"/Links/Notice.pdf":         "/Links/Notice.pdf",
 		"/a/{id}":                   "/a/**",
 		"/a/{id}/b/{rest...}":       "/a/**",
 		"/a/{id}/edit":              "/a/**",
@@ -127,10 +129,31 @@ func TestA3Pattern(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"/Admin", "/a/b@c", "/_backbar/x", "/_backbar/{id}", "/a/../b", "/a/{id}/Edit", "/a/x{id}"} {
+	for _, in := range []string{"/Admin/", "/Admin/{$}", "/Q/{code}", "/_Backbar", "/_Backbar/p", strings.Repeat("/p", 17), "/a/b@c", "/_backbar/x", "/_backbar/{id}", "/a/../b", "/a/{id}/Edit", "/a/x{id}"} {
 		if got, err := a3Pattern(in); err == nil {
 			t.Errorf("%s: accepted as %s", in, got)
 		}
+	}
+}
+
+func TestPrintedRegistrationRoundTrips(t *testing.T) {
+	rt := router.New(router.Options{PublicOrigin: "https://example.org"})
+	rt.HandleFunc("GET /Q/Ab7", access.Public("printed notice"), ok)
+	got, err := FromRouter(rt.Routes(), nil)
+	if err != nil || len(got) != 1 || got[0].Path != "/Q/Ab7" {
+		t.Fatalf("printed link: %+v, %v", got, err)
+	}
+	header, _, _ := strings.Cut(fixtureFile, "roles:\n")
+	f, err := Parse([]byte(header + FormatRoutes(got)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRouter(rt, f); err != nil {
+		t.Fatal(err)
+	}
+	rt.HandleFunc("GET /q/ab7", access.Public("other notice"), ok)
+	if _, err := FromRouter(rt.Routes(), nil); err == nil || !strings.Contains(err.Error(), "reserves its whole class") {
+		t.Fatalf("route alias: %v", err)
 	}
 }
 

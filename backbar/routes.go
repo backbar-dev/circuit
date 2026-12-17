@@ -33,7 +33,8 @@ func methodRank(m string) int {
 // dropped, and / alone becomes /**. A final slash, or a {name} or
 // {name...} segment anywhere, makes the pattern the folder of the literal
 // segments before it, so /notes/{id}/edit becomes /notes/**. A route
-// registered without a method allows all six of A2.3's methods. Each level
+// containing capitals must be an exact address without a trailing slash.
+// A route registered without a method allows all six of A2.3's methods. Each level
 // becomes a who:
 //
 //	access.Public        who: public
@@ -223,7 +224,7 @@ func a3Pattern(path string) (string, error) {
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	var out []string
-	folder := false
+	folder, capitals := false, false
 	for i, s := range parts {
 		last := i == len(parts)-1
 		switch {
@@ -237,18 +238,27 @@ func a3Pattern(path string) (string, error) {
 			return "", fmt.Errorf("%s has an empty segment", path)
 		case strings.ContainsAny(s, "{}"):
 			return "", fmt.Errorf("%s has a wildcard inside a segment", path)
-		case s != strings.ToLower(s):
-			return "", fmt.Errorf("%s has capital letters; A3 writes every literal segment in lower case", path)
-		case !folder:
-			out = append(out, s)
+		default:
+			capitals = capitals || s != strings.ToLower(s)
+			if !folder {
+				out = append(out, s)
+			}
 		}
+	}
+	// A final /{$} matches a slash in ServeMux. The proxy would reject
+	// that slash on an address with capitals.
+	if capitals && (folder || strings.HasSuffix(path, "/{$}")) {
+		return "", fmt.Errorf("%s has capital letters. A3 allows them only in an exact address without a final slash", path)
 	}
 	if folder {
 		out = append(out, "**")
 	}
 	p := "/" + strings.Join(out, "/")
-	if strings.HasPrefix(p, "/_backbar/") || p == "/_backbar" || p == "/_backbar/**" {
+	if len(out) > 0 && strings.EqualFold(out[0], "_backbar") {
 		return "", fmt.Errorf("%s is under /_backbar, which the sign-in service keeps", path)
+	}
+	if len(out) > 16 {
+		return "", fmt.Errorf("%s exceeds the A3 limit of 16 segments", path)
 	}
 	if !a3PatternRe.MatchString(p) {
 		return "", fmt.Errorf("%s holds a character or segment that an A3 pattern does not allow: letters, digits and - . _ ~ only, and no . or .. segment", path)
@@ -257,7 +267,7 @@ func a3Pattern(path string) (string, error) {
 }
 
 // a3PatternRe is the schema's $defs/pattern: an address or a folder.
-var a3PatternRe = regexp.MustCompile(`^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\.[a-z0-9_~-][a-z0-9._~-]*|\.\.[a-z0-9._~-]+))*(/\*\*)?$`)
+var a3PatternRe = regexp.MustCompile(`^/$|^(/([A-Za-z0-9_~-][A-Za-z0-9._~-]*|\.[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\.\.[A-Za-z0-9._~-]+))*(/\*\*)?$`)
 
 // CardPages returns the card page labels the file declares, by path, for
 // FromRouter.

@@ -60,7 +60,7 @@ func (r *Route) readers() []string {
 
 func (r *Route) name() string { return r.Path + " for " + r.Who }
 
-var literalSegment = regexp.MustCompile(`^[a-z0-9._~-]+$`)
+var literalSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 func segs(p string) []string {
 	if p == "/" {
@@ -88,7 +88,7 @@ func PatternKind(p string) string {
 		}
 		return true
 	}
-	if len(ss) > 0 && ss[len(ss)-1] == "**" && lit(ss[:len(ss)-1]) {
+	if len(ss) > 0 && ss[len(ss)-1] == "**" && p == strings.ToLower(p) && lit(ss[:len(ss)-1]) {
 		return KindFolder
 	}
 	if lit(ss) {
@@ -434,6 +434,11 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 		for _, q := range pats[x+1:] {
 			kp, kq := PatternKind(p), PatternKind(q)
 			if !ClassesMeet(p, q) {
+				continue
+			}
+			// The proxy must refuse every other spelling before trying a folder.
+			if kp == KindAddress && kq == KindAddress && (p != strings.ToLower(p) || q != strings.ToLower(q)) {
+				bad("routes: %s and %s overlap. An address with capitals reserves its whole class (A3).", p, q)
 				continue
 			}
 			for _, i := range by[p] {
