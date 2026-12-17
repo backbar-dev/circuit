@@ -218,11 +218,14 @@ func checkPair(d, x map[string]any, defaultMemory string) []string {
 	for _, k := range sortedPairs(minus(givenB, askedB)) {
 		stale(fmt.Sprintf("the browser host %s for %s", k.a, k.b))
 	}
-	if IsThirdParty(x) && (b["framable"] == true || has(gb, "framable")) {
-		out = append(out, "A third-party product cannot ask browser.framable in version 1, so no other copy may frame it. Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5).")
+	// The file check has already refused a product's backbar.yaml that asks
+	// framable, so the pair reports the refusal only when the file could not.
+	productAsks := asksFramableAsProduct(d)
+	if IsThirdParty(x) && (b["framable"] == true || has(gb, "framable")) && !productAsks {
+		out = append(out, framableProduct)
 	}
 	for _, key := range []string{"inline_scripts", "inline_styles", "framable"} {
-		if key == "framable" && IsThirdParty(x) {
+		if key == "framable" && (IsThirdParty(x) || productAsks) {
 			continue
 		}
 		line := fmt.Sprintf("browser: { %s: { why: ... } }", key)

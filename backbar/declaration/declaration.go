@@ -252,7 +252,8 @@ func CheckCopy(declaration, decisions []byte, opts ...Options) Report {
 // kind: the reader, the schema, the file's own checks and A3's route rules.
 // Unlike Check with no decisions file, it does not refuse a form of A4,
 // which is the decisions file's to grant, so a third-party product's
-// backbar.yaml passes it.
+// backbar.yaml passes it, unless it asks browser.framable, which no grant
+// can allow a product (A2.5).
 func CheckFile(declaration []byte) Report {
 	return check(declaration, nil, false, nil)
 }
