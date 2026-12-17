@@ -1522,7 +1522,9 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
-## Unreleased
+## Upgrading from v0.36
+
+v0.37.0 changes where an app accepts identity from. No change is needed in an app.
 
 An app now believes the identity headers `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` only on a connection whose source address is the proxy's, which the platform gives it as `BACKBAR_PROXY_ADDRESS`. The router compares the connection's own address, as an IP address, so that `::ffff:10.232.1.2` matches `10.232.1.2`, and it never consults `X-Forwarded-For` or any other header. A request from any other address is a stranger's: the router deletes its identity headers and refuses it on a gated route. The check applies when the platform supplies the address, which copies rendered from `backbar.yaml` receive. An app wired by hand has no `BACKBAR_PROXY_ADDRESS`, so with it unset the router believes the headers from any source on the app's network, as before, and logs that once at start-up. A value that is not an IP address stops the app at start-up. Tests that build their own requests set the variable. In a test built with the `kittest` tag, importing `testkit` sets it, and `Sign` makes each request come from `testkit.ProxyAddress`.
 
