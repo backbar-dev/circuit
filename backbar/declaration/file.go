@@ -184,6 +184,18 @@ func ThirdPartyForms(d map[string]any) []string {
 	return out
 }
 
+// framableProduct is A2.5's refusal of a third-party product that asks
+// browser.framable, which version 1 does not allow.
+const framableProduct = "A third-party product cannot ask browser.framable in version 1, so no other copy may frame it. Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5)."
+
+// asksFramableAsProduct reports whether backbar.yaml asks browser.framable
+// and uses a form of A4, which only a third_party grant allows: no
+// decisions file can make it valid (A2.5).
+func asksFramableAsProduct(d map[string]any) bool {
+	b, ok := d["browser"].(map[string]any)
+	return ok && b["framable"] == true && len(ThirdPartyForms(d)) > 0
+}
+
 func counted(names []string) []string {
 	n := map[string]int{}
 	for _, x := range names {
@@ -228,6 +240,11 @@ func checkDeclaration(d map[string]any) []string {
 	}
 	for _, n := range counted(services) {
 		bad("services: the service %s is declared twice.", n)
+	}
+	// A form of A4 makes the file a third-party product's, which no grant may
+	// make framable, so backbar.yaml alone settles the refusal (A2.5).
+	if asksFramableAsProduct(d) {
+		out = append(out, framableProduct)
 	}
 
 	routes := maps(d["routes"])
