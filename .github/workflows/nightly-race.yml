@@ -1,0 +1,47 @@
+name: Nightly race
+on:
+  schedule:
+    - cron: "47 16 * * *" # nightly, 16:47 UTC, away from the 20:23 vulnerability scan
+  workflow_dispatch:
+    inputs:
+      count:
+        description: How many times each test runs
+        default: "20"
+        type: string
+
+permissions: {}
+
+jobs:
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # Built with the same Go as ci.yml, from go.mod's toolchain line.
+      GOTOOLCHAIN: go1.27.5
+      COUNT: ${{ inputs.count || '20' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check the repeat count
+        run: |
+          [[ "$COUNT" =~ ^[0-9]+$ ]] && [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 50 ] || { echo "count must be a whole number from 1 to 50"; exit 1; }
+      # The count repeats every test, which finds the flakes that one run per
+      # pull request misses. A failure fails the job, and that is the signal.
+      - name: Race tests, repeated
+        run: |
+          set -o pipefail
+          go test -tags kittest -race -count="$COUNT" -timeout 30m ./... 2>&1 | tee race.log
+      - name: Keep the output of a failed run
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: race-log
+          if-no-files-found: ignore
+          path: race.log
+          retention-days: 14
