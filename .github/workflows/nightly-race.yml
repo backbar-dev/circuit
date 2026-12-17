@@ -28,6 +28,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Check the repeat count
+        run: |
+          [[ "$COUNT" =~ ^[0-9]+$ ]] && [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 100 ] || { echo "count must be a whole number from 1 to 100"; exit 1; }
       # The count repeats every test, which finds the flakes that one run per
       # pull request misses. A failure fails the job, and that is the signal.
       - name: Race tests, repeated
@@ -39,5 +42,6 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: race-log
+          if-no-files-found: ignore
           path: race.log
           retention-days: 14
