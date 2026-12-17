@@ -1,14 +1,15 @@
 package backbar
 
 import (
-	"github.com/backbar-dev/circuit/ownership"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/backbar-dev/circuit/ownership"
 )
 
 func TestManifestFromComplete(t *testing.T) {
-	f, err := Load("testdata/examples/valid/complete.backbar.yaml")
+	f, err := Load("declaration/testdata/examples/valid/complete.backbar.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +38,7 @@ func TestManifestFromComplete(t *testing.T) {
 }
 
 func TestManifestFromEveryValidExample(t *testing.T) {
-	valid, _ := filepath.Glob("testdata/examples/valid/*.backbar.yaml")
+	valid, _ := filepath.Glob("declaration/testdata/examples/valid/*.backbar.yaml")
 	for _, p := range valid {
 		f, err := Load(p)
 		if err != nil {

@@ -77,3 +77,27 @@ func TestPatternTakesUnicodeEscapes(t *testing.T) {
 		t.Errorf("ecmaEscapes: %s", got)
 	}
 }
+
+// A schema may name a sibling of its set by a relative reference, as
+// Machine's decisions schema names the backbar.yaml schema, and a
+// reference to a schema outside the set is refused.
+func TestSiblingReference(t *testing.T) {
+	a := []byte(`{"$id": "https://example.org/v1/a.json", "$defs": {"name": {"type": "string", "pattern": "^[a-z]+$"}}}`)
+	b := []byte(`{"$id": "https://example.org/v1/b.json", "type": "object", "properties": {"n": {"$ref": "a.json#/$defs/name"}}}`)
+	set, err := NewSet(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probs := set[1].Validate(map[string]any{"n": "ok"}); len(probs) != 0 {
+		t.Errorf("a valid value: %v", probs)
+	}
+	if probs := set[1].Validate(map[string]any{"n": "Not"}); len(probs) != 1 {
+		t.Errorf("a value the sibling refuses: %v", probs)
+	}
+	if _, err := NewSet(b); err == nil {
+		t.Error("a reference to a schema outside the set was accepted")
+	}
+	if _, err := New([]byte(`{"$ref": "https://example.org/x.json#/a"}`)); err == nil {
+		t.Error("an absolute reference was accepted")
+	}
+}

@@ -282,18 +282,30 @@ capabilities:
       - manifest/manifest_test.go
     docs: [design-docs/what-the-author-decides.md]
 
+  - id: circuit.declaration-validator
+    name: The shared offline validator for backbar.yaml
+    kind: capability
+    summary: backbar/declaration validates every declaration Machine's version 1 allows, an app built for Backbar, a third-party product and a copy with its backbar-decisions.yaml, with Machine's schemas vendored by commit and digest and Machine's rules ported word for word, reports a copy whose content needs the server as needing it, and is proved against every one of Machine's examples.
+    aka: [validator, backbar lint, decisions file, backbar-decisions.yaml, third-party product, shared examples, needs the server]
+    code:
+      - backbar/declaration
+      - internal/jsonschema
+    tests:
+      - backbar/declaration/machine_test.go
+      - backbar/declaration/rules_test.go
+      - internal/jsonschema/jsonschema_test.go
+    docs: [README.md]
+
   - id: circuit.backbar-yaml
     name: Reading backbar.yaml
     kind: capability
-    summary: An app's backbar.yaml is checked against Machine's version 1 schema, pinned by commit and digest, and against the route rules one file can show, and gives the kit the app's routes, roles and manifest.
-    aka: [backbar.yaml, declaration file, routes file, schema, circuit key]
+    summary: An app's backbar.yaml is validated by backbar/declaration, then refused when it declares a third-party product, which Circuit cannot run, and gives the kit the app's routes, roles and manifest.
+    aka: [backbar.yaml, declaration file, routes file, circuit key]
     code:
       - backbar
-      - internal/jsonschema
     tests:
       - backbar/backbar_test.go
       - backbar/manifest_test.go
-      - internal/jsonschema/jsonschema_test.go
     docs: [README.md]
 
   - id: circuit.routes-command
