@@ -218,8 +218,8 @@ type Options struct {
 	DefaultMemory string
 	// Copy is the copy's name, its folder under apps/ in the server
 	// repository, when the caller knows it. CheckCopy then checks the name,
-	// and that browser.framable does not name the copy itself; with no
-	// name, the second is a question for the server.
+	// that a framing grant does not name the copy itself, and that a local
+	// port grant names this copy. Otherwise the server must check the name.
 	Copy string
 }
 
@@ -362,7 +362,7 @@ var (
 // checkCopyOffline makes the checks of Machine's check_server that need
 // no server: the subdomain auth belongs to the sign-in service whatever
 // the server holds, and, when the caller names the copy, the copy's name
-// and a framable grant that names the copy itself.
+// and the names in its framing and loopback grants.
 func checkCopyOffline(x map[string]any, copy string) []string {
 	var out []string
 	if strOf(x["subdomain"]) == "auth" {
@@ -380,6 +380,9 @@ func checkCopyOffline(x map[string]any, copy string) []string {
 	if _, set := x["subdomain"]; !set && copy == "auth" {
 		out = append(out, "The subdomain auth belongs to the sign-in service; choose another.")
 	}
+	if local := mapOf(mapOf(x["grants"])["loopback"]); local != nil && local["copy"] != copy {
+		out = append(out, fmt.Sprintf("apps/%s: grants.loopback names %s. It must name this copy (A7).", clean(copy), local["copy"]))
+	}
 	for _, c := range framers(x) {
 		if c == copy {
 			out = append(out, fmt.Sprintf("browser.framable names %s, the copy itself; name the other copies that frame it.", c))
@@ -394,8 +397,8 @@ func framers(x map[string]any) []string {
 
 // serverQuestions are Machine's checks against the server (backbarlib's
 // check_server) that a pair's content raises, and that only the server can
-// answer: the server's data class, and whether it has each copy that may
-// frame this one. Two more apply to every copy whatever its content, and
+// answer about its data class, framing copies and local ports. Two
+// more apply to every copy whatever its content, and
 // are left to Machine: the subdomain and the containers' names must be free
 // among the server's other copies. The checks that need no server are
 // checkCopyOffline's.
@@ -404,6 +407,12 @@ func serverQuestions(d, x map[string]any, copy string) []string {
 	switch cls := strOf(mapOf(d["data"])["class"]); cls {
 	case "personal", "health":
 		out = append(out, fmt.Sprintf("backbar.yaml declares data.class: %s, and only the server can say whether its data class (provision_data_class, A8) allows %s.", cls, cls))
+	}
+	if local := mapOf(mapOf(x["grants"])["loopback"]); local != nil {
+		if copy == "" {
+			out = append(out, fmt.Sprintf("The loopback grant must belong to the copy in apps/%s (A7).", local["copy"]))
+		}
+		out = append(out, fmt.Sprintf("Only the server can check that TCP port %v is free and no other copy has a loopback grant (A7).", local["port"]))
 	}
 	if fs := framers(x); len(fs) > 0 {
 		q := "whether it has each of them"
