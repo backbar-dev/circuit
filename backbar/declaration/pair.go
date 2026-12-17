@@ -72,6 +72,19 @@ func checkPair(d, x map[string]any, defaultMemory string) []string {
 	}
 	routes := maps(d["routes"])
 
+	// A separate tier belongs to a declared service (A7).
+	if tiers := mapOf(mapOf(x["deploy"])["tiers"]); len(tiers) > 0 {
+		services := make(map[string]bool)
+		for _, service := range maps(d["services"]) {
+			services[strOf(service["name"])] = true
+		}
+		for _, name := range sortedKeys(tiers) {
+			if !services[name] {
+				out = append(out, fmt.Sprintf("backbar-decisions.yaml puts the service %s in a tier of its own, and backbar.yaml declares no service of that name. Only a service may have its own tier; the web service stays in the copy's tier (A7).", name))
+			}
+		}
+	}
+
 	// Third-party treatment (A1, A4).
 	if !IsThirdParty(x) {
 		for _, form := range ThirdPartyForms(d) {

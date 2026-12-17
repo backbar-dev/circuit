@@ -30,7 +30,7 @@ var Keywords = []string{
 	"$schema", "$id", "$comment", "title", "description",
 	"$defs", "$ref", "type", "enum", "const", "required", "properties",
 	"additionalProperties", "propertyNames", "items", "prefixItems",
-	"minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength",
+	"minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "maxLength",
 	"minimum", "maximum", "allOf", "anyOf", "not", "if", "then", "else",
 }
 
@@ -238,6 +238,9 @@ func (s *Schema) errors(inst any, schema any, path string) []string {
 	if str, ok := inst.(string); ok {
 		if n, ok := number(sc["minLength"]); ok && float64(utf8.RuneCountInString(str)) < n {
 			out = append(out, path+": too short")
+		}
+		if n, ok := number(sc["maxLength"]); ok && float64(utf8.RuneCountInString(str)) > n {
+			out = append(out, fmt.Sprintf("%s: longer than %v characters", path, n))
 		}
 		if p, ok := sc["pattern"].(string); ok && !s.patterns[p].MatchString(str) {
 			out = append(out, fmt.Sprintf("%s: %q does not have the required form", path, str))
