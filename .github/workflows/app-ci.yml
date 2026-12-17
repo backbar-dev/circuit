@@ -13,6 +13,14 @@
 #         RENOVATE_DISPATCH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
 #       # with:
 #       #   mutation-on-access-changes: true
+#       #   browser-check: false
+#       #   standalone-check: false
+#       #   brand-parity-check: false
+#
+# The browser, standalone and brand-parity jobs run on every pull request and
+# every push. An app switches one off only by passing its input as false. An
+# app that keeps a check on but lacks the script it needs fails the job with
+# a sentence saying what to add.
 #
 # With mutation-on-access-changes, a pull request that changes the access
 # rules also runs kitmutate, so a matrix too weak to notice a missing check
@@ -55,6 +63,25 @@ on:
           package access. The weekly mutation run still covers the rest.
         type: boolean
         default: false
+      browser-check:
+        description: >-
+          Run e2e/browser_check.py in a real browser under the app's Content
+          Security Policy (the job browser). Set false to switch it off.
+        type: boolean
+        default: true
+      standalone-check:
+        description: >-
+          Run the standalone profile and check its boundary with
+          scripts/standalone-check.sh (the job standalone). Set false to
+          switch it off.
+        type: boolean
+        default: true
+      brand-parity-check:
+        description: >-
+          Check that brand.css is generated identically on amd64 and arm64
+          (the job brand-parity). Set false to switch it off.
+        type: boolean
+        default: true
     secrets:
       # Fine-grained token with Actions read/write on the configured runner.
       # Set the caller repository's RENOVATE_DISPATCH_REPOSITORY variable to its owner/repo.
@@ -70,6 +97,8 @@ env:
   KIT_TOOLS: v0.37.0
   # The oldest vps-app-kit an app may build with.
   MIN_KIT: v0.8.0
+  # Playwright for the browser job, pinned here so an app cannot choose it.
+  PLAYWRIGHT: 1.64.1
   STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
   GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.9.0
   GITLEAKS: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
@@ -234,6 +263,115 @@ jobs:
       - name: The access matrix catches a missing check on every table (kitmutate)
         if: steps.changed.outputs.run == 'true'
         run: go run "github.com/backbar-dev/circuit/cmd/kitmutate@${KIT_TOOLS}" .
+
+  # Pages work in a browser under the app's CSP: htmx and Alpine cannot be
+  # shown to work by unit tests. The app starts with the dev stand-in
+  # (make run) and e2e/browser_check.py opens each page at desktop and phone
+  # width. Playwright is pinned here, never by the app.
+  browser:
+    if: inputs.browser-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The app has what the browser check needs
+        run: |
+          if [ ! -f e2e/browser_check.py ]; then
+            echo "::error title=Browser check::This app has no e2e/browser_check.py. Add the starter's e2e/browser_check.py (it takes the app's address as its argument and lists each page in PAGES), or pass browser-check: false to this workflow to switch the check off." >&2
+            exit 1
+          fi
+          if [ ! -f Makefile ] || ! grep -q '^run:' Makefile; then
+            echo "::error title=Browser check::This app's Makefile has no run target. Add the starter's run target, which starts the app with the dev stand-in on 127.0.0.1:8080, or pass browser-check: false to this workflow to switch the check off." >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Install Playwright
+        run: |
+          pip install "playwright==${PLAYWRIGHT}"
+          python -m playwright install --with-deps chromium
+      - name: Start the app with the dev stand-in
+        run: |
+          make run > run.log 2>&1 &
+          for _ in $(seq 1 90); do curl -sf http://127.0.0.1:8080/healthz && exit 0; sleep 1; done
+          echo "The app did not answer /healthz within 90 seconds." >&2
+          tail -50 run.log >&2
+          exit 1
+      - name: Every page works under the CSP
+        run: python e2e/browser_check.py http://127.0.0.1:8080
+      - name: App log
+        if: always()
+        run: tail -50 run.log || true
+
+  # The standalone profile (deploy/standalone/: Caddy, Authelia and the app,
+  # with three test people) must work without the platform: who is refused,
+  # who gets in, forged identity headers, and that nothing but Caddy reaches
+  # the app. The script exits 2 when it skips an app it cannot run (an app
+  # with teams); that is its own, announced skip.
+  standalone:
+    if: inputs.standalone-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The app has what the standalone check needs
+        run: |
+          if [ ! -x scripts/standalone-check.sh ]; then
+            echo "::error title=Standalone profile::This app has no executable scripts/standalone-check.sh. Add the starter's scripts/standalone-check.sh and deploy/standalone/, or pass standalone-check: false to this workflow to switch the check off." >&2
+            exit 1
+          fi
+      - name: Build the image
+        run: docker build -t app:ci .
+      - name: Run the standalone profile and check its boundary
+        run: |
+          rc=0
+          scripts/standalone-check.sh app:ci || rc=$?
+          if [ "$rc" -eq 2 ]; then
+            echo "::notice title=Standalone profile::The script skipped this app, as it does for an app it cannot run."
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+
+  # brand.css must come out the same on every architecture: authors generate
+  # it on arm64 Macs and CI checks it on amd64 (brand/palette.go).
+  brand-parity:
+    if: inputs.brand-parity-check
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The app has what the brand check needs
+        run: |
+          if [ ! -f brand/gen/main.go ]; then
+            echo "::error title=Brand parity::This app has no brand/gen/main.go, the generator that writes brand/brand.css. Add the starter's brand/ package, or pass brand-parity-check: false to this workflow to switch the check off." >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -tags kittest -count=1 ./brand/...
+      - name: The generator writes the committed brand.css
+        run: go run ./brand/gen && git diff --exit-code brand/
 
   publish:
     needs: [checks, container]
