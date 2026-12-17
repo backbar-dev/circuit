@@ -30,7 +30,7 @@ jobs:
           go-version-file: go.mod
       - name: Check the repeat count
         run: |
-          [[ "$COUNT" =~ ^[0-9]+$ ]] && [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 100 ] || { echo "count must be a whole number from 1 to 100"; exit 1; }
+          [[ "$COUNT" =~ ^[0-9]+$ ]] && [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 50 ] || { echo "count must be a whole number from 1 to 50"; exit 1; }
       # The count repeats every test, which finds the flakes that one run per
       # pull request misses. A failure fails the job, and that is the signal.
       - name: Race tests, repeated
