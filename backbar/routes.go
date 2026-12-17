@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/backbar-dev/circuit/access"
+	"github.com/backbar-dev/circuit/backbar/declaration"
 	"github.com/backbar-dev/circuit/router"
 )
 
@@ -83,7 +84,7 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 			continue
 		}
 		who, readers := whoOf(r.Level)
-		if who == WhoWebhook && shapeOf(p) != shapeAddress {
+		if who == WhoWebhook && declaration.PatternKind(p) != declaration.KindAddress {
 			problems = append(problems, fmt.Sprintf("%s: a webhook is an address, so register it on an exact path, such as POST /hooks/mail, and not on a pattern that ends in a slash or holds a {name} (A3)", r.Pattern))
 			continue
 		}
@@ -93,7 +94,7 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 				problems = append(problems, fmt.Sprintf("%s: %s is a card page, but its level %s does not admit cards", r.Pattern, p, r.Level))
 				continue
 			}
-			if shapeOf(p) != shapeAddress || len(methods) != 1 || methods[0] != "GET" {
+			if declaration.PatternKind(p) != declaration.KindAddress || len(methods) != 1 || methods[0] != "GET" {
 				problems = append(problems, fmt.Sprintf("%s: a card page must be an exact GET route", r.Pattern))
 				continue
 			}
@@ -130,10 +131,19 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 	sortRoutes(out)
 	// The routes the code registers are held to the same rules as a file
 	// (A3, revision 16).
-	if probs := checkPatterns(out); len(probs) > 0 {
+	if probs := declaration.RouteRules(ruleRoutes(out), nil); len(probs) > 0 {
 		return nil, fmt.Errorf("the routes the app registers break A3's rules:\n  %s", strings.Join(probs, "\n  "))
 	}
 	return out, nil
+}
+
+// ruleRoutes is routes in the form declaration.RouteRules reads.
+func ruleRoutes(routes []Route) []declaration.Route {
+	out := make([]declaration.Route, len(routes))
+	for i, r := range routes {
+		out[i] = declaration.Route{Path: r.Path, Methods: r.Methods, Who: r.Who, Readers: r.Readers}
+	}
+	return out
 }
 
 // folderAdvice names the folder to register in place of two registrations,

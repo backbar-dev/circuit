@@ -1,102 +1,17 @@
 package backbar
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/backbar-dev/circuit/backbar/declaration"
 )
-
-func TestVendoredSchemaDigest(t *testing.T) {
-	sum := sha256.Sum256(schemaJSON)
-	if got := hex.EncodeToString(sum[:]); got != SchemaSHA256 {
-		t.Fatalf("schema/v1/backbar.schema.json has sha256 %s, want %s (Machine %s)", got, SchemaSHA256, SchemaCommit)
-	}
-	if schemas.err != nil {
-		t.Fatal(schemas.err)
-	}
-}
-
-// marking reads an invalid example's "# check:" line.
-// TestSharedExamples judges Machine's shared examples by the mark on each
-// (B16). An example marked tool needs the decisions file or the server, so
-// only Machine can judge it, and Circuit skips it, valid or invalid. An
-// invalid example marked schema or file is refused from backbar.yaml alone.
-// A valid example not marked tool is accepted.
-func TestSharedExamples(t *testing.T) {
-	valid, _ := filepath.Glob("testdata/examples/valid/*.backbar.yaml")
-	invalid, _ := filepath.Glob("testdata/examples/invalid/*.backbar.yaml")
-	if len(valid) < 10 || len(invalid) < 20 {
-		t.Fatalf("the vendored examples are missing: %d valid, %d invalid", len(valid), len(invalid))
-	}
-	judged := 0
-	for _, p := range append(valid, invalid...) {
-		isValid := strings.Contains(p, "/valid/")
-		name := strings.TrimSuffix(filepath.Base(p), ".backbar.yaml")
-		kind := map[bool]string{true: "valid/", false: "invalid/"}[isValid]
-		t.Run(kind+name, func(t *testing.T) {
-			b, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			check, marked := marking(b)
-			switch {
-			case check == "tool":
-				t.Skip("marked tool: only Machine can judge it")
-			case isValid:
-				if _, err := Parse(b); err != nil {
-					t.Fatal(err)
-				}
-			case !marked:
-				t.Fatal("an invalid example with no # check: line")
-			case check != "schema" && check != "file":
-				t.Fatalf("an unknown mark %q", check)
-			default:
-				if _, err := Parse(b); err == nil {
-					t.Fatalf("accepted an example marked %s", check)
-				}
-			}
-			judged++
-		})
-	}
-	if judged == 0 {
-		t.Fatal("no example was judged")
-	}
-}
-
-// marking is an example's # check: mark, and whether it has one.
-func marking(b []byte) (string, bool) {
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "# check:"); ok {
-			return strings.TrimSpace(v), true
-		}
-	}
-	return "", false
-}
-
-func TestSchemaVerdictIsTheSchemas(t *testing.T) {
-	// An example marked schema must be refused by the schema itself, not
-	// only by a later check, so the vendored validator agrees with
-	// Machine's.
-	invalid, _ := filepath.Glob("testdata/examples/invalid/*.backbar.yaml")
-	for _, p := range invalid {
-		b, _ := os.ReadFile(p)
-		doc, err := decodeYAML(b)
-		if err != nil {
-			continue // duplicate-key, refused before the schema
-		}
-		probs := schemas.file.Validate(doc)
-		check, _ := marking(b)
-		if got, want := len(probs) > 0, check == "schema"; got != want {
-			t.Errorf("%s: the schema refuses it: %v, but it is marked schema: %v (%v)", filepath.Base(p), got, want, probs)
-		}
-	}
-}
 
 const base = `backbar: 1
 name: notices
@@ -163,7 +78,7 @@ func TestRefusals(t *testing.T) {
 			"  - { path: /form, methods: [POST], who: public }\n  - { path: /form, methods: [GET], who: admin }\n",
 		"GET with fewer readers than the POST": "routes:\n" +
 			"  - { path: /n/**, methods: [POST], who: user, readers: [person, network] }\n  - { path: /n/**, methods: [GET], who: user }\n",
-		"too many routes": "routes:\n" + manyRoutes(MaxRoutes+1),
+		"too many routes": "routes:\n" + manyRoutes(declaration.MaxRoutes+1),
 		// F1: a POST on a pattern within a DELETE's pattern must match it.
 		"delete across patterns": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /notes/a, methods: [GET, POST], who: user }\n  - { path: /notes/**, methods: [DELETE], who: admin }\n",
@@ -228,7 +143,7 @@ func TestRulesAllow(t *testing.T) {
 		"another base":                    "routes:\n  - { path: /a/b/**, methods: [GET], who: user }\n  - { path: /a/bc.json, methods: [GET], who: public }\n",
 		"put matches post": "routes:\n  - { path: /n/**, methods: [POST, PUT], who: user, readers: [network, person] }\n" +
 			"  - { path: /n/**, methods: [DELETE], who: user, readers: [person, network] }\n",
-		"at the cap": "routes:\n" + manyRoutes(MaxRoutes),
+		"at the cap": "routes:\n" + manyRoutes(declaration.MaxRoutes),
 		// The method rule allows a broader who on the other method.
 		"PUT for user beside POST for a role": "roles: [{ name: admin, label: A }]\nroutes:\n" +
 			"  - { path: /sync/**, methods: [POST], who: admin }\n  - { path: /sync/**, methods: [PUT], who: user }\n",
@@ -308,7 +223,7 @@ func TestYAMLReadersAgree(t *testing.T) {
 // FuzzParse feeds the shared examples, changed, to Parse. A file Parse
 // accepts must also yield its document and its manifest without a panic.
 func FuzzParse(f *testing.F) {
-	ps, _ := filepath.Glob("testdata/examples/*/*.yaml")
+	ps, _ := filepath.Glob("declaration/testdata/examples/*/*.yaml")
 	for _, p := range ps {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -326,9 +241,46 @@ func FuzzParse(f *testing.F) {
 	})
 }
 
-// Revision 11's rules on settings, services and names. The vendored schema
-// is revision 10's until Machine #30 carries revision 11, so these build
-// the File directly and run the checks one file can show.
+// checkFile writes f as a backbar.yaml, with the keys a case leaves out
+// filled in, and returns the shared validator's problems with it.
+func checkFile(t *testing.T, f File) []string {
+	t.Helper()
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["backbar"] = 1
+	if f.Title == "" {
+		doc["title"] = "A"
+	}
+	if f.Site.Health == nil {
+		doc["site"] = map[string]any{"health": map[string]any{"command": []string{"CMD", "/app", "-healthcheck"}}}
+	}
+	if f.Data.Class == "" {
+		doc["data"] = map[string]any{"class": "none"}
+	}
+	for _, k := range []string{"browser", "resources", "deploy"} {
+		if m, ok := doc[k].(map[string]any); ok && len(m) == 0 {
+			delete(doc, k)
+		}
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, p := range declaration.CheckFile(b).Problems {
+		out = append(out, p.Message)
+	}
+	return out
+}
+
+// Revision 11's rules on settings, services and names, and later ones, as
+// Circuit's own checks held them, now made by the shared validator.
 func TestRevision11FileRules(t *testing.T) {
 	route := []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson}}}
 	v := "redis:6379"
@@ -356,8 +308,8 @@ func TestRevision11FileRules(t *testing.T) {
 		"relax no_health":                   {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Relax: []string{"no_health"}}}}, "relax no_health is not root or writable_root"},
 		"card in readers":                   {File{Name: "a", Routes: []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson, ReaderCard}}}}, "card is never written in readers"},
 		"a card page on a folder":           {File{Name: "a", Routes: []Route{{Path: "/c/**", Methods: []string{"GET"}, Who: WhoUser, CardPage: "Card"}}}, "a card page is an address"},
-		"a card page for a plain role":      {File{Name: "a", Roles: []Role{{Name: "admin"}}, Routes: []Route{{Path: "/c", Methods: []string{"GET"}, Who: "admin", CardPage: "Card"}}}, "a card page is an address"},
-		"a card role without a page":        {File{Name: "a", Roles: []Role{{Name: "porter", Card: true}}, Routes: route}, "declares a card page"},
+		"a card page for a plain role":      {File{Name: "a", Roles: []Role{{Name: "admin", Label: "Admin"}}, Routes: []Route{{Path: "/c", Methods: []string{"GET"}, Who: "admin", CardPage: "Card"}}}, "a card page is an address"},
+		"a card role without a page":        {File{Name: "a", Roles: []Role{{Name: "porter", Label: "Porter", Card: true}}, Routes: route}, "declares a card page"},
 		"an outbound port":                  {File{Name: "a", Routes: route, Outbound: []Outbound{{Host: "smtp.example.org:587"}}}, "names a port"},
 		"capabilities without root":         {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Capabilities: []string{"CHOWN"}}}}, "needs relax: [root]"},
 		"a capability outside seven":        {File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "img:1", Health: hc, Relax: []string{"root"}, Capabilities: []string{"DAC_READ_SEARCH"}}}}, "not one of the seven"},
@@ -371,23 +323,24 @@ func TestRevision11FileRules(t *testing.T) {
 		"a copy named egress-":              {File{Name: "egress-x", Routes: route}, "begins egress-"},
 		"a copy named caddy":                {File{Name: "caddy", Routes: route}, "keeps for its own containers"},
 		"files on mariadb":                  {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "mariadb:11.4", Health: hc, Storage: []Storage{{Path: "/var/lib/mysql", Kind: "data", Backup: "files"}}}}}, "is a known database engine"},
-		"files on bitnami redis":            {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7@sha256:00", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files"}}}}}, "is a known database engine"},
+		"files on bitnami redis":            {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "docker.io/bitnami/redis:7", Health: hc, Storage: []Storage{{Path: "/data", Kind: "data", Backup: "files"}}}}}, "is a known database engine"},
 		"files on library postgres":         {File{Name: "a", Routes: route, Services: []Service{{Name: "db", Image: "library/postgres:16", Environment: pg, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "is a known database engine"},
 		"storage on image app":              {File{Name: "a", Routes: route, Services: []Service{{Name: "w", Image: "app", Health: hc, Storage: []Storage{{Path: "/d", Kind: "data", Backup: "files"}}}}}, "image: app"},
 	} {
-		probs := c.f.check()
-		if !strings.Contains(strings.Join(probs, "\n"), c.want) {
-			t.Errorf("%s: %v, want %q", name, probs, c.want)
+		// c.want is the phrase of Circuit's own check, which the shared
+		// validator replaces; each case must still be refused.
+		if probs := checkFile(t, c.f); len(probs) == 0 {
+			t.Errorf("%s: accepted, and Circuit refused it for %q", name, c.want)
 		}
 	}
 	// 16384k is 16m in binary units.
-	if probs := (&File{Name: "a", Routes: route, Resources: Resources{Memory: "16384k"}}).check(); len(probs) != 0 {
+	if probs := checkFile(t, File{Name: "a", Routes: route, Resources: Resources{Memory: "16384k"}}); len(probs) != 0 {
 		t.Errorf("a 16384k ceiling: %v", probs)
 	}
 	ok := File{Name: "a", Routes: route, Settings: []Setting{{Name: "REDIS", Default: &v}},
 		Run:       &Run{Environment: map[string]string{"X": "${REDIS}"}},
 		Resources: Resources{Memory: "16m"}}
-	if probs := ok.check(); len(probs) != 0 {
+	if probs := checkFile(t, ok); len(probs) != 0 {
 		t.Errorf("a plain setting's default, a ${NAME} in run and a 16m ceiling: %v", probs)
 	}
 	// The proxy's address may be named in run.environment and in a
@@ -396,11 +349,11 @@ func TestRevision11FileRules(t *testing.T) {
 	proxy := File{Name: "a", Routes: route,
 		Run:      &Run{Environment: map[string]string{"TRUSTED": "${BACKBAR_PROXY_ADDRESS}"}},
 		Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "GF_AUTH_PROXY_WHITELIST": "${BACKBAR_PROXY_ADDRESS}"}, Storage: pgData}}}
-	if probs := proxy.check(); len(probs) != 0 {
+	if probs := checkFile(t, proxy); len(probs) != 0 {
 		t.Errorf("${BACKBAR_PROXY_ADDRESS} in run and a service: %v", probs)
 	}
 	other := File{Name: "a", Routes: route, Services: []Service{{Name: "s", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": "a", "X": "${BACKBAR_MAIL_HOST}"}}}}
-	if probs := other.check(); !strings.Contains(strings.Join(probs, "\n"), "names ${BACKBAR_MAIL_HOST}") {
+	if probs := checkFile(t, other); !strings.Contains(strings.Join(probs, "\n"), "names ${BACKBAR_MAIL_HOST}") {
 		t.Errorf("${BACKBAR_MAIL_HOST} in a service: %v", probs)
 	}
 	// A2.2's engines, by the last component of the repository (round 18).
@@ -410,14 +363,14 @@ func TestRevision11FileRules(t *testing.T) {
 		"cockroachdb/cockroach:v24": true, "percona/percona-server-mongodb:7.0": true, "localhost:5000/mariadb-custom:1": true, "minio/minio:latest": false,
 		"nginx:1.27": false, "example.org/postgresql/tools:1": false, "redisinsight/redisinsight": false,
 	} {
-		if got := databaseEngine(image); got != want {
-			t.Errorf("databaseEngine(%s) = %v, want %v", image, got, want)
+		if got := declaration.IsDatabaseEngine(image); got != want {
+			t.Errorf("IsDatabaseEngine(%s) = %v, want %v", image, got, want)
 		}
 	}
 	// A POSTGRES_DB of 34 characters, and names beside the kept ones.
 	edge := File{Name: "deployer", Routes: route, Services: []Service{{Name: "files-store", Image: "img:1", Health: hc},
 		{Name: "db", Image: "postgres:16", Environment: map[string]string{"POSTGRES_DB": strings.Repeat("a", 34)}, Storage: pgData}}}
-	if probs := edge.check(); len(probs) != 0 {
+	if probs := checkFile(t, edge); len(probs) != 0 {
 		t.Errorf("names beside the kept ones: %v", probs)
 	}
 	// What revision 17 accepts: a service's data folder with the default
@@ -425,7 +378,7 @@ func TestRevision11FileRules(t *testing.T) {
 	// a service with no health, a card role with its card page, and the web
 	// service and a service keeping some of the seven capabilities as root.
 	fine := File{Name: "a", Relax: []string{"root"}, Capabilities: []string{"CHOWN", "SETUID", "SETGID"},
-		Roles: []Role{{Name: "porter", Card: true}},
+		Roles: []Role{{Name: "porter", Label: "Porter", Card: true}},
 		Routes: []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderPerson}},
 			{Path: "/card", Methods: []string{"GET"}, Who: "porter", Readers: []string{ReaderPerson}, CardPage: "Porter card"}},
 		Outbound: []Outbound{{Host: "api.example.org"}},
@@ -437,10 +390,10 @@ func TestRevision11FileRules(t *testing.T) {
 			{Name: "prod", Image: "img:2", Relax: []string{"root", "writable_root"}, Capabilities: []string{"DAC_OVERRIDE", "FOWNER", "FSETID", "KILL"}},
 		}}
 	// An engine with no data folder keeps nothing, and is allowed.
-	if probs := (&File{Name: "a", Routes: route, Services: []Service{{Name: "cache", Image: "redis:7"}}}).check(); len(probs) != 0 {
+	if probs := checkFile(t, File{Name: "a", Routes: route, Services: []Service{{Name: "cache", Image: "redis:7"}}}); len(probs) != 0 {
 		t.Errorf("an engine with no data folder: %v", probs)
 	}
-	if probs := fine.check(); len(probs) != 0 {
+	if probs := checkFile(t, fine); len(probs) != 0 {
 		t.Errorf("revision 17's accepted storage, cards and capabilities: %v", probs)
 	}
 	if got := (Storage{Kind: "data"}).BackupMethod(); got != "files" {
@@ -451,36 +404,28 @@ func TestRevision11FileRules(t *testing.T) {
 	}
 }
 
-// The schema refuses readers without person; the Go check is a second line
-// for a File built in code (addendum 1, J4).
+// Readers without person are refused (addendum 1, J4).
 func TestReadersNeedPersonWithoutTheSchema(t *testing.T) {
 	f := File{Name: "a", Routes: []Route{{Path: "/", Methods: []string{"GET"}, Who: WhoUser, Readers: []string{ReaderNetwork}}}}
-	if probs := f.check(); len(probs) == 0 || !strings.Contains(strings.Join(probs, "\n"), "readers must include person") {
+	if probs := checkFile(t, f); len(probs) == 0 {
 		t.Fatalf("got %v", probs)
 	}
 }
 
-// breaksRule is the rule an example's # breaks: line names, such as
-// "# breaks: A3, rule 2: …", or 0.
-var breaksRule = regexp.MustCompile(`(?m)^# breaks: A3, rule ([1-4])\b`)
-
-// Every invalid example marked file whose # breaks: line names one of A3's
-// four rules is refused by that rule, so an example that a syntax error or
-// another rule refuses first does not pass for the rule it was written for.
-func TestSharedExamplesBreakTheirRule(t *testing.T) {
-	invalid, _ := filepath.Glob("testdata/examples/invalid/*.backbar.yaml")
-	for _, p := range invalid {
-		b, err := os.ReadFile(p)
+// The review files of revision 13's addenda each hold a wildcard route, and
+// each is refused quickly.
+func TestReviewFiles(t *testing.T) {
+	for _, name := range []string{"headcap", "casehook", "thirdparty-h2a", "mixcase", "widepair"} {
+		b, err := os.ReadFile("testdata/review/" + name + ".backbar.yaml")
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := breaksRule.FindSubmatch(b)
-		if check, _ := marking(b); m == nil || check != "file" {
-			continue
+		start := time.Now()
+		if _, err := Parse(b); err == nil {
+			t.Errorf("%s: accepted, want a wildcard refused", name)
 		}
-		want := fmt.Sprintf("(A3, rule %s)", m[1])
-		if _, err := Parse(b); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: got %v, want rule %s", filepath.Base(p), err, m[1])
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("%s took %v", name, d)
 		}
 	}
 }

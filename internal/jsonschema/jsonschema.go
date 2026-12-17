@@ -38,25 +38,57 @@ var Keywords = []string{
 type Schema struct {
 	root     map[string]any
 	patterns map[string]*regexp.Regexp
+	// id is the schema's $id, and set holds every schema of the set New or
+	// NewSet built, by $id, so that a $ref may name a sibling schema.
+	id  string
+	set map[string]*Schema
 }
 
 // New parses a schema. It refuses a keyword outside Keywords, a $ref that
-// is not a local "#/..." pointer or that names nothing, and a pattern that
-// Go's regexp package cannot compile.
+// is not a "#/..." pointer within the schema or a sibling of its set (see
+// NewSet), or that names nothing, and a pattern that Go's regexp package
+// cannot compile.
 func New(raw []byte) (*Schema, error) {
-	var root any
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return nil, fmt.Errorf("jsonschema: %w", err)
-	}
-	m, ok := root.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("jsonschema: the schema is not an object")
-	}
-	s := &Schema{root: m, patterns: map[string]*regexp.Regexp{}}
-	if err := s.check(m, "#"); err != nil {
+	set, err := NewSet(raw)
+	if err != nil {
 		return nil, err
 	}
-	return s, nil
+	return set[0], nil
+}
+
+// NewSet parses schemas that refer to each other. A $ref may name a
+// sibling by a relative reference such as "other.schema.json#/$defs/x",
+// which is resolved against the referring schema's $id, as Machine's
+// decisions schema names the backbar.yaml schema. The schemas are returned
+// in the order given.
+func NewSet(raws ...[]byte) ([]*Schema, error) {
+	set := map[string]*Schema{}
+	out := make([]*Schema, 0, len(raws))
+	for _, raw := range raws {
+		var root any
+		if err := json.Unmarshal(raw, &root); err != nil {
+			return nil, fmt.Errorf("jsonschema: %w", err)
+		}
+		m, ok := root.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("jsonschema: the schema is not an object")
+		}
+		id, _ := m["$id"].(string)
+		s := &Schema{root: m, patterns: map[string]*regexp.Regexp{}, id: id, set: set}
+		if id != "" {
+			if _, dup := set[id]; dup {
+				return nil, fmt.Errorf("jsonschema: two schemas have the $id %s", id)
+			}
+			set[id] = s
+		}
+		out = append(out, s)
+	}
+	for _, s := range out {
+		if err := s.check(s.root, "#"); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 var known = func() map[string]bool {
@@ -115,7 +147,7 @@ func (s *Schema) check(node any, where string) error {
 			if !ok {
 				return fmt.Errorf("jsonschema: %s/$ref must be text", where)
 			}
-			if _, err := s.resolve(ref); err != nil {
+			if _, _, err := s.resolve(ref); err != nil {
 				return fmt.Errorf("jsonschema: %s: %w", where, err)
 			}
 		case "pattern":
@@ -133,12 +165,22 @@ func (s *Schema) check(node any, where string) error {
 	return nil
 }
 
-func (s *Schema) resolve(ref string) (any, error) {
-	frag, ok := strings.CutPrefix(ref, "#")
+func (s *Schema) resolve(ref string) (any, *Schema, error) {
+	target, frag, ok := strings.Cut(ref, "#")
 	if !ok {
-		return nil, fmt.Errorf("$ref %q is not a reference within the schema", ref)
+		return nil, nil, fmt.Errorf("$ref %q has no fragment", ref)
 	}
-	var node any = s.root
+	owner := s
+	if target != "" {
+		if strings.Contains(target, ":") || strings.HasPrefix(target, "/") || s.id == "" {
+			return nil, nil, fmt.Errorf("$ref %q is not a reference within the schema or to a sibling", ref)
+		}
+		base := s.id[:strings.LastIndex(s.id, "/")+1] + target
+		if owner, ok = s.set[base]; !ok {
+			return nil, nil, fmt.Errorf("$ref %q names a schema that is not in the set", ref)
+		}
+	}
+	var node any = owner.root
 	for _, part := range strings.Split(frag, "/") {
 		if part == "" {
 			continue
@@ -146,13 +188,13 @@ func (s *Schema) resolve(ref string) (any, error) {
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
 		m, ok := node.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("$ref %q names nothing", ref)
+			return nil, nil, fmt.Errorf("$ref %q names nothing", ref)
 		}
 		if node, ok = m[part]; !ok {
-			return nil, fmt.Errorf("$ref %q names nothing", ref)
+			return nil, nil, fmt.Errorf("$ref %q names nothing", ref)
 		}
 	}
-	return node, nil
+	return node, owner, nil
 }
 
 // Validate returns every way instance breaks the schema, each as one line
@@ -172,8 +214,8 @@ func (s *Schema) errors(inst any, schema any, path string) []string {
 	sc := schema.(map[string]any)
 	var out []string
 	if ref, ok := sc["$ref"].(string); ok {
-		target, _ := s.resolve(ref)
-		out = append(out, s.errors(inst, target, path)...)
+		target, owner, _ := s.resolve(ref)
+		out = append(out, owner.errors(inst, target, path)...)
 	}
 	if t, ok := sc["type"]; ok && !isType(inst, t) {
 		return append(out, fmt.Sprintf("%s: expected %v", path, t))

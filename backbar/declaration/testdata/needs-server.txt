@@ -1,0 +1,18 @@
+# The valid examples of Machine's corpus that need the server: Machine's
+# check_files accepts each pair, and check_server still asks the server a
+# question that the pair's content raises, which Circuit cannot answer
+# offline. Machine's examples do not yet say so; once an example carries a
+# "# server:" line, remove its entry here. Each line is the example's path
+# under testdata/examples without its ending, a tab, then the question.
+valid/browser	browser.framable names the copies frontdesk, wardboard, and only the server can say whether it has each of them and whether any is this copy (A2.5).
+valid/card-page-opening	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal.
+valid/card-role-pages	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal.
+valid/complete	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal. browser.framable names the copies frontdesk, and only the server can say whether it has each of them and whether any is this copy (A2.5).
+valid/framing	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal. browser.framable names the copies frontdesk, and only the server can say whether it has each of them and whether any is this copy (A2.5).
+valid/network-readers	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal.
+valid/services	backbar.yaml declares data.class: health, and only the server can say whether its data class (provision_data_class, A8) allows health.
+valid/third-party-own	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal.
+valid/third-party	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal.
+valid/webhooks	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal.
+valid/two-copies/north	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal. browser.framable names the copies frontdesk, and only the server can say whether it has each of them and whether any is this copy (A2.5).
+valid/two-copies/south	backbar.yaml declares data.class: personal, and only the server can say whether its data class (provision_data_class, A8) allows personal. browser.framable names the copies frontdesk-south, and only the server can say whether it has each of them and whether any is this copy (A2.5).
