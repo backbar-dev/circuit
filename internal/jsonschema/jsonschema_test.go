@@ -101,3 +101,15 @@ func TestSiblingReference(t *testing.T) {
 		t.Error("an absolute reference was accepted")
 	}
 }
+
+func TestMaxLengthCountsCodePoints(t *testing.T) {
+	s, err := New([]byte(`{"type":"string","maxLength":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, ok := range map[string]bool{"": true, "é⚓": true, "é⚓a": false, "aaa": false} {
+		if problems := s.Validate(v); (len(problems) == 0) != ok {
+			t.Errorf("%q: %v", v, problems)
+		}
+	}
+}

@@ -433,10 +433,22 @@ func checkRelax(where string, c map[string]any) []string {
 	return out
 }
 
-// checkStorage checks that each folder is listed once, and that none holds
-// another (A2.2).
+// Machine uses this part of the folder path in each volume name.
+var volumePunctuation = regexp.MustCompile(`[^a-z0-9]+`)
+
+func volumeSlug(path string) string {
+	name := strings.Trim(volumePunctuation.ReplaceAllString(strings.ToLower(path), "_"), "_")
+	if name == "" {
+		return "root"
+	}
+	return name
+}
+
+// checkStorage checks that each folder is listed once, that none holds
+// another and that distinct volumes get distinct names (A2.2).
 func checkStorage(where string, entries []map[string]any) []string {
 	var out, seen []string
+	volumes := make(map[string]string)
 	for _, e := range entries {
 		path := strOf(e["path"])
 		for _, other := range seen {
@@ -445,6 +457,15 @@ func checkStorage(where string, entries []map[string]any) []string {
 			}
 		}
 		seen = append(seen, path)
+		if strOf(e["kind"]) == "temp" {
+			continue
+		}
+		name := volumeSlug(path)
+		if other, ok := volumes[name]; !ok {
+			volumes[name] = path
+		} else if other != path {
+			out = append(out, fmt.Sprintf("%s: the folders %s and %s would be kept in volumes of the same name, which ends %s; rename one folder (A2.2).", where, other, path, name))
+		}
 	}
 	return out
 }
