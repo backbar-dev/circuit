@@ -1522,7 +1522,9 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
-## Unreleased
+## Upgrading from v0.37
+
+v0.38.0 adds three checks to app CI.
 
 `app-ci.yml` now runs three more checks on every pull request and every push, which the starter's own self-test used to run before apps moved to this workflow. No change is needed in an app that has the starter's files.
 
