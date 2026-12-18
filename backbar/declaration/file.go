@@ -164,8 +164,22 @@ func IsDatabaseEngine(image string) bool {
 // and websocket or max_body at the top level. The decisions file alone
 // tells us whether the owner granted third-party treatment.
 func ThirdPartyForms(d map[string]any) []string {
+	return thirdPartyForms(d, false)
+}
+
+// A4 reserves site-wide keys even when redundant. For A7, only a request
+// that changes the treatment of the app can justify keeping its grant.
+func thirdPartyForms(d map[string]any, effectiveOnly bool) []string {
 	var out []string
-	for _, r := range maps(d["routes"]) {
+	websocket, body := has(d, "websocket"), has(d, "max_body")
+	var routes []map[string]any
+	if effectiveOnly {
+		routes = servingRoutes(d)
+		websocket, body = effectiveSiteForms(d, routes)
+	} else {
+		routes = maps(d["routes"])
+	}
+	for _, r := range routes {
 		if isAny(strs(r["methods"])) {
 			out = append(out, "methods: [any]")
 			break
@@ -176,12 +190,36 @@ func ThirdPartyForms(d map[string]any) []string {
 			out = append(out, kv[0]+": "+kv[1])
 		}
 	}
-	for _, k := range []string{"websocket", "max_body"} {
-		if has(d, k) {
-			out = append(out, k+" at the top level")
-		}
+	if websocket {
+		out = append(out, "websocket at the top level")
+	}
+	if body {
+		out = append(out, "max_body at the top level")
 	}
 	return out
+}
+
+// A site-wide setting counts only if at least one route gains a WebSocket
+// or a larger body limit. A3's defaults are separate from the 10m threshold.
+func effectiveSiteForms(d map[string]any, routes []map[string]any) (websocket, body bool) {
+	var limit int64
+	if size, ok := d["max_body"].(string); ok {
+		limit = sizeBytes(size)
+	}
+	for _, r := range routes {
+		if d["websocket"] == true && r["who"] != "public" && r["who"] != "webhook" &&
+			r["websocket"] != true && slices.Contains(strs(r["methods"]), "GET") {
+			websocket = true
+		}
+		normal := "1m"
+		if r["who"] == "webhook" {
+			normal = "256k"
+		}
+		if !has(r, "max_body") && limit > sizeBytes(normal) {
+			body = true
+		}
+	}
+	return websocket, body
 }
 
 // framableProduct is A2.5's refusal of a third-party product that asks

@@ -90,6 +90,8 @@ func checkPair(d, x map[string]any, defaultMemory string) []string {
 		for _, form := range ThirdPartyForms(d) {
 			missing("the third-party form "+form, "third_party: { why: ... }")
 		}
+	} else if len(thirdPartyForms(d, true)) == 0 {
+		stale("third_party")
 	}
 
 	// The data class (A7).
