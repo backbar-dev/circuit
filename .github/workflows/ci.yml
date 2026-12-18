@@ -71,6 +71,16 @@ jobs:
       # Machine's vendored backbar.yaml examples equals the verdict the
       # example declares, and Circuit refuses every mutant of them that
       # Machine's own checks refuse. scripts/vendor-machine-spec.sh moves both.
+      - name: Reproduce the locked specification and gateway fixture from Machine main
+        run: |
+          if ! python3 -I -c 'import yaml'; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o Acquire::Retries=3 install -y -qq python3-yaml
+            mkdir "$RUNNER_TEMP/pyyaml"
+            ln -s /usr/bin/python3 "$RUNNER_TEMP/pyyaml/python3"
+            export PATH="$RUNNER_TEMP/pyyaml:$PATH"
+          fi
+          bash scripts/vendor-machine-spec.sh --check
       - name: Machine's backbar.yaml examples and the differential corpus
         run: go test -count=1 -v -run '^(TestMachine|TestDifferential)' ./backbar/declaration/
       # Circuit's own capabilities.yaml must agree with the repository: every

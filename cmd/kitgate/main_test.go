@@ -47,8 +47,10 @@ func TestMachineGatewayPinDetectsDrift(t *testing.T) {
 	}
 	changed := "sha256:" + digit + pinnedGateway.Digest[len("sha256:")+1:]
 	data := strings.Replace(string(interlockPin), pinnedGateway.Digest, changed, 1)
-	if _, err := readGatewayPin([]byte(data)); err == nil || !strings.Contains(err.Error(), "machine.lock") {
-		t.Fatalf("digest change should fail the hash check, got %v", err)
+	for _, edited := range []string{data, string(interlockPin) + "\n"} {
+		if _, err := readGatewayPin([]byte(edited)); err == nil || !strings.Contains(err.Error(), "machine.lock") {
+			t.Fatalf("changed fixture should fail the hash check, got %v", err)
+		}
 	}
 }
 

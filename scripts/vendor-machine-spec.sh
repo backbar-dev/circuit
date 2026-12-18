@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # vendor-machine-spec.sh <machine-commit> [machine-checkout]
+# vendor-machine-spec.sh --check [machine-checkout] verifies the lock in a copy.
 #
 # Vendors Machine's backbar.yaml version 1 specification into Circuit's
 # shared validator, backbar/declaration, at one Machine commit:
@@ -28,15 +29,20 @@
 # commit. Fix Circuit, or raise the example with Machine. Never edit a
 # vendored file to make the harness pass.
 #
-# The commit is read from a checkout when one is given, and otherwise from a
-# fresh partial clone of github.com/backbar-dev/machine.
+# Use a full commit from Machine main. A local checkout needs an up-to-date
+# origin/main. Without one, the script clones backbar-dev/machine itself.
 set -euo pipefail
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then
-  echo "usage: $0 <machine-commit> [machine-checkout]" >&2
+  echo "usage: $0 <machine-commit|--check> [machine-checkout]" >&2
   exit 2
 fi
 commit=$1
+if [[ "$commit" != --check && ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "expected a full Machine commit id" >&2
+  exit 2
+fi
+export GIT_NO_REPLACE_OBJECTS=1
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 work=$(mktemp -d)
@@ -45,10 +51,26 @@ trap 'rm -rf "$work"' EXIT
 if [[ $# -eq 2 ]]; then
   src=$(cd "$2" && pwd)
 else
-  src=$work/machine
-  git clone -q --filter=blob:none --no-checkout https://github.com/backbar-dev/machine.git "$src"
+  for attempt in 1 2 3; do
+    src=$work/machine-$attempt
+    if git clone -q --no-checkout --single-branch --branch main --no-tags \
+        https://github.com/backbar-dev/machine.git "$src"; then
+      break
+    fi
+    if [[ "$attempt" == 3 ]]; then exit 1; fi
+    sleep "$attempt"
+  done
 fi
+if [[ "$commit" == --check ]]; then
+  bash "$root/scripts/tests/test-machine-import.sh" "$src"
+  exit
+fi
+bash "$root/scripts/differential/check-import-paths.sh"
 full=$(git -C "$src" rev-parse --verify "$commit^{commit}")
+if [[ "$full" != "$commit" ]] || ! git -C "$src" merge-base --is-ancestor "$full" refs/remotes/origin/main; then
+  echo "expected a commit on Machine main" >&2
+  exit 1
+fi
 mkdir "$work/m"
 git -C "$src" archive "$full" spec/backbar-yaml/v1 scripts/server | tar -x -C "$work/m"
 spec=$work/m/spec/backbar-yaml/v1
@@ -95,10 +117,17 @@ cp -R "$spec/examples" "$dest/testdata/examples"
 } > "$dest/spec/machine.lock"
 
 # The differential corpus: one mutant in every 25, and the review's cases.
-python3 -I "$root/scripts/differential/gen.py" "$spec/examples" 2>/dev/null |
+# Local and CI versions of gzip produce different bytes for the same JSON.
+# Keep the gzip header and compression level fixed on all hosts.
+export TMPDIR="$work"
+python3 -I "$root/scripts/differential/gen.py" "$spec/examples" |
   python3 -I "$root/scripts/differential/oracle.py" "$work/m/scripts/server" "$full" 25 \
     "$root/scripts/differential/review-cases.json" |
-  gzip -n -9 > "$dest/testdata/differential.json.gz"
+  python3 -I -c '
+import gzip, sys
+with gzip.GzipFile(filename="", fileobj=sys.stdout.buffer, mode="wb", compresslevel=9, mtime=0) as stream:
+    stream.write(sys.stdin.buffer.read())
+' > "$dest/testdata/differential.json.gz"
 
 echo "Vendored Machine $full into a copy: $(grep -c '^sha256 ' "$dest/spec/machine.lock") files."
 (cd "$copy" && go test -count=1 -run 'TestMachine|TestDifferential' ./backbar/declaration/ ./cmd/kitgate/)
