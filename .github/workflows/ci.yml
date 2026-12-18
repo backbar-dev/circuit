@@ -63,6 +63,10 @@ jobs:
         run: go test -count=1 -run 'TestEmbeddedSQLiteVersion' -v ./sqlitex/
       - name: Tests (race detector)
         run: go test -tags kittest -race -count=1 ./...
+      # A production build, with neither kittest nor dev, requires the proxy's
+      # address before it serves a protected route.
+      - name: The production build requires BACKBAR_PROXY_ADDRESS
+        run: go test -count=1 ./internal/proxyaddr/ ./router/ ./serve/
       # The shared validator's proof: Circuit's verdict on every one of
       # Machine's vendored backbar.yaml examples equals the verdict the
       # example declares, and Circuit refuses every mutant of them that

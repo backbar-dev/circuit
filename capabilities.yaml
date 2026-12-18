@@ -42,7 +42,11 @@ capabilities:
       - gateway/assertion.go
       - internal/signedid
       - internal/verified
+      - internal/proxyaddr
     tests:
+      - internal/proxyaddr/proxyaddr_test.go
+      - router/proxy_test.go
+      - serve/proxy_test.go
       - gateway/assertion_test.go
       - gateway/assertion_keys_test.go
       - gateway/assertion_vectors_test.go

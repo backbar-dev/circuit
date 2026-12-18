@@ -68,7 +68,8 @@ func runProject(pid int, suffix string) string {
 var runProjectRe = regexp.MustCompile(`^kitgate-(\d+)-[0-9a-f]+$`)
 
 // pickSubnet chooses a /24 in testRange that overlaps none of taken, at
-// random, so that two runs rarely try the same one.
+// random, so that two runs rarely try the same one. Its lower half is the
+// network stand-in's and its upper half the app's proxy network.
 func pickSubnet(taken []netip.Prefix) error {
 	free := []netip.Prefix{}
 	base := testRange.Addr().As4()
@@ -94,8 +95,11 @@ func pickSubnet(taken []netip.Prefix) error {
 	n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(free))))
 	p := free[n.Int64()]
 	a := p.Addr().As4()
-	insideSubnet = p.String()
+	insideSubnet = fmt.Sprintf("%d.%d.%d.0/25", a[0], a[1], a[2])
 	insideAddr = fmt.Sprintf("%d.%d.%d.10", a[0], a[1], a[2])
+	proxySubnet = fmt.Sprintf("%d.%d.%d.128/25", a[0], a[1], a[2])
+	proxyRange = fmt.Sprintf("%d.%d.%d.192/26", a[0], a[1], a[2])
+	proxyAddr = fmt.Sprintf("%d.%d.%d.130", a[0], a[1], a[2])
 	return nil
 }
 
@@ -129,11 +133,14 @@ func takenPrefixes() []netip.Prefix {
 // it picks another /24 and tries once more.
 func (t *tester) up() error {
 	err := t.compose("up", "-d", "--wait", "--wait-timeout", "120")
-	if err == nil || !t.network || !strings.Contains(strings.ToLower(err.Error()), "overlap") {
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "overlap") {
 		return err
 	}
 	oldSubnet, oldAddr := insideSubnet, insideAddr
-	if perr := pickSubnet(append(takenPrefixes(), netip.MustParsePrefix(oldSubnet))); perr != nil {
+	oldProxySubnet, oldProxyRange, oldProxyAddr := proxySubnet, proxyRange, proxyAddr
+	old := netip.MustParsePrefix(oldSubnet)
+	old = netip.PrefixFrom(old.Addr(), 24)
+	if perr := pickSubnet(append(takenPrefixes(), old)); perr != nil {
 		return err
 	}
 	path := filepath.Join(t.dir, "compose.yml")
@@ -141,7 +148,10 @@ func (t *tester) up() error {
 	if rerr != nil {
 		return err
 	}
-	c := strings.NewReplacer(oldSubnet, insideSubnet, oldAddr+"/32", insideAddr+"/32", "ipv4_address: "+oldAddr+"\n", "ipv4_address: "+insideAddr+"\n").Replace(string(b))
+	c := strings.NewReplacer(oldSubnet, insideSubnet, oldAddr+"/32", insideAddr+"/32", "ipv4_address: "+oldAddr+"\n", "ipv4_address: "+insideAddr+"\n",
+		oldProxySubnet, proxySubnet, oldProxyRange, proxyRange,
+		"ipv4_address: "+oldProxyAddr+"\n", "ipv4_address: "+proxyAddr+"\n",
+		"BACKBAR_PROXY_ADDRESS="+oldProxyAddr+"\n", "BACKBAR_PROXY_ADDRESS="+proxyAddr+"\n").Replace(string(b))
 	if werr := os.WriteFile(path, []byte(c), 0o644); werr != nil {
 		return err
 	}

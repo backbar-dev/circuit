@@ -79,7 +79,17 @@ func TestStrangerHeadersAreDeleted(t *testing.T) {
 	}
 }
 
-func TestUnsetProxyAddressKeepsTodaysBehaviourAndLogsOnce(t *testing.T) {
+// requireProxy makes the routers built in t behave as in a binary that does
+// (true) or does not (false) require a proxy address.
+func requireProxy(t *testing.T, on bool) {
+	t.Helper()
+	old := proxyRequired
+	proxyRequired = func() bool { return on }
+	t.Cleanup(func() { proxyRequired = old })
+}
+
+func TestUnsetProxyAddressInDevOrTestBuildKeepsTodaysBehaviourAndLogsOnce(t *testing.T) {
+	requireProxy(t, false)
 	t.Setenv(gateway.EnvProxyAddress, "")
 	var buf bytes.Buffer
 	rt := New(Options{PublicOrigin: origin, MaxInFlight: -1, Log: slog.New(slog.NewTextHandler(&buf, nil))})
@@ -112,4 +122,48 @@ func TestMalformedProxyAddressStopsTheApp(t *testing.T) {
 		}
 	}()
 	proxyRouter("not-an-address")
+}
+
+func TestUnsetProxyAddressInProductionRefusesEveryGatedRequest(t *testing.T) {
+	requireProxy(t, true)
+	t.Setenv(gateway.EnvProxyAddress, "")
+	var buf bytes.Buffer
+	rt := New(Options{PublicOrigin: origin, MaxInFlight: -1, Log: slog.New(slog.NewTextHandler(&buf, nil))})
+	reached := false
+	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) { reached = true })
+	var seen http.Header
+	rt.HandleFunc("GET /open", access.Public("seen"), func(w http.ResponseWriter, r *http.Request) { seen = r.Header.Clone() })
+	for _, remote := range []string{"10.232.1.2:5000", "10.232.1.9:5000", "192.0.2.1:1234"} {
+		if got := fromAddr(rt, remote, nil).Code; got != http.StatusServiceUnavailable {
+			t.Errorf("production, no BACKBAR_PROXY_ADDRESS, from %s: %d, want 503", remote, got)
+		}
+	}
+	if reached {
+		t.Error("a gated handler ran with no proxy address in a production binary")
+	}
+	if n := strings.Count(buf.String(), "BACKBAR_PROXY_ADDRESS is not set, and GET /home is a protected route"); n != 1 {
+		t.Errorf("the refusal is logged %d times, want 1: %s", n, buf.String())
+	}
+	if strings.Contains(buf.String(), "accepted from any source") {
+		t.Errorf("a production binary claims to accept identity headers from any source: %s", buf.String())
+	}
+	// A public route still answers, with every identity header deleted.
+	r := httptest.NewRequest("GET", "/open", nil)
+	r.Header.Set(gateway.HeaderEmail, "u@example.net")
+	w := httptest.NewRecorder()
+	rt.ServeHTTP(w, r)
+	if w.Code != 200 || seen.Get(gateway.HeaderEmail) != "" {
+		t.Errorf("public route with no proxy address: %d, Remote-Email %q; want 200 and none", w.Code, seen.Get(gateway.HeaderEmail))
+	}
+}
+
+func TestProxyAddressInProductionIsBelievedOnlyFromTheProxy(t *testing.T) {
+	requireProxy(t, true)
+	rt := proxyRouter("10.232.1.2")
+	if got := fromAddr(rt, "10.232.1.2:5000", nil).Code; got != 200 {
+		t.Errorf("production, the proxy: %d, want 200", got)
+	}
+	if got := fromAddr(rt, "10.232.1.9:5000", nil).Code; got != 401 {
+		t.Errorf("production, another address: %d, want 401", got)
+	}
 }
