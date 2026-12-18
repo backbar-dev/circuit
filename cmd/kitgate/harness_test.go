@@ -11,7 +11,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/backbar-dev/circuit/gateway"
 	"io"
 	"net/http"
 	"os"
@@ -21,6 +20,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/backbar-dev/circuit/backbar/declaration"
+	"github.com/backbar-dev/circuit/gateway"
 )
 
 const fakeDocker = `#!/bin/sh
@@ -78,6 +80,8 @@ func buildKitgate(t *testing.T) string {
 	return bin
 }
 
+const legacyRenderer = "34abbb302c3346aafa5c6705a4c27f007bef7eaa"
+
 // The child never contacts a renderer or starts a stack. Only the role
 // manifest is needed to inspect the app environment at fake compose up.
 type fakeTransport struct{}
@@ -90,10 +94,19 @@ func (fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch filepath.Base(req.URL.Path) {
 	case "auth.caddy":
 		body = "# test only"
+	case "backbarlib.py":
+		if req.URL.Path != "/backbar-dev/machine/"+*scaffoldRef+"/scripts/server/backbarlib.py" {
+			return nil, fmt.Errorf("unexpected library URL %s", req.URL)
+		}
+		body = "# shared rules"
 	case "render-app-roles.sh", "check-restore-guard.py", "render-egress.py", "render-app-uids.py", "render-app-links.py", "stacklib.py":
 		body = ":"
 	case "render-caddy-routes.sh":
-		body = "mkdir -p \"$2\" && printf 'starterapp\\tadmin\\n' > \"$2/app-roles.tsv\""
+		if *scaffoldRef != legacyRenderer {
+			body = `test -f "$(dirname "$0")/../scripts/server/backbarlib.py" || exit 1
+`
+		}
+		body += `mkdir -p "$2" && printf 'starterapp\tadmin\n' > "$2/app-roles.tsv"`
 	default:
 		return nil, fmt.Errorf("unexpected fixture URL %s", req.URL)
 	}
@@ -257,13 +270,29 @@ func TestKitgateStartsTheAppInEnforce(t *testing.T) {
 
 // Use the test child even when the production CLI is held for Machine.
 func TestKitgateIncompleteRenderer(t *testing.T) {
+	if *scaffoldRef != declaration.VendoredSpec().Commit {
+		t.Fatal("the default renderer revision differs from the vendored Machine specification")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	needStack(t, invokeGate(t, exe, true, plainAppYAML))
+	t.Run("legacy override", func(t *testing.T) {
+		t.Setenv("KITGATE_TEST_MISSING", "backbarlib.py")
+		needStack(t, invokeGate(t, exe, true, plainAppYAML, "-scaffold-ref", legacyRenderer))
+	})
+	t.Run("override requiring shared rules", func(t *testing.T) {
+		needStack(t, invokeGate(t, exe, true, plainAppYAML, "-scaffold-ref", "other"))
+		t.Setenv("KITGATE_TEST_MISSING", "backbarlib.py")
+		r := invokeGate(t, exe, true, plainAppYAML, "-scaffold-ref", "other")
+		if r.code != 1 || !strings.Contains(r.out, "route rendering failed before stack creation") || r.compose != "" {
+			t.Fatalf("missing rules did not stop the override: %+v", r)
+		}
+	})
 	for _, name := range []string{
 		"render-caddy-routes.sh", "render-app-roles.sh", "check-restore-guard.py",
-		"render-egress.py", "render-app-uids.py", "render-app-links.py", "stacklib.py",
+		"render-egress.py", "render-app-uids.py", "render-app-links.py", "stacklib.py", "backbarlib.py",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("KITGATE_TEST_MISSING", name)

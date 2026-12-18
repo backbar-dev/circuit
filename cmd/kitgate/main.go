@@ -91,10 +91,11 @@ func readGatewayPin(data []byte) (gatewayPin, error) {
 
 var pinnedGateway, pinErr = readGatewayPin(interlockPin)
 
+// Test routes with the renderer that went with the vendored specification.
+var defaultScaffoldRef = declaration.VendoredSpec().Commit
+
 const (
-	// Machine v2026.12.14, the first release of backbar-dev/machine.
-	defaultScaffoldRef = "34abbb302c3346aafa5c6705a4c27f007bef7eaa"
-	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+	defaultCaddyImage = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 	// A TCP forwarder that stands for the organisation's network: requests through
 	// it reach Caddy from insideAddr, which the gateway is told is a network.
 	defaultSocatImage = "alpine/socat:1.8.1.3@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771"
@@ -867,7 +868,7 @@ func (t *tester) checkRender(snippet, service string) {
 		return
 	}
 	defer os.RemoveAll(dir)
-	base := "https://raw.githubusercontent.com/backbar-dev/machine/" + *scaffoldRef + "/docker/"
+	base := "https://raw.githubusercontent.com/backbar-dev/machine/" + *scaffoldRef + "/"
 	files := map[string]string{
 		"docker-compose.yml":           "include:\n  - apps/auth/docker-compose.yml\n  - apps/" + service + "/docker-compose.yml\n",
 		"apps/auth/docker-compose.yml": "services:\n  auth:\n    image: example/auth\n",
@@ -879,18 +880,31 @@ func (t *tester) checkRender(snippet, service string) {
 		"apps/" + service + "/docker-compose.yml":    "services:\n  " + service + ":\n    image: example/app\n",
 		"apps/" + service + "/" + service + ".caddy": snippet,
 	}
-	// Machine runs its helpers from the renderer directory. Fetch the
-	// complete set from the same revision, including the shared library.
-	for _, s := range []string{
-		"render-caddy-routes.sh", "render-app-roles.sh", "check-restore-guard.py",
-		"render-egress.py", "render-app-uids.py", "render-app-links.py", "stacklib.py",
-	} {
-		body, err := fetch(base + s)
+	// Keep Machine's layout. The renderer imports its helpers by path.
+	fetchInput := func(name string) bool {
+		body, err := fetch(base + name)
 		if err != nil {
-			t.failf("render check: fetching %s: %v", s, err)
+			t.failf("render check: fetching %s: %v", name, err)
+			return false
+		}
+		files[name] = body
+		return true
+	}
+	// Older explicit revisions predate the shared rules. Require the library
+	// for the pinned renderer and any override that references it.
+	needRules := *scaffoldRef == defaultScaffoldRef
+	for _, name := range []string{
+		"docker/render-caddy-routes.sh", "docker/render-app-roles.sh", "docker/check-restore-guard.py",
+		"docker/render-egress.py", "docker/render-app-uids.py", "docker/render-app-links.py",
+		"docker/stacklib.py",
+	} {
+		if !fetchInput(name) {
 			return
 		}
-		files["bin/"+s] = body
+		needRules = needRules || strings.Contains(files[name], "backbarlib")
+	}
+	if needRules && !fetchInput("scripts/server/backbarlib.py") {
+		return
 	}
 	for name, body := range files {
 		p := filepath.Join(dir, name)
@@ -903,7 +917,7 @@ func (t *tester) checkRender(snippet, service string) {
 			return
 		}
 	}
-	out, err := exec.Command("bash", filepath.Join(dir, "bin", "render-caddy-routes.sh"), dir, filepath.Join(dir, "out")).CombinedOutput()
+	out, err := exec.Command("bash", filepath.Join(dir, "docker", "render-caddy-routes.sh"), dir, filepath.Join(dir, "out")).CombinedOutput()
 	t.check(err == nil, "the server's route renderer refuses the app's snippet:\n%s", out)
 	if b, err := os.ReadFile(filepath.Join(dir, "out", "app-roles.tsv")); err == nil {
 		t.appRoles = string(b)
