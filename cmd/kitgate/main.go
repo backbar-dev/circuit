@@ -28,6 +28,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
 	_ "embed"
@@ -37,7 +38,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/backbar-dev/circuit/backbar"
 	"html"
 	"io"
 	"net"
@@ -52,6 +52,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/backbar-dev/circuit/backbar"
+	"github.com/backbar-dev/circuit/backbar/declaration"
 	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/signedid"
 	"github.com/backbar-dev/circuit/manifest"
@@ -79,6 +81,10 @@ func readGatewayPin(data []byte) (gatewayPin, error) {
 	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(pin.Commit) ||
 		!regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(pin.Digest) || pin.Contract != 3 {
 		return gatewayPin{}, errors.New("invalid Interlock source, image or guard contract")
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != declaration.VendoredSpec().SHA256["../../cmd/kitgate/interlock.json"] {
+		return gatewayPin{}, errors.New("embedded Interlock fixture differs from spec/machine.lock")
 	}
 	return pin, nil
 }

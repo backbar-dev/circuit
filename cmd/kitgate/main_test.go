@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/netip"
 	"os"
 	"regexp"
@@ -16,15 +17,38 @@ func TestMachineGatewayPin(t *testing.T) {
 	if *gatewayRef != pinnedGateway.Commit || *gatewayImage != "ghcr.io/backbar-dev/interlock@"+pinnedGateway.Digest {
 		t.Fatal("the gateway defaults differ from Machine's pin")
 	}
+	future := pinnedGateway
+	future.Contract++
+	unsupported, err := json.Marshal(future)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, invalid := range []string{
+		string(unsupported),
 		"{}",
 		strings.Replace(string(interlockPin), pinnedGateway.Commit, "main", 1),
 		strings.Replace(string(interlockPin), pinnedGateway.Digest, "latest", 1),
 		strings.Replace(string(interlockPin), `"guard_contract"`, `"absent"`, 1),
 	} {
-		if _, err := readGatewayPin([]byte(invalid)); err == nil {
-			t.Fatal("accepted invalid Interlock pin")
+		if _, err := readGatewayPin([]byte(invalid)); err == nil || strings.Contains(err.Error(), "machine.lock") {
+			t.Fatalf("invalid Interlock pin must fail validation independently of the lock, got %v", err)
 		}
+	}
+}
+
+// Changing only the first hex digit leaves a well-formed digest.
+func TestMachineGatewayPinDetectsDrift(t *testing.T) {
+	if pinErr != nil {
+		t.Fatal(pinErr)
+	}
+	digit := "0"
+	if strings.HasPrefix(pinnedGateway.Digest, "sha256:0") {
+		digit = "1"
+	}
+	changed := "sha256:" + digit + pinnedGateway.Digest[len("sha256:")+1:]
+	data := strings.Replace(string(interlockPin), pinnedGateway.Digest, changed, 1)
+	if _, err := readGatewayPin([]byte(data)); err == nil || !strings.Contains(err.Error(), "machine.lock") {
+		t.Fatalf("digest change should fail the hash check, got %v", err)
 	}
 }
 

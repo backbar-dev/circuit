@@ -107,7 +107,7 @@ func TestMachineLock(t *testing.T) {
 		t.Fatalf("spec/machine.lock names the commit %q, not a full commit id", l.Commit)
 	}
 	seen := map[string]bool{}
-	for _, root := range []string{"spec/v1", examplesDir} {
+	for _, root := range []string{"spec/v1", examplesDir, "../../cmd/kitgate/interlock.json"} {
 		err := filepath.WalkDir(root, func(p string, de fs.DirEntry, err error) error {
 			if err != nil || de.IsDir() {
 				return err
@@ -123,7 +123,7 @@ func TestMachineLock(t *testing.T) {
 			case !ok:
 				t.Errorf("%s is not in spec/machine.lock; vendor with scripts/vendor-machine-spec.sh, never by hand", p)
 			case hex.EncodeToString(sum[:]) != want:
-				t.Errorf("%s differs from Machine %s; vendored files are never edited", p, l.Commit)
+				t.Errorf("%s differs from spec/machine.lock. Re-import with scripts/vendor-machine-spec.sh", p)
 			}
 			seen[p] = true
 			return nil
