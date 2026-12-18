@@ -80,7 +80,7 @@ func checkPair(d, x map[string]any, defaultMemory string) []string {
 		}
 		for _, name := range sortedKeys(tiers) {
 			if !services[name] {
-				out = append(out, fmt.Sprintf("backbar-decisions.yaml puts the service %s in a tier of its own, and backbar.yaml declares no service of that name. Only a service may have its own tier; the web service stays in the copy's tier (A7).", name))
+				out = append(out, fmt.Sprintf("backbar-decisions.yaml puts the service %s in a tier of its own, and backbar.yaml declares no service of that name. Only a service may have its own tier (A7).", name))
 			}
 		}
 	}
@@ -206,13 +206,9 @@ func checkPair(d, x map[string]any, defaultMemory string) []string {
 	}
 
 	// The browser (A2.5).
-	gb := mapOf(g["browser"])
-	b, isMap := d["browser"].(map[string]any)
-	if !isMap {
-		b = map[string]any{}
-		if len(gb) > 0 {
-			stale("browser")
-		}
+	b, gb := mapOf(d["browser"]), mapOf(g["browser"])
+	if b == nil && len(gb) > 0 {
+		stale("browser")
 	}
 	askedB, givenB := map[pairKey]bool{}, map[pairKey]bool{}
 	for _, h := range maps(b["hosts"]) {
