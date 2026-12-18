@@ -9,6 +9,25 @@ import (
 	"time"
 )
 
+func TestMachineGatewayPin(t *testing.T) {
+	if pinErr != nil {
+		t.Fatal(pinErr)
+	}
+	if *gatewayRef != pinnedGateway.Commit || *gatewayImage != "ghcr.io/backbar-dev/interlock@"+pinnedGateway.Digest {
+		t.Fatal("the gateway defaults differ from Machine's pin")
+	}
+	for _, invalid := range []string{
+		"{}",
+		strings.Replace(string(interlockPin), pinnedGateway.Commit, "main", 1),
+		strings.Replace(string(interlockPin), pinnedGateway.Digest, "latest", 1),
+		strings.Replace(string(interlockPin), `"guard_contract"`, `"absent"`, 1),
+	} {
+		if _, err := readGatewayPin([]byte(invalid)); err == nil {
+			t.Fatal("accepted invalid Interlock pin")
+		}
+	}
+}
+
 func TestLevelsAndAdmission(t *testing.T) {
 	user := &person{email: "u@example.org", role: "user"}
 	admin := &person{email: "a@example.org", role: "admin"}

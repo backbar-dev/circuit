@@ -6,11 +6,13 @@
 #
 #   spec/backbar-yaml/v1/backbar.schema.json            -> backbar/declaration/spec/v1/
 #   spec/backbar-yaml/v1/backbar-decisions.schema.json  -> backbar/declaration/spec/v1/
+#   pins/interlock.json                                 -> cmd/kitgate/
 #   spec/backbar-yaml/v1/examples/**                    -> backbar/declaration/testdata/examples/
 #
 # It copies the files byte for byte, never edits them, and writes
 # backbar/declaration/spec/machine.lock: the commit and the sha256 of every
-# vendored file. It also rebuilds the differential corpus,
+# vendored specification file. It refreshes the kitgate fixture when the
+# commit contains the pin. It also rebuilds the differential corpus,
 # backbar/declaration/testdata/differential.json.gz: mutants of Machine's
 # valid examples (scripts/differential/gen.py) with the verdicts of
 # Machine's own backbarlib.py at that commit (scripts/differential/oracle.py).
@@ -59,6 +61,13 @@ mkdir "$copy"
 rsync -a --exclude .git "$root/" "$copy/"
 dest=$copy/backbar/declaration
 
+# Replaying a specification from before Machine recorded this pin must
+# leave the reviewed kitgate fixture intact. A read error is still fatal.
+pin=$(git -C "$src" ls-tree --name-only "$full" -- pins/interlock.json)
+if [[ -n "$pin" ]]; then
+  git -C "$src" show "$full:pins/interlock.json" > "$copy/cmd/kitgate/interlock.json"
+fi
+
 rm -rf "$dest/spec/v1" "$dest/testdata/examples"
 mkdir -p "$dest/spec/v1" "$dest/testdata"
 cp "$spec/backbar.schema.json" "$spec/backbar-decisions.schema.json" "$dest/spec/v1/"
@@ -81,7 +90,7 @@ python3 -I "$root/scripts/differential/gen.py" "$spec/examples" 2>/dev/null |
   gzip -n -9 > "$dest/testdata/differential.json.gz"
 
 echo "Vendored Machine $full into a copy: $(grep -c '^sha256 ' "$dest/spec/machine.lock") files."
-(cd "$copy" && go test -count=1 -run 'TestMachine|TestDifferential' ./backbar/declaration/)
+(cd "$copy" && go test -count=1 -run 'TestMachine|TestDifferential' ./backbar/declaration/ ./cmd/kitgate/)
 
 # Every check passed: install the new files.
 rm -rf "$root/backbar/declaration/spec/v1" "$root/backbar/declaration/testdata/examples"
@@ -89,4 +98,7 @@ cp -R "$dest/spec/v1" "$root/backbar/declaration/spec/v1"
 cp -R "$dest/testdata/examples" "$root/backbar/declaration/testdata/examples"
 cp "$dest/spec/machine.lock" "$root/backbar/declaration/spec/machine.lock"
 cp "$dest/testdata/differential.json.gz" "$root/backbar/declaration/testdata/differential.json.gz"
+if [[ -n "$pin" ]]; then
+  cp "$copy/cmd/kitgate/interlock.json" "$root/cmd/kitgate/interlock.json"
+fi
 echo "Installed Machine $full."
