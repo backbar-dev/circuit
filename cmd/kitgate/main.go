@@ -28,14 +28,16 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/backbar-dev/circuit/backbar"
 	"html"
 	"io"
 	"net"
@@ -50,6 +52,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/backbar-dev/circuit/backbar"
+	"github.com/backbar-dev/circuit/backbar/declaration"
 	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/signedid"
 	"github.com/backbar-dev/circuit/manifest"
@@ -57,11 +61,37 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// The versions under test. Renovate keeps the image digests current; the
-// guard snippets come from the gateway's repository at the commit named here.
+// The gateway image and guard snippets come from the same reviewed build.
+// scripts/vendor-machine-spec.sh copies Machine's pins/interlock.json.
+//
+//go:embed interlock.json
+var interlockPin []byte
+
+type gatewayPin struct {
+	Commit   string `json:"commit"`
+	Digest   string `json:"image_digest"`
+	Contract int    `json:"guard_contract"`
+}
+
+func readGatewayPin(data []byte) (gatewayPin, error) {
+	var pin gatewayPin
+	if err := json.Unmarshal(data, &pin); err != nil {
+		return gatewayPin{}, err
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(pin.Commit) ||
+		!regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(pin.Digest) || pin.Contract != 3 {
+		return gatewayPin{}, errors.New("invalid Interlock source, image or guard contract")
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != declaration.VendoredSpec().SHA256["../../cmd/kitgate/interlock.json"] {
+		return gatewayPin{}, errors.New("embedded Interlock fixture differs from spec/machine.lock")
+	}
+	return pin, nil
+}
+
+var pinnedGateway, pinErr = readGatewayPin(interlockPin)
+
 const (
-	defaultGatewayImage = "ghcr.io/backbar-dev/interlock:latest@sha256:e202489291d8f2e985a540ae1c4bf0b4e7ab9c54c419e1a57b58cb2cf358efce"
-	defaultGatewayRef   = "76f0f63b368aad3d7c9cd7d45b7a3b6593b54264"
 	// Machine v2026.12.14, the first release of backbar-dev/machine.
 	defaultScaffoldRef = "34abbb302c3346aafa5c6705a4c27f007bef7eaa"
 	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
@@ -93,8 +123,8 @@ var (
 
 var (
 	image        = flag.String("image", "", "the app image to test (required)")
-	gatewayImage = flag.String("gateway-image", defaultGatewayImage, "the gateway image")
-	gatewayRef   = flag.String("gateway-ref", defaultGatewayRef, "the gateway commit whose deploy/auth.caddy is used")
+	gatewayImage = flag.String("gateway-image", "ghcr.io/backbar-dev/interlock@"+pinnedGateway.Digest, "the gateway image")
+	gatewayRef   = flag.String("gateway-ref", pinnedGateway.Commit, "the gateway commit whose deploy/auth.caddy is used")
 	caddyImage   = flag.String("caddy-image", defaultCaddyImage, "the Caddy image")
 	scaffoldRef  = flag.String("scaffold-ref", defaultScaffoldRef, "the Machine commit whose route renderer is used")
 	port         = flag.Int("port", 18443, "local port for Caddy")
@@ -109,6 +139,10 @@ var (
 
 func main() {
 	flag.Parse()
+	if pinErr != nil {
+		fmt.Fprintln(os.Stderr, "kitgate:", pinErr)
+		os.Exit(2)
+	}
 	if defaultScaffoldRef == "" {
 		fmt.Fprintln(os.Stderr, "kitgate: Machine route renderer pending in untagged Circuit C0. Use a released Circuit toolchain.")
 		os.Exit(2)

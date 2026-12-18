@@ -13,7 +13,8 @@ for p in sorted((EX/"valid").rglob("*.backbar.yaml")):
     dp = p.with_name(stem + ".backbar-decisions.yaml")
     decs = [dp] if dp.exists() else []
     if not decs and p.parent != EX/"valid":
-        decs = list(p.parent.glob("*.backbar-decisions.yaml"))
+        # Preserve the corpus's south-before-north order on every filesystem.
+        decs = sorted(p.parent.glob("*.backbar-decisions.yaml"), reverse=True)
     bases.append((str(p.relative_to(EX)), decl, None))
     for d in decs:
         bases.append((str(p.relative_to(EX))+"+"+d.name, decl, d.read_text()))
