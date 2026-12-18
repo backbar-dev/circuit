@@ -358,6 +358,55 @@ func (c ruleContext) isOpening(routes []Route, i int) bool {
 	return false
 }
 
+// servingRoutes excludes platform denials and addresses that never reach
+// the app. Among literal addresses with one stem, the first non-opening
+// owns all remaining spellings, even for methods that receive a 405.
+func servingRoutes(d map[string]any) []map[string]any {
+	if len(listOf(d["routes"])) > MaxRoutes {
+		return nil // already refused by the file check
+	}
+	routes := routesOf(d)
+	// Rule 2 gives siblings a common access rule. Keep one index per
+	// address even when its methods are split across several routes.
+	addresses := make(map[string]int)
+	for i, r := range routes {
+		if r.Who != "platform" && r.Who != "public" && r.Who != "webhook" &&
+			r.Path == strings.ToLower(r.Path) && PatternKind(r.Path) == KindAddress {
+			addresses[r.Path] = i
+		}
+	}
+	siblings := make(map[string][]string)
+	for path := range addresses {
+		key := stemPattern(path)
+		siblings[key] = append(siblings[key], path)
+	}
+	c := newRuleContext(nil)
+	hidden := make(map[string]bool)
+	for _, paths := range siblings {
+		if len(paths) < 2 {
+			continue
+		}
+		// Machine orders literal addresses longest first, then lexically.
+		sort.Slice(paths, func(i, j int) bool {
+			if len(paths[i]) != len(paths[j]) {
+				return len(paths[i]) > len(paths[j])
+			}
+			return paths[i] < paths[j]
+		})
+		for i, path := range paths {
+			if !c.isOpening(routes, addresses[path]) {
+				for _, later := range paths[i+1:] {
+					hidden[later] = true
+				}
+				break
+			}
+		}
+	}
+	return slices.DeleteFunc(maps(d["routes"]), func(r map[string]any) bool {
+		return r["who"] == "platform" || hidden[strOf(r["path"])]
+	})
+}
+
 // Openings reports, for each route of a declaration, whether it is an
 // opening (A3): it admits someone that a route on its pattern, or on a
 // folder that contains it, does not admit. decisions may be nil.
