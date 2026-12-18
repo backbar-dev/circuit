@@ -20,10 +20,19 @@ const fakeProbeDocker = `#!/bin/sh
 FD="${FAKE_DIR:?}"
 printf '%s\n' "$*" >> "$FD/docker.log"
 case "$1" in
-run) printf '%s\n' "$@" > "$FD/run.args"; echo cafe; exit 0 ;;
+run)
+  case " $* " in
+    *" BACKBAR_PROXY_ADDRESS="*) printf '%s\n' "$@" > "$FD/run.args"; echo cafe; exit 0 ;;
+  esac
+  printf '%s\n' "$@" > "$FD/noproxy.args"
+  [ -n "${FAKE_STARTS_WITHOUT_PROXY:-}" ] && exit 0
+  echo 'serve: BACKBAR_PROXY_ADDRESS is not set, and GET /notes is a protected route' >&2
+  exit 1 ;;
 exec)
   case " $* " in
-    *" -routes "*) printf 'GET /notes role user\nGET /healthz public (health)\n'; exit 0 ;;
+    *" -routes "*)
+      if [ -n "${FAKE_ALL_PUBLIC:-}" ]; then printf 'GET /healthz public (health)\n'; exit 0; fi
+      printf 'GET /notes role user\nGET /healthz public (health)\n'; exit 0 ;;
   esac
   exit 0 ;;
 inspect) echo 10001; exit 0 ;;
@@ -69,9 +78,12 @@ type probeRun struct {
 	ok      bool
 	runArgs []string
 	app     string
+	// noProxy reports whether the probe also started the image without
+	// BACKBAR_PROXY_ADDRESS.
+	noProxy bool
 }
 
-func runProbe(t *testing.T, appYAML string, withKeys bool) probeRun {
+func runProbe(t *testing.T, appYAML string, withKeys bool, env ...string) probeRun {
 	t.Helper()
 	script := workflowStep(t, "../../.github/workflows/app-ci.yml", probeStep)
 	dir := t.TempDir()
@@ -94,15 +106,19 @@ func runProbe(t *testing.T, appYAML string, withKeys bool) probeRun {
 	must(filepath.Join(fake, "bin", "docker"), fakeProbeDocker, 0o755)
 	must(filepath.Join(fake, "bin", "curl"), fakeCurl, 0o755)
 	must(filepath.Join(fake, "bin", "sleep"), "#!/bin/sh\nexit 0\n", 0o755)
+	must(filepath.Join(fake, "bin", "timeout"), "#!/bin/sh\nshift\nexec \"$@\"\n", 0o755)
 	cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
 	cmd.Dir = app
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(fake, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_DIR="+fake)
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	r := probeRun{out: string(out), ok: err == nil, app: app}
 	if b, err := os.ReadFile(filepath.Join(fake, "run.args")); err == nil {
 		r.runArgs = strings.Split(strings.TrimSpace(string(b)), "\n")
 	}
+	_, err = os.Stat(filepath.Join(fake, "noproxy.args"))
+	r.noProxy = err == nil
 	return r
 }
 
@@ -144,5 +160,27 @@ func TestProbeStartsTheAppWithoutGatewaySettings(t *testing.T) {
 		if strings.Contains(a, "signing-keys") {
 			t.Errorf("the app had a key set mounted: %q", r.runArgs)
 		}
+	}
+}
+
+// The probe gives the app a proxy address that no connection comes from,
+// so its forged headers are a stranger's, and checks that the same image
+// with a protected route refuses to start without one.
+func TestProbeRequiresTheProxyAddress(t *testing.T) {
+	r := runProbe(t, plainAppYAML, false)
+	if !r.ok {
+		t.Fatalf("the probe failed:\n%s", r.out)
+	}
+	if v, _ := r.env("BACKBAR_PROXY_ADDRESS"); v != "192.0.2.1" {
+		t.Errorf("BACKBAR_PROXY_ADDRESS is %q, want the documentation address 192.0.2.1: %q", v, r.runArgs)
+	}
+	if !r.noProxy {
+		t.Error("the probe did not start the image without BACKBAR_PROXY_ADDRESS")
+	}
+	if r := runProbe(t, plainAppYAML, false, "FAKE_STARTS_WITHOUT_PROXY=1"); r.ok || !strings.Contains(r.out, "started with a protected route and no BACKBAR_PROXY_ADDRESS") {
+		t.Errorf("an app that starts without the proxy address passed the probe:\n%s", r.out)
+	}
+	if r := runProbe(t, plainAppYAML, false, "FAKE_ALL_PUBLIC=1"); !r.ok || r.noProxy {
+		t.Errorf("an app whose every route is public: ok %v, started without the address %v:\n%s", r.ok, r.noProxy, r.out)
 	}
 }

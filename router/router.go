@@ -29,6 +29,7 @@ import (
 	"github.com/backbar-dev/circuit/access"
 	"github.com/backbar-dev/circuit/frame"
 	"github.com/backbar-dev/circuit/gateway"
+	"github.com/backbar-dev/circuit/internal/proxyaddr"
 	"github.com/backbar-dev/circuit/internal/removed"
 	"github.com/backbar-dev/circuit/internal/verified"
 	"github.com/backbar-dev/circuit/secure"
@@ -91,8 +92,10 @@ type Options struct {
 	// address is a stranger's: its Remote-* headers are deleted and it is
 	// refused on a gated route. Empty reads BACKBAR_PROXY_ADDRESS, which the
 	// platform supplies to copies rendered from backbar.yaml. With neither
-	// set, the router believes the headers from any source, as it did before
-	// the check, and logs that once at start-up.
+	// set, a production binary will not serve a gated route: serve refuses
+	// to start it, and the router answers every gated request 503 and logs
+	// why once. Only a binary built with -tags dev or -tags kittest then
+	// believes the headers from any source, and logs that once at start-up.
 	ProxyAddress string
 	// Log receives the start-up line that names the assertion's mode, and
 	// the verifier's reports when Assertion is nil. Default slog.Default().
@@ -142,7 +145,17 @@ type Router struct {
 	assert *gateway.Verifier
 	// proxy is the one source the identity headers are believed from.
 	proxy gateway.Proxy
+	// noProxy is set when the proxy has no address and this binary requires
+	// one (package proxyaddr): every gated route is then refused.
+	noProxy bool
+	// noProxyOnce makes that refusal log once.
+	noProxyOnce sync.Once
 }
+
+// proxyRequired reports whether this binary requires a proxy address before
+// it believes identity headers (proxyaddr.Required). A test may replace it to
+// exercise either kind of binary.
+var proxyRequired = proxyaddr.Required
 
 // New returns a Router with /healthz already registered as public.
 func New(opts Options) *Router {
@@ -177,7 +190,8 @@ func New(opts Options) *Router {
 	if err != nil {
 		panic("router: " + err.Error())
 	}
-	if !proxy.Set() {
+	noProxy := !proxy.Set() && proxyRequired()
+	if !proxy.Set() && !noProxy {
 		log := opts.Log
 		if log == nil {
 			log = slog.Default()
@@ -198,7 +212,7 @@ func New(opts Options) *Router {
 		}
 		log.Info("signed identity: "+m.String(), "app", opts.Assertion.App(), "keys", len(opts.Assertion.KeyIDs()), "file", opts.Assertion.KeysFile())
 	}
-	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion, proxy: proxy}
+	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion, proxy: proxy, noProxy: noProxy}
 	gateway.NoteRouterMode(opts.Assertion.Mode())
 	if os.Getenv(frame.EnvAncestor) != "" && !opts.Frame.On() {
 		lg := opts.Log
@@ -254,6 +268,10 @@ func (rt *Router) Handle(pattern string, level access.Level, h http.Handler) {
 	}
 	if strings.HasPrefix(path, "/dev/") {
 		panic("router: /dev/ is reserved for the dev stand-in")
+	}
+	if rt.noProxy && !level.Anonymous() {
+		// serve refuses to start an app with a gated route it cannot trust.
+		proxyaddr.Note(pattern)
 	}
 	rt.levels[path] = level
 	rt.routes = append(rt.routes, Route{Pattern: pattern, Method: method, Path: path, Level: level})
@@ -330,6 +348,20 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 					lg = slog.Default()
 				}
 				lg.Error("router: " + err.Error())
+			})
+			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
+			return
+		}
+		if rt.noProxy {
+			// A production binary with no proxy address cannot tell the
+			// proxy's identity headers from a stranger's, so it believes
+			// none and serves no gated route.
+			rt.noProxyOnce.Do(func() {
+				lg := rt.opts.Log
+				if lg == nil {
+					lg = slog.Default()
+				}
+				lg.Error("router: " + proxyaddr.Missing(r.Pattern).Error())
 			})
 			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
 			return

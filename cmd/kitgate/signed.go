@@ -6,11 +6,14 @@ package main
 // set to -assertion (enforce by default). Every check through Caddy then
 // passes only if the app accepts the real gateway's assertions.
 //
-// In enforce mode it also goes round Caddy, straight to the app's container,
-// and checks that the app refuses forged identity headers with no assertion,
-// an assertion for another app and a forged signature, while it admits an
-// assertion made with the published key: the last proves the requests reach
-// the app, so the refusals are the app's own.
+// In enforce mode it also goes round Caddy's routes, straight to the app's
+// container from Caddy's own address, and checks that the app refuses forged
+// identity headers with no assertion, an assertion for another app and a
+// forged signature, while it admits an assertion made with the published
+// key: the last proves the requests reach the app, so the refusals are the
+// app's own. The same good assertion from any other container on the app's
+// proxy network is refused, because the app believes identity headers only
+// from its proxy's address.
 
 import (
 	"debug/buildinfo"
@@ -179,8 +182,9 @@ type bypassCase struct {
 	want  int // 0 means admitted
 }
 
-// testBypass goes straight to the app's container, as anything inside the
-// server's network could, without Caddy or the gateway.
+// testBypass goes straight to the app's container, without Caddy's routes or
+// the gateway: from Caddy's address, as anything that took that address
+// could, and from another container on the app's proxy network.
 func (t *tester) testBypass() {
 	if t.assertion != gateway.AssertionEnforce || !t.appChecks {
 		return
@@ -219,7 +223,7 @@ func (t *tester) testBypass() {
 		{"an assertion made with the published key", good, 0},
 	}
 	for _, c := range cases {
-		status, err := t.direct(path, map[string]string{
+		status, err := t.direct(path, true, map[string]string{
 			gateway.HeaderUser: sub, gateway.HeaderEmail: sub, gateway.HeaderRoles: role, gateway.HeaderAssertion: c.token,
 		})
 		if err != nil {
@@ -232,14 +236,27 @@ func (t *tester) testBypass() {
 			t.check(status == c.want, "GET %s straight to the app with %s answered %d, want %d", path, c.what, status, c.want)
 		}
 	}
+	status, err := t.direct(path, false, map[string]string{
+		gateway.HeaderUser: sub, gateway.HeaderEmail: sub, gateway.HeaderRoles: role, gateway.HeaderAssertion: good,
+	})
+	if err != nil {
+		t.failf("GET %s from another container on the app's proxy network: %v", path, err)
+		return
+	}
+	t.check(status == 401, "GET %s from another container on the app's proxy network, with an assertion made with the published key, answered %d, want 401", path, status)
 }
 
 var statusRe = regexp.MustCompile(`HTTP/1\.[01] (\d{3})`)
 
-// direct sends one GET to the app's container from a throwaway container on
-// the stack's network, and returns the status.
-func (t *tester) direct(path string, hdr map[string]string) (int, error) {
-	args := []string{"run", "--rm", "--network", project + "_default", "--entrypoint", "wget", *caddyImage, "-q", "-S", "-O", "/dev/null", "-T", "10"}
+// direct sends one GET to the app's container and returns the status. With
+// fromProxy it is sent from inside Caddy's container, so it comes from the
+// proxy's address; otherwise from a throwaway container on the app's proxy
+// network, which Docker gives an address of its own.
+func (t *tester) direct(path string, fromProxy bool, hdr map[string]string) (int, error) {
+	args := []string{"run", "--rm", "--network", project + "_proxy", "--entrypoint", "wget", *caddyImage, "-q", "-S", "-O", "/dev/null", "-T", "10"}
+	if fromProxy {
+		args = []string{"compose", "-p", project, "-f", filepath.Join(t.dir, "compose.yml"), "exec", "-T", "caddy", "wget", "-q", "-S", "-O", "/dev/null", "-T", "10"}
+	}
 	for k, v := range hdr {
 		if v != "" {
 			args = append(args, "--header", k+": "+v)

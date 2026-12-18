@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/backbar-dev/circuit/gateway"
+	"github.com/backbar-dev/circuit/internal/proxyaddr"
 	"github.com/backbar-dev/circuit/internal/removed"
 	"github.com/backbar-dev/circuit/release"
 )
@@ -240,6 +241,12 @@ func handler(log *slog.Logger, p *probe, app http.Handler) http.Handler {
 // Timeouts are set so a slow client cannot hold a connection open.
 func RunWith(ctx context.Context, o Options) error {
 	if err := removed.Check(); err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	// A production binary whose router has a gated route and no proxy
+	// address would believe identity headers from any source (package
+	// proxyaddr), so it does not start.
+	if err := proxyaddr.Check(); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	if o.Log == nil {

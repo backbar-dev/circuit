@@ -76,10 +76,19 @@ const (
 // own (see run.go), so two runs on one machine, such as two sessions or two
 // CI jobs on one runner, never touch each other's stack, and each run tears
 // down only its own.
+//
+// The run's /24 is split in two. The lower half is the network stand-in's,
+// with the forwarder at .10. The upper half is the app's proxy network,
+// which only Caddy and the app join, as on a server: Caddy has the fixed
+// address proxyAddr, below the range Docker hands out, and the app believes
+// identity headers from that address alone (BACKBAR_PROXY_ADDRESS).
 var (
 	project      = "kitgate"
-	insideSubnet = "198.18.0.0/24"
+	insideSubnet = "198.18.0.0/25"
 	insideAddr   = "198.18.0.10"
+	proxySubnet  = "198.18.0.128/25"
+	proxyRange   = "198.18.0.192/26"
+	proxyAddr    = "198.18.0.130"
 )
 
 var (
@@ -918,7 +927,11 @@ func (t *tester) writeStack(snippet, service string) error {
 	// As on a server, the app and the gateway share an internal network on
 	// which the gateway is known as auth-members, and the members endpoint
 	// answers only there.
-	var readers, appMembers, authNets, appNets, nets, caddyNets, door, ranges string
+	var readers, appMembers, authNets, nets, door, ranges string
+	// The app joins only its proxy network, which Caddy alone shares, and
+	// the members network when it reads group members.
+	appNets := "    networks: [proxy]\n"
+	caddyNets := "    networks:\n      default:\n      proxy:\n        ipv4_address: " + proxyAddr + "\n"
 	if len(t.memberGroups) > 0 {
 		readerToken := randHex(32)
 		envName := strings.ToUpper(strings.NewReplacer("-", "_").Replace(service))
@@ -926,13 +939,13 @@ func (t *tester) writeStack(snippet, service string) error {
 			service, strings.Join(t.memberGroups, ","), envName, readerToken)
 		appMembers = "      - GATEWAY_MEMBERS_URL=http://auth-members:8081\n      - GATEWAY_MEMBERS_TOKEN=" + readerToken + "\n"
 		authNets = "    networks:\n      default:\n      members:\n        aliases: [auth-members]\n"
-		appNets = "    networks: [default, members]\n"
-		nets = "networks:\n  default:\n  members:\n    internal: true\n"
+		appNets = "    networks: [proxy, members]\n"
+		nets = "  members:\n    internal: true\n"
 	}
 	if t.network {
 		// The forwarder alone has insideAddr, on a network of its own that
 		// Caddy also joins, so only requests through it come from inside.
-		caddyNets = "    networks: [default, inside]\n"
+		caddyNets += "      inside:\n"
 		ranges = "      - NETWORK_RANGES=" + insideNetwork + "=" + insideAddr + "/32\n"
 		door = fmt.Sprintf(`  inside-door:
     image: %s
@@ -948,11 +961,10 @@ func (t *tester) writeStack(snippet, service string) error {
         ipv4_address: %s
     depends_on: [caddy]
 `, *socatImage, *insidePort, insideAddr)
-		if nets == "" {
-			nets = "networks:\n  default:\n"
-		}
 		nets += "  inside:\n    ipam:\n      config:\n        - subnet: " + insideSubnet + "\n"
 	}
+	nets = "networks:\n  default:\n  proxy:\n    enable_ipv6: false\n    ipam:\n      config:\n        - subnet: " + proxySubnet +
+		"\n          ip_range: " + proxyRange + "\n" + nets
 	authSign, authKeys, appSign, appKeys, keySet := t.signingEnv()
 	appRoles := gatewayManifest(t.appRoles)
 	files := map[string]string{
@@ -1019,6 +1031,7 @@ func (t *tester) writeStack(snippet, service string) error {
       - app_data:/data
 %[20]s    environment:
       - PUBLIC_URL=https://%[10]s
+      - BACKBAR_PROXY_ADDRESS=%[23]s
 %[21]s%[12]s%[13]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s
@@ -1029,7 +1042,7 @@ func (t *tester) writeStack(snippet, service string) error {
   app_data:
 %[14]s`, *caddyImage, domain, *port, service, *gatewayImage, randHex(32), t.dataKey,
 			readers, *image, t.appHost, authNets, appMembers, appNets, nets, caddyNets, ranges, door,
-			authKeys, authSign, appKeys, appSign, t.totpSetup),
+			authKeys, authSign, appKeys, appSign, t.totpSetup, proxyAddr),
 	}
 	if *keep {
 		files["compose.yml"] = withKeepLabel(files["compose.yml"])

@@ -15,7 +15,7 @@ published only when the first two pass.
 | Job | What it checks | When it runs |
 |---|---|---|
 | Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, a check for known vulnerabilities in the app's dependencies, kitlint across the whole repository, and a search of the history for committed secrets | Every push and pull request |
-| Container | Builds the image, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, and then runs kitgate | Every push and pull request |
+| Container | Builds the image, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, confirms that an app with a guarded page does not start without `BACKBAR_PROXY_ADDRESS`, and then runs kitgate | Every push and pull request |
 | Publish | Pushes the image with the app's declaration as a label, a software bill of materials, and a signed record of how it was built when the repository is public, then, when the app has been given a token for the purpose, asks the platform's Renovate runner to offer the new image to the servers | Pushes to the default branch only |
 
 ## kitlint
@@ -159,12 +159,17 @@ guard that matches paths too literally.
 
 The gateway in kitgate signs every identity it sends, and the app runs with
 the signed identity check in enforce mode, so every admitted request also
-proves that the app accepts the real gateway's tokens. kitgate then goes round
-Caddy, straight to the app's container, and confirms that the app refuses
-forged identity headers with no token, a token issued for another app, a
-forged signature, a key the server does not publish and an expired token. It
-also sends one token made with the published key, which the app must admit,
-so that the refusals are known to be the app's own. An app on a kit older than
+proves that the app accepts the real gateway's tokens. As on a server, the
+app shares a proxy network with Caddy alone, Caddy has a fixed address on it,
+and the app is given that address as `BACKBAR_PROXY_ADDRESS`. kitgate then
+goes round Caddy's routes, straight to the app's container from Caddy's
+address, and confirms that the app refuses forged identity headers with no
+token, a token issued for another app, a forged signature, a key the server
+does not publish and an expired token. It also sends one token made with the
+published key, which the app must admit, so that the refusals are known to
+be the app's own. The same token sent from any other container on the proxy
+network is refused, because the app believes identity headers only from its
+proxy's address. An app on a kit older than
 the check is tested on its headers alone, and kitgate says so.
 
 ## Which version of the checks runs

@@ -144,8 +144,11 @@ func TestPickSubnetAvoidsTakenRanges(t *testing.T) {
 	if err := pickSubnet(taken); err != nil {
 		t.Fatal(err)
 	}
-	if insideSubnet != "198.19.44.0/24" || insideAddr != "198.19.44.10" {
-		t.Fatalf("%s %s, want the one free /24, 198.19.44.0/24", insideSubnet, insideAddr)
+	if insideSubnet != "198.19.44.0/25" || insideAddr != "198.19.44.10" {
+		t.Fatalf("%s %s, want the lower half of the one free /24, 198.19.44.0/24", insideSubnet, insideAddr)
+	}
+	if proxySubnet != "198.19.44.128/25" || proxyRange != "198.19.44.192/26" || proxyAddr != "198.19.44.130" {
+		t.Fatalf("%s %s %s, want the upper half of 198.19.44.0/24, with Caddy below the dynamic range", proxySubnet, proxyRange, proxyAddr)
 	}
 	if err := pickSubnet([]netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")}); err == nil {
 		t.Fatal("picked a /24 inside a taken range")

@@ -1525,7 +1525,18 @@ back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.38
 
-The next release moves the validation of `backbar.yaml` into one package, `backbar/declaration`, which the CLI and the apps can call in place of their own copies.
+The next release moves the validation of `backbar.yaml` into one package, `backbar/declaration`, which the CLI and the apps can call in place of their own copies. It also changes a security default.
+
+### Security defaults
+
+An app with a protected route, any route that is not public or a webhook, no longer starts without `BACKBAR_PROXY_ADDRESS`. Until now such an app believed the identity headers from any source on its network, so any container that could reach it could act as anyone. `serve.RunWith` now returns an error that names `BACKBAR_PROXY_ADDRESS` and the first protected route, before it listens. An app that starts its router some other way answers every protected request with 503 and logs the same error once. An app whose routes are all public or webhooks starts as before.
+
+- A copy rendered from `backbar.yaml` needs no change, because Machine supplies the address of Caddy on the copy's own proxy network.
+- A copy wired by hand needs a proxy network that only Caddy and the app share, with a fixed subnet, Caddy at a fixed address on it, and `BACKBAR_PROXY_ADDRESS` set to that address. On a server, the compose file's `# scaffold-proxy-subnet: 10.232.N.0/24` line gives Caddy `10.232.N.2`, which is the address to set. Choose an `N` that no other app on the server uses; the route renderer refuses two apps on one subnet.
+- Tests built with `-tags kittest` and `make run`, which builds with `-tags dev` and serves only on loopback, behave as before. In a kittest build, importing `testkit` still sets the address, and `Sign` sends each request from it. A test that drives the app's handler without `-tags kittest` now gets 503 on every protected route, with the error in the log; run it with the tag, as `make test` does.
+- A test or script that runs an ordinary build of the app, such as a load test or a locked-down probe, sets `BACKBAR_PROXY_ADDRESS` to the address its requests come from, or to an address none comes from when every request should be a stranger's.
+- `make generate` and the `-routes` and `-caddy` flags serve nothing, so they need no address.
+- The app CI's locked-down probe sets the address, and also starts the image without it and checks that an app with a protected route refuses to start. kitgate gives the app a proxy network that only Caddy shares, with Caddy at a fixed address.
 
 - `backbar/declaration` validates every declaration Machine's version 1 allows, third-party products and copies with their `backbar-decisions.yaml` included. Its checks are Machine's own, so a file that Machine's server accepts or refuses is accepted or refused in the same words by `kitlint`, `kitgate` and `circuit routes`.
 - `backbar.Parse` validates through it, then refuses a third-party product as before. A few messages change to Machine's wording, and `backbar` no longer exports `SchemaSource`, `SchemaCommit`, `SchemaSHA256` or `MaxRoutes`; use `declaration.VendoredSpec()` and `declaration.MaxRoutes`. The most routes a file may declare is 300, as on Machine, where it was 512.

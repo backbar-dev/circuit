@@ -94,7 +94,7 @@ env:
   # The checks run at this version, named here, never at the version the
   # app's go.mod names: an app pins this workflow by commit, so it cannot
   # choose a weaker or forked checker. Raise both with each kit release.
-  KIT_TOOLS: v0.38.0
+  KIT_TOOLS: v0.39.0
   # The oldest vps-app-kit an app may build with.
   MIN_KIT: v0.8.0
   # Playwright for the browser job, pinned here so an app cannot choose it.
@@ -185,11 +185,15 @@ jobs:
             echo "The image was built with the dev tag." >&2; exit 1
           fi
       - name: Run it locked down and probe it
+        # BACKBAR_PROXY_ADDRESS names a documentation address that no
+        # connection comes from, so the probe below is a stranger, as any
+        # container but Caddy is on a server.
         run: |
           docker volume create app-ci-data >/dev/null
           docker run -d --name app-ci --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
             -v app-ci-data:/data -e PUBLIC_URL=https://app.example.org \
+            -e BACKBAR_PROXY_ADDRESS=192.0.2.1 \
             -p 127.0.0.1:18080:8080 app:ci
           for _ in $(seq 1 30); do docker exec app-ci /app -healthcheck && break; sleep 1; done
           docker exec app-ci /app -healthcheck
@@ -203,6 +207,19 @@ jobs:
             got="$(code -H 'Remote-Email: x@example.org' -H 'Remote-Email: y@example.org' -H 'Remote-Groups: admin' "http://127.0.0.1:18080$path")"
             test "$got" = 401 || { echo "GET $path with repeated identity headers answered $got" >&2; exit 1; }
           done
+          # With a protected route and no proxy address, the app does not
+          # start, because it could not tell the proxy's identity headers
+          # from forged ones.
+          if docker exec app-ci /app -routes | awk '$3 != "public" && $3 != "webhook" {found=1} END {exit !found}'; then
+            docker volume create app-ci-noproxy >/dev/null
+            if timeout 60 docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+                --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
+                -v app-ci-noproxy:/data -e PUBLIC_URL=https://app.example.org app:ci >noproxy.log 2>&1; then
+              echo "The app started with a protected route and no BACKBAR_PROXY_ADDRESS." >&2; cat noproxy.log >&2; exit 1
+            fi
+            grep -q 'BACKBAR_PROXY_ADDRESS is not set' noproxy.log || {
+              echo "The app without BACKBAR_PROXY_ADDRESS stopped without naming it:" >&2; tail -20 noproxy.log >&2; exit 1; }
+          fi
       - name: Logs
         if: always()
         run: docker logs app-ci 2>&1 | tail -50 || true
