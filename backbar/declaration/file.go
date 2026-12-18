@@ -160,9 +160,9 @@ func IsDatabaseEngine(image string) bool {
 // --- the checks within backbar.yaml -------------------------------------------
 
 // ThirdPartyForms lists the forms of A4 a declaration uses, which only a
-// third_party grant allows: methods: [any], login: own, browser: own,
-// outbound: any, and websocket or max_body at the top level. An app with
-// none of them is built for Backbar.
+// third_party grant allows: methods: [any], login: own, outbound: any,
+// and websocket or max_body at the top level. The decisions file alone
+// tells us whether the owner granted third-party treatment.
 func ThirdPartyForms(d map[string]any) []string {
 	var out []string
 	for _, r := range maps(d["routes"]) {
@@ -171,7 +171,7 @@ func ThirdPartyForms(d map[string]any) []string {
 			break
 		}
 	}
-	for _, kv := range [][2]string{{"login", "own"}, {"browser", "own"}, {"outbound", "any"}} {
+	for _, kv := range [][2]string{{"login", "own"}, {"outbound", "any"}} {
 		if strOf(d[kv[0]]) == kv[1] {
 			out = append(out, kv[0]+": "+kv[1])
 		}
@@ -186,14 +186,13 @@ func ThirdPartyForms(d map[string]any) []string {
 
 // framableProduct is A2.5's refusal of a third-party product that asks
 // browser.framable, which version 1 does not allow.
-const framableProduct = "A third-party product cannot ask browser.framable in version 1, so no other copy may frame it. Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5)."
+const framableProduct = "A third-party product cannot ask browser.framable in version 1. Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5)."
 
 // asksFramableAsProduct reports whether backbar.yaml asks browser.framable
 // and uses a form of A4, which only a third_party grant allows: no
 // decisions file can make it valid (A2.5).
 func asksFramableAsProduct(d map[string]any) bool {
-	b, ok := d["browser"].(map[string]any)
-	return ok && b["framable"] == true && len(ThirdPartyForms(d)) > 0
+	return mapOf(d["browser"])["framable"] == true && len(ThirdPartyForms(d)) > 0
 }
 
 func counted(names []string) []string {
