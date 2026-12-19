@@ -37,7 +37,7 @@ expect_path_failure() {
     grep -Eq 'expected (a local import directory|regular non-executable files)' "$temp/log"
   done
 }
-for path in cmd cmd/kitgate "$pin" "$lock" backbar backbar/declaration \
+for path in cmd cmd/kitgate "$pin" cmd/kitgate/renderer-inputs.txt "$lock" backbar backbar/declaration \
     backbar/declaration/{spec,spec/v1,spec/v1/backbar.schema.json} \
     backbar/declaration/testdata/{examples,examples/valid/minimal.backbar.yaml,differential.json.gz} \
     backbar/declaration/testdata; do

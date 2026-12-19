@@ -12,7 +12,8 @@
 #
 # It copies the files byte for byte, never edits them, and writes
 # backbar/declaration/spec/machine.lock: the commit and the sha256 of every
-# vendored file. The kitgate fixture comes from the same revision. Older
+# vendored file. It also locks the kitgate renderer inputs at that revision
+# under machine/ without installing executable files. Older
 # schema replays keep the previously locked fixture and check it too.
 # The script also rebuilds the differential corpus,
 # backbar/declaration/testdata/differential.json.gz: mutants of Machine's
@@ -114,6 +115,10 @@ cp -R "$spec/examples" "$dest/testdata/examples"
     grep '^# Interlock fixture from Machine ' "$previous"
     awk -v file="$fixture" '$1 == "sha256" && $3 == file { print }' "$previous"
   fi
+  while IFS= read -r input; do
+    sum=$(git -C "$src" show "$full:$input" | shasum -a 256 | cut -d' ' -f1)
+    echo "sha256 $sum machine/$input"
+  done < "$copy/cmd/kitgate/renderer-inputs.txt"
 } > "$dest/spec/machine.lock"
 
 # The differential corpus: one mutant in every 25, and the review's cases.
