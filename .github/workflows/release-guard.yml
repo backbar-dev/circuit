@@ -1,7 +1,5 @@
-# Runs on every release tag. The release fails unless the tag is the version
-# app-ci.yml runs kitlint and kitgate at (KIT_TOOLS), and the oldest kit an
-# app may require (MIN_KIT) is a release no newer than the tag. The same script
-# runs locally before the tag is pushed: .github/scripts/release-guard.sh vX.Y.Z
+# Check the workflow versions, the tools and their published dependencies
+# on every release tag. Use the same script before tagging a release.
 name: Release guard
 
 on:
@@ -19,5 +17,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The tag is the version the app workflow runs
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check the release version and its published dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/release-guard.sh "$GITHUB_REF_NAME" .github/workflows/app-ci.yml
