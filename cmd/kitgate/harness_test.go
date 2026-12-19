@@ -3,24 +3,25 @@ package main
 // Tests for kitgate that run the kitgate binary with a stand-in for docker
 // on PATH, so they need no Docker. kitgate learns of the roles from the
 // app's manifest (-manifest, app.yaml by default). The app's routes and
-// snippet are the starter's (testdata/starter). Pending C0 must refuse at
-// the real CLI, so the tests exercise kitgate in a test process with local
-// renderer responses.
+// snippet are the starter's (testdata/starter). Run main in a test process
+// with local renderer responses, even when a Machine revision is pinned.
 
 import (
 	"context"
-	"flag"
+	"crypto/sha256"
 	"fmt"
-	"github.com/backbar-dev/circuit/gateway"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/backbar-dev/circuit/backbar/declaration"
 )
 
 const fakeDocker = `#!/bin/sh
@@ -58,85 +59,77 @@ records:
     reason: Shared with everyone
 `
 
-var kitgateBin string
+const legacyRenderer = "34abbb302c3346aafa5c6705a4c27f007bef7eaa"
+const rules = "scripts/server/backbarlib.py"
 
-func buildKitgate(t *testing.T) string {
-	t.Helper()
-	if kitgateBin != "" {
-		return kitgateBin
+func rendererFixture(name, ref string) string {
+	switch name {
+	case "docker/render-caddy-routes.sh":
+		script := "touch \"$FAKE_DIR/rendered\"\n"
+		if ref != legacyRenderer {
+			script += `test -s "$(dirname "$0")/../$FAKE_RULES" || exit 1` + "\n"
+		}
+		return script + `mkdir -p "$2" && printf 'starterapp\tadmin\n' > "$2/app-roles.tsv"`
+	case "docker/stacklib.py":
+		// Only the newer override needs the rules for this fixture. The
+		// default still has to verify them when no helper imports them.
+		if ref != legacyRenderer && ref != defaultScaffoldRef {
+			return "# import scripts/server/backbarlib.py"
+		}
 	}
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatal("needs Go on PATH")
-	}
-	bin := filepath.Join(os.TempDir(), "kitgate-test-"+randHex(4))
-	out, err := exec.Command(goBin, "build", "-o", bin, ".").CombinedOutput()
-	if err != nil {
-		t.Fatalf("build kitgate: %v\n%s", err, out)
-	}
-	kitgateBin = bin
-	return bin
+	return "# fixture for " + name + " at " + ref
 }
 
-// The child never contacts a renderer or starts a stack. Only the role
-// manifest is needed to inspect the app environment at fake compose up.
 type fakeTransport struct{}
 
 func (fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if filepath.Base(req.URL.Path) == os.Getenv("KITGATE_TEST_MISSING") {
-		return nil, fmt.Errorf("missing renderer input")
+	const root = "https://raw.githubusercontent.com/backbar-dev/"
+	status, body := http.StatusOK, "# guard-contract: 3\n"
+	if req.URL.String() != root+"interlock/"+*gatewayRef+"/deploy/auth.caddy" {
+		name, ok := strings.CutPrefix(req.URL.String(), root+"machine/"+*scaffoldRef+"/")
+		if !ok || !slices.Contains(strings.Fields(rendererInputs), name) {
+			return nil, fmt.Errorf("unexpected fixture URL %s", req.URL)
+		}
+		body = rendererFixture(name, *scaffoldRef)
+		if name == os.Getenv("KITGATE_TEST_MISSING") {
+			status = http.StatusNotFound
+		}
+		if name == os.Getenv("KITGATE_TEST_CHANGED") {
+			body = os.Getenv("KITGATE_TEST_BODY")
+		}
 	}
-	var body string
-	switch filepath.Base(req.URL.Path) {
-	case "auth.caddy":
-		body = "# test only"
-	case "render-app-roles.sh", "check-restore-guard.py", "render-egress.py", "render-app-uids.py", "render-app-links.py", "stacklib.py":
-		body = ":"
-	case "render-caddy-routes.sh":
-		body = "mkdir -p \"$2\" && printf 'starterapp\\tadmin\\n' > \"$2/app-roles.tsv\""
-	default:
-		return nil, fmt.Errorf("unexpected fixture URL %s", req.URL)
-	}
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
-}
-
-func gateChild() error {
-	fake := os.Getenv("FAKE_DIR")
-	if path, err := exec.LookPath("docker"); fake == "" || err != nil || path != filepath.Join(fake, "bin", "docker") {
-		return fmt.Errorf("missing fake docker")
-	}
-	http.DefaultTransport = fakeTransport{}
-	mode, err := gateway.ParseAssertionMode(*assertion)
-	if err != nil {
-		return err
-	}
-	gate := &tester{assertion: mode}
-	err = gate.run()
-	if gate.dir != "" {
-		os.RemoveAll(gate.dir)
-	}
-	return err
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "gate-child" {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
-		flag.Parse()
-		if err := gateChild(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+		fake := os.Getenv("FAKE_DIR")
+		if path, err := exec.LookPath("docker"); fake == "" || err != nil || path != filepath.Join(fake, "bin", "docker") {
+			fmt.Fprintln(os.Stderr, "missing fake docker")
 			os.Exit(1)
 		}
+		// Only the child substitutes fixture hashes. The transport may then
+		// return different bytes, even for a successful HTTP response.
+		hashes := declaration.VendoredSpec().SHA256
+		for _, name := range strings.Fields(rendererInputs) {
+			key := "machine/" + name
+			if name == os.Getenv("KITGATE_TEST_UNLOCKED") {
+				delete(hashes, key)
+			} else if _, ok := hashes[key]; ok {
+				hashes[key] = fmt.Sprintf("%x", sha256.Sum256([]byte(rendererFixture(name, defaultScaffoldRef))))
+			}
+		}
+		http.DefaultTransport = fakeTransport{}
+		main()
 		os.Exit(0)
 	}
-	code := m.Run()
-	if kitgateBin != "" {
-		os.Remove(kitgateBin)
-	}
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 type gateRun struct {
 	out, dockerLog, compose string
+	rendered                bool
 	code                    int
 }
 
@@ -144,26 +137,10 @@ type gateRun struct {
 // docker first on PATH.
 func runKitgate(t *testing.T, appYAML string, args ...string) gateRun {
 	t.Helper()
-	bin := buildKitgate(t)
-	if defaultScaffoldRef != "" {
-		return invokeGate(t, bin, false, appYAML, args...)
-	}
-	for _, extra := range [][]string{nil, {"-scaffold-ref", "explicit"}} {
-		r := invokeGate(t, bin, false, appYAML, append(args, extra...)...)
-		const pending = "kitgate: Machine route renderer pending in untagged Circuit C0. Use a released Circuit toolchain."
-		if r.code != 2 || strings.TrimSpace(r.out) != pending || r.dockerLog != "" || r.compose != "" {
-			t.Fatalf("expected pending refusal before Docker (%v): %+v", extra, r)
-		}
-	}
-	exe, err := os.Executable()
+	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return invokeGate(t, exe, true, appYAML, args...)
-}
-
-func invokeGate(t *testing.T, bin string, child bool, appYAML string, args ...string) gateRun {
-	t.Helper()
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "fake")
 	answers := filepath.Join(fake, "answers")
@@ -190,18 +167,18 @@ func invokeGate(t *testing.T, bin string, child bool, appYAML string, args ...st
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	argv := append([]string{"-image", "app:ci", "-matrix", "none"}, args...)
-	if child {
-		argv = append([]string{"gate-child"}, argv...)
-	}
+	// Fake Docker never binds either port. Avoid opening local listeners.
+	argv := append([]string{"gate-child", "-image", "app:ci", "-matrix", "none", "-port", "18443", "-inside-port", "18444"}, args...)
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Dir = app
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(fake, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_DIR="+fake)
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(fake, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"FAKE_DIR="+fake, "FAKE_RULES="+rules)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("kitgate did not finish:\n%s", out)
 	}
-	r := gateRun{out: string(out)}
+	_, rendered := os.Stat(filepath.Join(fake, "rendered"))
+	r := gateRun{out: string(out), rendered: rendered == nil}
 	if ee, ok := err.(*exec.ExitError); ok {
 		r.code = ee.ExitCode()
 	}
@@ -223,7 +200,7 @@ func TestKitgateWarnPassesTheMode(t *testing.T) {
 
 func needStack(t *testing.T, r gateRun) {
 	t.Helper()
-	if appService(r.compose) == "" || r.code != 1 || !strings.Contains(r.out, "fake docker: compose up stops here") {
+	if !r.rendered || appService(r.compose) == "" || r.code != 1 || !strings.Contains(r.out, "fake docker: compose up stops here") {
 		t.Fatalf("kitgate never reached compose up:\n%s", r.out)
 	}
 }
@@ -255,23 +232,69 @@ func TestKitgateStartsTheAppInEnforce(t *testing.T) {
 	}
 }
 
-// Use the test child even when the production CLI is held for Machine.
-func TestKitgateIncompleteRenderer(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+func TestMachineRendererInputs(t *testing.T) {
+	if *scaffoldRef != declaration.VendoredSpec().Commit {
+		t.Fatal("the default renderer revision differs from the vendored Machine specification")
 	}
-	for _, name := range []string{
-		"render-caddy-routes.sh", "render-app-roles.sh", "check-restore-guard.py",
-		"render-egress.py", "render-app-uids.py", "render-app-links.py", "stacklib.py",
-	} {
-		t.Run(name, func(t *testing.T) {
+	names := strings.Fields(rendererInputs)
+	if len(names) != 8 || names[7] != rules {
+		t.Fatal("expected the seven renderer files followed by the shared rules")
+	}
+	for _, name := range names[:7] {
+		if filepath.Dir(name) != "docker" {
+			t.Fatalf("unexpected Machine renderer path %q", name)
+		}
+	}
+}
+
+func TestKitgateIncompleteRenderer(t *testing.T) {
+	refused := func(t *testing.T, want string, args ...string) {
+		t.Helper()
+		r := runKitgate(t, plainAppYAML, args...)
+		if r.code != 1 || !strings.Contains(r.out, "route rendering failed before stack creation") ||
+			!strings.Contains(r.out, want) || r.rendered || strings.Contains(r.dockerLog, " up ") || r.compose != "" {
+			t.Fatalf("expected refusal before rendering for %s: %+v", want, r)
+		}
+	}
+	for _, name := range strings.Fields(rendererInputs) {
+		t.Run("absent/"+name, func(t *testing.T) {
 			t.Setenv("KITGATE_TEST_MISSING", name)
-			r := invokeGate(t, exe, true, plainAppYAML)
-			if r.code != 1 || !strings.Contains(r.out, "route rendering failed before stack creation") ||
-				strings.Contains(r.dockerLog, " up ") || r.compose != "" {
-				t.Fatalf("missing %s did not stop stack creation: %+v", name, r)
-			}
+			refused(t, "fetching "+name)
 		})
+		t.Run("changed/"+name, func(t *testing.T) {
+			t.Setenv("KITGATE_TEST_CHANGED", name)
+			t.Setenv("KITGATE_TEST_BODY", rendererFixture(name, defaultScaffoldRef)+"\n# older revision")
+			refused(t, name+" differs from spec/machine.lock")
+		})
+	}
+	for _, body := range []string{"", "invalid python syntax\n"} {
+		t.Run("bad rules", func(t *testing.T) {
+			t.Setenv("KITGATE_TEST_CHANGED", rules)
+			t.Setenv("KITGATE_TEST_BODY", body)
+			refused(t, rules+" differs from spec/machine.lock", "-scaffold-ref", defaultScaffoldRef)
+		})
+	}
+	t.Run("missing hash", func(t *testing.T) {
+		t.Setenv("KITGATE_TEST_UNLOCKED", rules)
+		refused(t, rules+" differs from spec/machine.lock")
+	})
+	t.Run("legacy override", func(t *testing.T) {
+		t.Setenv("KITGATE_TEST_MISSING", rules)
+		needStack(t, runKitgate(t, plainAppYAML, "-scaffold-ref", legacyRenderer))
+	})
+	t.Run("override requiring shared rules", func(t *testing.T) {
+		other := strings.Repeat("a", 40)
+		needStack(t, runKitgate(t, plainAppYAML, "-scaffold-ref", other))
+		t.Setenv("KITGATE_TEST_MISSING", rules)
+		refused(t, "fetching "+rules, "-scaffold-ref", other)
+	})
+}
+
+func TestKitgateRequiresMachineCommit(t *testing.T) {
+	for _, ref := range []string{"", "main", legacyRenderer[:10], legacyRenderer + "^", legacyRenderer + "/../main"} {
+		r := runKitgate(t, plainAppYAML, "-scaffold-ref", ref)
+		if r.code != 1 || !strings.Contains(r.out, "-scaffold-ref requires a full Machine commit id") || r.rendered || r.compose != "" {
+			t.Fatalf("expected refusal for %q: %+v", ref, r)
+		}
 	}
 }
