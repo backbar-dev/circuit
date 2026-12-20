@@ -10,6 +10,7 @@
 #
 # It exits 0 when the release may go ahead and 1 with the reason when it may
 # not. The release-guard workflow runs it on every tag push.
+# It needs Go and an authenticated GitHub CLI to check published dependencies.
 set -euo pipefail
 
 tag="${1:-}"
@@ -68,5 +69,22 @@ fi
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi
+
+# Ask the tools themselves, including their compiled defaults. Keep the
+# checks out of normal tests so a pending change can still get CI.
+(
+  cd "$(dirname "$0")/../.."
+  # Resolve the same published Machine version for both tools. A batch of
+  # main commits can be included in a single immutable release.
+  machine="$(gh api repos/backbar-dev/machine/releases/latest --jq \
+    'select(.immutable == true and .draft == false and .prerelease == false and .published_at != null) | .tag_name')"
+  if ! [[ "$machine" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]]; then
+    echo "release guard: expected a published immutable Machine release" >&2
+    exit 1
+  fi
+  for tool in kitlint kitgate; do
+    GOWORK=off go test -mod=readonly -count=1 -run '^TestReleaseInputs$' "./cmd/$tool" -args -machine-release="$machine"
+  done
+)
 
 echo "release guard: $tag runs kitlint and kitgate at $kit_tools and accepts apps on $min_kit or later"

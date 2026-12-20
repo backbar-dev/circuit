@@ -1916,21 +1916,24 @@ release of the same name. Four steps fall to the person releasing.
    both values are well formed.
 2. Run the guard against the tag you intend, before pushing it:
    `.github/scripts/release-guard.sh vX.Y.Z`. It passes when the tag equals
-   `KIT_TOOLS` in both workflows and `MIN_KIT` is a release no newer than the tag, and otherwise
-   says which value to change.
+   `KIT_TOOLS` in both workflows, `MIN_KIT` is no newer than the tag and
+   `kitlint` and `kitgate` are ready. The guard uses Go and the signed-in
+   GitHub CLI to check that an immutable Machine release includes the
+   renderer, schema and current declaration requirements. It also checks
+   that the published standard Interlock image matches the pinned digest
+   and source commit.
 3. Publish the release on the merged commit, and let GitHub create the tag:
    `gh release create vX.Y.Z --target <merge commit> --title vX.Y.Z --notes-file notes.md`.
    The pull request is squash-merged, so the commit is signed by GitHub, and
    no other pull request to the kit merges in between. GitHub cuts the tag,
    so nobody's own signing key is needed, and the release names the commit
    it was cut from.
-4. The `Release guard` workflow runs the same script on the tag push. A red
-   run on the tag means the release was cut with a `KIT_TOOLS` that does not
-   match it, so apps pinning the workflow at that commit would run an older
-   checker than the kit they build with. Correct the workflow on `main` and
-   cut the next patch version. Never move or reuse the tag: the Go module
-   proxy and checksum database keep the content a version first had, and a
-   changed tag fails every `go get` of it.
+4. The `Release guard` workflow checks the tag again. If a lookup failed
+   because GitHub was unavailable, rerun the check on the same tag once
+   service returns. If the release used the wrong tools or unpublished
+   inputs, correct the problem on `main` and cut the next patch version.
+   Never move or reuse the tag. The Go module proxy and checksum database
+   keep the content a version first had.
 
 `MIN_KIT` may lag because it is a floor, not a pointer to the current release.
 Apps take kit patch releases automatically but a person merges each minor or
