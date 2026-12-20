@@ -87,8 +87,15 @@ func TestCheckRouterFailsOnADifference(t *testing.T) {
 }
 
 func TestFromRouterRoundTrips(t *testing.T) {
-	f, _ := Parse([]byte(fixtureFile))
-	got, err := FromRouter(fixtureRouter().Routes(), f.CardPages())
+	rt := fixtureRouter()
+	// Both registrations name /today in the declaration. Only GET carries the label.
+	rt.HandleFunc("POST /today/{$}", access.CardRole("oncall"), ok)
+	src := fixtureFile + "  - { path: /today, methods: [POST], who: oncall }\n"
+	f, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := FromRouter(rt.Routes(), f.CardPages())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +175,8 @@ func TestPrintedRegistrationRoundTrips(t *testing.T) {
 func TestFromRouterRefusals(t *testing.T) {
 	for name, reg := range map[string]func(*router.Router){
 		"HEAD alone":                  func(rt *router.Router) { rt.HandleFunc("HEAD /x", access.Role("user"), ok) },
+		"card page without GET":       func(rt *router.Router) { rt.HandleFunc("POST /today", access.CardRole("oncall"), ok) },
+		"card page without a method":  func(rt *router.Router) { rt.HandleFunc("/today", access.CardRole("oncall"), ok) },
 		"card page on a person route": func(rt *router.Router) { rt.HandleFunc("GET /today", access.Role("user"), ok) },
 	} {
 		rt := router.New(router.Options{PublicOrigin: "https://x.example.org"})

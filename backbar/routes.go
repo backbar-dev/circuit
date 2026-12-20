@@ -69,6 +69,18 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 		k       key
 		pattern string
 	}{}
+	// A page label belongs to the explicit GET at its A3 address. Look
+	// ahead so a sibling method may come first, but a lone POST still fails.
+	pageGET := map[string]bool{}
+	if len(cardPages) > 0 {
+		for _, r := range routes {
+			if r.Method == "GET" && r.Level.AdmitsCards() {
+				if p, err := a3Pattern(r.Path); err == nil {
+					pageGET[p] = true
+				}
+			}
+		}
+	}
 	var problems []string
 	for _, r := range routes {
 		if r.Method == "GET" && r.Path == "/healthz" && r.Level.Anonymous() && !r.Level.IsWebhook() {
@@ -90,6 +102,9 @@ func FromRouter(routes []router.Route, cardPages map[string]string) ([]Route, er
 			continue
 		}
 		label, card := cardPages[p]
+		if card && r.Method != "" && r.Method != "GET" && pageGET[p] {
+			label, card = "", false
+		}
 		if card {
 			if !r.Level.AdmitsCards() {
 				problems = append(problems, fmt.Sprintf("%s: %s is a card page, but its level %s does not admit cards", r.Pattern, p, r.Level))
