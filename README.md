@@ -14,6 +14,10 @@ An app depends on the kit through one line in `go.mod`, and Renovate proposes
 each new release. Authors do not edit the kit; a change here reaches every app
 at its next update.
 
+In a new Gas app, edit `backbar.yaml` at the repository root.
+The `app.yaml` examples in this manual describe the older format.
+Keep only one of these files at the repository root.
+
 ## Contents
 
 | Section | What it covers |
@@ -193,8 +197,9 @@ Open [the home page](http://127.0.0.1:8080/) and look for
 ### Routes in a Backbar app
 
 [Gas](https://github.com/backbar-dev/gas) already connects the router to
-the app's settings and handlers. This excerpt shows how an app can also
-use its routes to generate the deployment files.
+the app's settings and handlers. The `app.Manifest()` function in `app.go`
+reads the embedded `backbar.yaml`. The server in `cmd/server/main.go` uses
+the manifest (`m` below) and the routes to generate the deployment files.
 
 ```go
 rt := router.New(router.Options{PublicOrigin: cfg.PublicURL, Deny: pages.Deny})
@@ -206,7 +211,7 @@ rt.HandleFunc("POST /admin/settings", access.Role("admin"), h.saveSettings)
 snippet, err := rt.Caddy(router.Site{Name: "myapp", Host: m.SiteHost(), Label: m.Title,
 	Roles: []router.RoleDecl{{Name: "admin", Label: "Administrator"}}})
 
-// Or build the Site from app.yaml, and the declaration beside the snippet:
+// Or use the same manifest for the Caddy site and the declaration.
 snippet, err = rt.Caddy(declaration.Site(m))
 d, err := declaration.Build(m, rt)
 b, err := d.JSON() // deploy/declaration.json, one line
@@ -214,8 +219,9 @@ b, err := d.JSON() // deploy/declaration.json, one line
 
 ### An app with no website
 
-An app that only does scheduled or background work, and receives no requests,
-declares `site: false` in `app.yaml` and leaves out `subdomain` and `port`:
+This example uses the older `app.yaml` format. The app runs scheduled or
+background work and receives no requests. The manifest declares
+`site: false` and leaves out `subdomain` and `port`.
 
 ```yaml
 name: nightly
