@@ -74,14 +74,14 @@ type Spec struct {
 // VendoredSpec returns the record of the vendored specification.
 func VendoredSpec() Spec { return lock }
 
-var lock, schemas = func() (Spec, struct {
-	file, decisions *jsonschema.Schema
-	err             error
-}) {
-	var s struct {
-		file, decisions *jsonschema.Schema
-		err             error
-	}
+type checkedSchemas struct {
+	file, decisions         *jsonschema.Schema
+	nameForm, forbiddenName *regexp.Regexp
+	err                     error
+}
+
+var lock, schemas = func() (Spec, checkedSchemas) {
+	var s checkedSchemas
 	l, err := parseLock(lockText)
 	if err != nil {
 		s.err = err
@@ -100,6 +100,11 @@ var lock, schemas = func() (Spec, struct {
 		return l, s
 	}
 	s.file, s.decisions = set[0], set[1]
+	// A2.6 gives a server folder the same name rules as an app.
+	s.nameForm, s.err = s.file.Pattern("#/$defs/appName")
+	if s.err == nil {
+		s.forbiddenName, s.err = s.file.Pattern("#/$defs/appName/not")
+	}
 	return l, s
 }()
 
@@ -352,13 +357,6 @@ func readOne(r *Report, name string, b []byte, schema *jsonschema.Schema) map[st
 	return doc
 }
 
-// appName and reservedApp are A2.6's form for a copy's name and the names
-// the platform keeps, as backbarlib's APP_NAME and RESERVED_APP.
-var (
-	appName     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-	reservedApp = regexp.MustCompile(`^(auth|auth-.*|caddy|caddy-.*|ci-smoke|deploy-.*|egress-.*)$`)
-)
-
 // checkCopyOffline makes the checks of Machine's check_server that need
 // no server: the subdomain auth belongs to the sign-in service whatever
 // the server holds, and, when the caller names the copy, the copy's name
@@ -371,10 +369,12 @@ func checkCopyOffline(x map[string]any, copy string) []string {
 	if copy == "" {
 		return out
 	}
+	// Only the diagnostic distinguishes malformed hyphens from platform names.
+	forbidden := schemas.forbiddenName.MatchString(copy)
 	switch {
-	case !appName.MatchString(copy) || strings.HasSuffix(copy, "-") || strings.Contains(copy, "--"):
+	case !schemas.nameForm.MatchString(copy) || forbidden && (strings.HasSuffix(copy, "-") || strings.Contains(copy, "--")):
 		out = append(out, fmt.Sprintf("apps/%s: the folder's name is the copy's name, which must be lower-case letters, digits and -, starting with a letter (A2.6).", clean(copy)))
-	case reservedApp.MatchString(copy):
+	case forbidden:
 		out = append(out, fmt.Sprintf("apps/%s: the name %s belongs to the platform; choose another (A2.6).", copy, copy))
 	}
 	if _, set := x["subdomain"]; !set && copy == "auth" {
