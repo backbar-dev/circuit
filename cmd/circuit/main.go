@@ -130,7 +130,9 @@ func routes(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if !*check {
-		fmt.Fprint(stdout, backbar.FormatRoles(file, got)+backbar.FormatRoutes(got))
+		if _, err := fmt.Fprint(stdout, backbar.FormatRoles(file, got)+backbar.FormatRoutes(got)); err != nil {
+			return fail(err)
+		}
 		return 0
 	}
 	if diff := append(backbar.CompareRoutes(file.Routes, got), backbar.CompareCardRoles(file, got)...); len(diff) > 0 {
@@ -141,7 +143,9 @@ func routes(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Change the code or backbar.yaml until they agree. circuit routes, without -check, prints the app's routes in the file's form.")
 		return 1
 	}
-	fmt.Fprintln(stdout, "The app's routes agree with backbar.yaml.")
+	if _, err := fmt.Fprintln(stdout, "The app's routes agree with backbar.yaml."); err != nil {
+		return fail(err)
+	}
 	return 0
 }
 
