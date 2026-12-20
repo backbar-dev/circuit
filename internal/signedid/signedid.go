@@ -80,15 +80,15 @@ func (k Key) MintRaw(header string, claims []byte) string {
 	return signing + "." + b64.EncodeToString(ed25519.Sign(k.Private, []byte(signing)))
 }
 
-// ReaderFor is the reader the gateway names for a subject: card for a
-// break-glass card's session, network when nobody is named, and person
-// otherwise.
+// ReaderFor is the reader the gateway names for a subject, which is
+// Remote-User: card for a break-glass card's "card:" and its number,
+// network when nobody is named, and person otherwise.
 func ReaderFor(sub string) string {
 	switch {
 	case sub == "":
-		return "network"
-	case len(sub) >= len("breakglass:") && sub[:len("breakglass:")] == "breakglass:":
-		return "card"
+		return gateway.ReaderNetwork
+	case gateway.IsCardUser(sub):
+		return gateway.ReaderCard
 	}
-	return "person"
+	return gateway.ReaderPerson
 }

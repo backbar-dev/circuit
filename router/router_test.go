@@ -86,7 +86,7 @@ var (
 	reviewer = ident{"r@example.org", "reviewer"}
 	admin    = ident{"a@elsewhere.org", "admin"}
 	network  = ident{"", "user"}
-	card     = ident{"breakglass:Front desk", "user"}
+	card     = ident{"card:5", "user"}
 )
 
 // Site is the test router's site, with the roles its routes name.
@@ -96,7 +96,13 @@ var testSite = Site{Name: "events", Host: "bookings.{$DOMAIN}", Label: "Event bo
 func do(rt http.Handler, method, path string, id ident, extra map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
 	if id.roles != "" {
-		r.Header.Set(gateway.HeaderEmail, id.email)
+		email := id.email
+		if gateway.IsCardUser(id.email) {
+			// A card sends "card:" and its number in Remote-User, with
+			// Remote-Email empty.
+			email = ""
+		}
+		r.Header.Set(gateway.HeaderEmail, email)
 		r.Header.Set(gateway.HeaderUser, id.email)
 		r.Header.Set(gateway.HeaderRoles, id.roles)
 	}
@@ -587,7 +593,7 @@ func TestCardRoleAccess(t *testing.T) {
 	rt := New(Options{PublicOrigin: origin})
 	rt.HandleFunc("GET /c/", access.CardRole("emergency"), func(http.ResponseWriter, *http.Request) {})
 	rt.HandleFunc("GET /votes", access.Role("user"), func(http.ResponseWriter, *http.Request) {})
-	emergency := ident{"breakglass:ED trolley", "emergency"}
+	emergency := ident{"card:7", "emergency"}
 	for _, c := range []struct {
 		path string
 		who  ident

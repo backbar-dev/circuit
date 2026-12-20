@@ -22,6 +22,7 @@ package testkit
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/backbar-dev/circuit/gateway"
@@ -58,8 +59,10 @@ type Identity struct {
 	Email string
 	// Roles are the roles the gateway sends.
 	Roles []string
-	// CardLabel is the break-glass card's label, for Card.
-	CardLabel string
+	// CardNumber is the break-glass card's number, for Card, or 0. The
+	// gateway sends it as Remote-User "card:<number>" with Remote-Email
+	// empty.
+	CardNumber int64
 }
 
 // Named reports whether the identity is a signed-in person, who can own
@@ -80,9 +83,9 @@ func (i Identity) Sign(r *http.Request) {
 	r.RemoteAddr = ProxyAddress + ":40000"
 	gateway.StripHeaders(r)
 	switch {
-	case i.CardLabel != "":
-		r.Header.Set(gateway.HeaderEmail, "breakglass:"+i.CardLabel)
-		r.Header.Set(gateway.HeaderUser, "breakglass:"+i.CardLabel)
+	case i.CardNumber > 0:
+		r.Header.Set(gateway.HeaderUser, i.cardUser())
+		r.Header.Set(gateway.HeaderEmail, "")
 	case i.Email != "":
 		r.Header.Set(gateway.HeaderEmail, i.Email)
 		r.Header.Set(gateway.HeaderUser, i.Email)
@@ -92,10 +95,25 @@ func (i Identity) Sign(r *http.Request) {
 	}
 }
 
+// IsCard reports whether the identity is a break-glass card's session.
+func (i Identity) IsCard() bool { return i.CardNumber > 0 }
+
+// cardUser is the card's Remote-User, or "".
+func (i Identity) cardUser() string {
+	if i.CardNumber <= 0 {
+		return ""
+	}
+	return gateway.CardPrefix + strconv.FormatInt(i.CardNumber, 10)
+}
+
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...)}
+	g := gateway.Identity{Email: i.Email, Name: i.Email, Roles: append([]string(nil), i.Roles...)}
+	if i.IsCard() {
+		g.Card = strconv.FormatInt(i.CardNumber, 10)
+	}
+	return g
 }
 
 // Context returns ctx carrying the identity, as a handler would receive it.
@@ -128,6 +146,6 @@ func Identities(userRoles []string, adminRole, cardRole string) map[string]Ident
 		Admin:     {Key: Admin, Email: "admin@example.org", Roles: adminRoles},
 		Anonymous: {Key: Anonymous},
 		Network:   {Key: Network, Roles: []string{gateway.RoleUser}},
-		Card:      {Key: Card, CardLabel: "Test card", Roles: []string{cardRole}},
+		Card:      {Key: Card, CardNumber: 1, Roles: []string{cardRole}},
 	}
 }
