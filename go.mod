@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	filippo.io/edwards25519 v1.2.0
-	golang.org/x/mod v0.42.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/net v0.64.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
