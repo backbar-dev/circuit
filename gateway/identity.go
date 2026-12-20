@@ -7,8 +7,8 @@
 // copies onto the request it forwards to the app, after deleting any copies
 // the client sent:
 //
-//	Remote-User    the signed-in address
-//	Remote-Email   the signed-in address
+//	Remote-User    the signed-in address, or "card:" and a card's number
+//	Remote-Email   the signed-in address, empty for a card or a network
 //	Remote-Roles   a comma-separated set: the roles the person holds in this
 //	               app, such as "user" or "admin"
 //	Remote-Assertion
@@ -19,9 +19,10 @@
 // list, named people, a break-glass card, a network or guests. A role given
 // to a network admits a request with no signed-in person, so Remote-Email is
 // then empty and only Remote-Roles is set. A break-glass card's session sends
-// "breakglass:<the card's label>" in Remote-Email and Remote-User, which is
-// not an address: the kit reads it as a card, with no address, holding one
-// role, user or one of the app's card roles.
+// "card:" and the card's number in Remote-User, with Remote-Email empty
+// (Machine's spec, A3): the kit reads it as a card, with no address, holding
+// one role, user or one of the app's card roles. The card's label stays at
+// the gateway.
 //
 // The headers are trustworthy only because Caddy is the sole way into the
 // container and Caddy replaces them. An app therefore reads them only on
@@ -40,8 +41,6 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // RoleUser is the role every app has. The gateway admits a person who holds
@@ -76,8 +75,8 @@ type Identity struct {
 	// in, and for a break-glass card; see Named.
 	Email string
 	Name  string
-	// Card is the label of the break-glass card whose session made the
-	// request, or "". A card names no person: it holds exactly one role, the
+	// Card is the number of the break-glass card whose session made the
+	// request, in decimal, or "". A card names no person: it holds exactly one role, the
 	// user role or a card role, Named is false, and the label must never be
 	// stored as an address.
 	Card string
@@ -102,8 +101,15 @@ var (
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
 )
 
-// cardPrefix marks a break-glass card's session in Remote-Email.
-const cardPrefix = "breakglass:"
+// CardPrefix marks a break-glass card's session in Remote-User: "card:"
+// and the card's number.
+const CardPrefix = "card:"
+
+// IsCardUser reports whether a Remote-User value, or an assertion's sub,
+// names a card: it begins "card:", in any case.
+func IsCardUser(user string) bool {
+	return len(user) >= len(CardPrefix) && strings.EqualFold(user[:len(CardPrefix)], CardPrefix)
+}
 
 // FromRequest parses the identity headers. It refuses a request that carries
 // more than one value for any of them, rather than picking one: Caddy sets
@@ -115,6 +121,7 @@ func FromRequest(r *http.Request) (Identity, error) {
 		}
 	}
 	raw := strings.TrimSpace(r.Header.Get(HeaderEmail))
+	user := strings.TrimSpace(r.Header.Get(HeaderUser))
 	roles := strings.TrimSpace(r.Header.Get(HeaderRoles))
 	if raw == "" && roles == "" {
 		if id, ok := devIdentity(r); ok {
@@ -122,10 +129,15 @@ func FromRequest(r *http.Request) (Identity, error) {
 		}
 		return Identity{}, ErrNoIdentity
 	}
-	if len(raw) >= len(cardPrefix) && strings.EqualFold(raw[:len(cardPrefix)], cardPrefix) {
-		return parseCard(strings.TrimSpace(raw[len(cardPrefix):]), roles)
+	if IsCardUser(user) {
+		// A card carries no address. An address beside a card's
+		// Remote-User means the headers did not come from the gateway.
+		if raw != "" {
+			return Identity{}, ErrBadEmail
+		}
+		return parseCard(user[len(CardPrefix):], roles)
 	}
-	return parse(strings.ToLower(raw), strings.TrimSpace(r.Header.Get(HeaderUser)), roles)
+	return parse(strings.ToLower(raw), user, roles)
 }
 
 // parseCard reads a break-glass card's session. The gateway gives a card
@@ -133,17 +145,11 @@ func FromRequest(r *http.Request) (Identity, error) {
 // app's card roles. More or fewer means the headers did not come from the
 // gateway.
 //
-// The label is accepted on the gateway's own rule for a card's label (no @,
-// comma or control character), so every card the gateway issues is read;
-// the gateway caps labels at 200 characters.
-func parseCard(label, roles string) (Identity, error) {
-	if label == "" || utf8.RuneCountInString(label) > 200 || !utf8.ValidString(label) {
+// The number is a positive decimal with no sign and no leading zero, as the
+// gateway writes it, and fits in 63 bits.
+func parseCard(num, roles string) (Identity, error) {
+	if !cardNumber(num) {
 		return Identity{}, ErrBadEmail
-	}
-	for _, c := range label {
-		if c == '@' || c == ',' || unicode.IsControl(c) {
-			return Identity{}, ErrBadEmail
-		}
 	}
 	id, err := parse("", "", roles)
 	if err != nil {
@@ -152,8 +158,21 @@ func parseCard(label, roles string) (Identity, error) {
 	if len(id.Roles) != 1 {
 		return Identity{}, ErrBadRole
 	}
-	id.Card = label
+	id.Card = num
 	return id, nil
+}
+
+// cardNumber accepts a card's number as the gateway writes it.
+func cardNumber(s string) bool {
+	if s == "" || len(s) > 18 || s[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func parse(email, name, roles string) (Identity, error) {
@@ -231,11 +250,11 @@ func (id Identity) AtDomain(domains ...string) bool {
 // IsCard reports whether a break-glass card's session made the request.
 func (id Identity) IsCard() bool { return id.Card != "" }
 
-// Display is the name to show, falling back to the address, or the card's
-// label for a break-glass card.
+// Display is the name to show, falling back to the address, or "Card" and
+// the card's number for a break-glass card.
 func (id Identity) Display() string {
 	if id.Card != "" {
-		return id.Card
+		return "Card " + id.Card
 	}
 	if id.Name != "" && !strings.Contains(id.Name, "@") {
 		return id.Name

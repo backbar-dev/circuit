@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -330,7 +331,9 @@ func roleIdentity(o Options, key string) (Identity, error) {
 		}
 		id := Identity{Key: key}
 		if role.Card {
-			id.CardLabel = "Test card " + role.Name
+			// Each card role's column gets its own card, numbered from the
+			// role's name so the number is stable between runs.
+			id.CardNumber = int64(crc32.ChecksumIEEE([]byte(role.Name))) + 2
 			id.Roles = []string{role.Name}
 			return id, nil
 		}
@@ -618,7 +621,7 @@ func ownable(m *manifest.Manifest, a Action) bool {
 // holds mirrors package ownership: a person must be signed in, and a card
 // holds only its one role.
 func holds(who Identity, role string) bool {
-	if who.CardLabel != "" {
+	if who.IsCard() {
 		return len(who.Roles) == 1 && who.Roles[0] == role
 	}
 	if !who.Named() {

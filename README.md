@@ -107,10 +107,12 @@ handlers work without an address: there `id.Named()` may be false, and a
 handler that needs to tell one device from another keeps a `device` cookie.
 A network holds only the user role, so no other role has a network variant.
 
-A break-glass card's session reaches the app as a card, not a person:
-`id.IsCard()` is true, `id.Card` is the card's label, there is no address,
-and the card holds exactly one role. Never store the label as though it were
-an address. `access.Role` refuses every card, because its handlers may key
+A break-glass card's session reaches the app as a card, not a person. The
+gateway sends `Remote-User` as `card:` and the card's number, with
+`Remote-Email` empty (Machine's spec, A3). `id.IsCard()` is true, `id.Card` is
+the card's number, there is no address, and the card holds exactly one role.
+The card's label stays at the gateway. Never store the number as though it
+were an address. `access.Role` refuses every card, because its handlers may key
 data by the address.
 
 A card holds either the user role, which opens the pages registered with
@@ -267,8 +269,11 @@ reached it some other way, because only the gateway holds the signing key.
 On every gated request the router checks that the request carries exactly one
 assertion, signed by a key in the published key set and naming that key. The
 assertion must be issued for this app, inside its lifetime with 30 seconds'
-allowance for clock difference, and its claims must equal `Remote-User`,
-`Remote-Email` and `Remote-Roles` byte for byte. The assertion may last at
+allowance for clock difference, and its `sub` and `roles` claims must equal
+`Remote-User` and `Remote-Roles` byte for byte. The signed `reader` claim,
+never a header, decides `Remote-Email`: for a person it must equal `sub`, and
+for a card or a network it must be empty. A card's `sub` must be `card:` and
+its number, and only a card's may be. The assertion may last at
 most five minutes from its issue, and the gateway's last 60 seconds. An assertion issued for
 another app is refused, so a token captured from one app cannot be replayed
 against another. Once the assertion verifies, `id.Reader` says whether the
@@ -1574,6 +1579,16 @@ migration has been edited or removed, or when an app with migrations declares
 keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
+
+## Upgrading to card sign-ins as `card:<number>`
+
+The kit now reads a break-glass card only in the form Machine's spec gives
+(A3, A10.2): `Remote-User` is `card:` and the card's number, `Remote-Email`
+is empty, and the assertion's `reader` claim is `card`. The old
+`breakglass:<label>` form is refused. `id.Card` holds the card's number in
+place of its label, and `testkit.Identity.CardLabel` is replaced by
+`CardNumber`. Run the app behind a gateway that sends the new form (Interlock
+with PR #47) before moving to this release, or every card is refused.
 
 ## Upgrading from v0.38
 

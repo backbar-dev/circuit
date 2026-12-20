@@ -145,3 +145,61 @@ func TestAssertionFromEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// A card reaches a card-role route as the gateway sends it: Remote-User
+// "card:" and its number, Remote-Email empty, Remote-Roles the card's role,
+// with an assertion whose reader claim is card. Anything else fails closed.
+func TestCardAssertion(t *testing.T) {
+	k, stranger := signedid.Generate(), signedid.Generate()
+	good := k.Mint(signedid.NewClaims("notes", "card:5", "emergency", "card", time.Now()))
+	asPerson := k.Mint(signedid.NewClaims("notes", "card:5", "emergency", "person", time.Now()))
+	forged := stranger.Mint(signedid.NewClaims("notes", "card:5", "emergency", "card", time.Now()))
+	for _, c := range []struct {
+		name               string
+		user, email, roles string
+		tok                string
+		off, warn, enforce int
+		wantReader         string
+	}{
+		{"the gateway's card", "card:5", "", "emergency", good, 200, 200, 200, "card"},
+		{"a card with no assertion", "card:5", "", "emergency", "", 200, 200, 401, ""},
+		{"a card with a forged assertion", "card:5", "", "emergency", forged, 200, 200, 401, ""},
+		{"a card assertion presented with an email", "card:5", "a@example.org", "emergency", good, 401, 401, 401, ""},
+		{"a card's sub signed as a person", "card:5", "", "emergency", asPerson, 200, 200, 401, ""},
+		{"a card assertion replayed for another card", "card:6", "", "emergency", good, 200, 200, 401, ""},
+		{"the old break-glass form", "breakglass:Desk", "breakglass:Desk", "emergency", good, 401, 401, 401, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, m := range []struct {
+				mode gateway.AssertionMode
+				want int
+			}{{gateway.AssertionOff, c.off}, {gateway.AssertionWarn, c.warn}, {gateway.AssertionEnforce, c.enforce}} {
+				v, err := gateway.NewVerifier(gateway.VerifierOptions{Mode: m.mode, App: "notes", Keys: gateway.KeySet{k.KID: k.Public()},
+					Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt := New(Options{PublicOrigin: origin, App: "notes", Assertion: v})
+				rt.HandleFunc("GET /c/", access.CardRole("emergency"), func(w http.ResponseWriter, r *http.Request) {
+					id, _ := gateway.From(r.Context())
+					w.Write([]byte("reader:" + id.Reader + " card:" + id.Card))
+				})
+				r := httptest.NewRequest("GET", "/c/x", nil)
+				r.Header.Set(gateway.HeaderUser, c.user)
+				r.Header.Set(gateway.HeaderEmail, c.email)
+				r.Header.Set(gateway.HeaderRoles, c.roles)
+				if c.tok != "" {
+					r.Header.Set(gateway.HeaderAssertion, c.tok)
+				}
+				w := httptest.NewRecorder()
+				rt.ServeHTTP(w, r)
+				if w.Code != m.want {
+					t.Errorf("%s: %d, want %d", m.mode, w.Code, m.want)
+				}
+				if m.mode != gateway.AssertionOff && w.Code == 200 && c.wantReader != "" && w.Body.String() != "reader:"+c.wantReader+" card:5" {
+					t.Errorf("%s: %q, want reader %q and card 5", m.mode, w.Body.String(), c.wantReader)
+				}
+			}
+		})
+	}
+}

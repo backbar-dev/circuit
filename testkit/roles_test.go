@@ -43,7 +43,7 @@ func TestRoleIdentity(t *testing.T) {
 	if err != nil || !id.Named() || id.Roles[len(id.Roles)-1] != "moderator" || id.Roles[0] != "user" {
 		t.Errorf("moderator: %+v, %v", id, err)
 	}
-	if id, err := roleIdentity(o, "role:night desk"); err != nil || id.Named() || id.CardLabel == "" || len(id.Roles) != 1 {
+	if id, err := roleIdentity(o, "role:night desk"); err != nil || id.Named() || !id.IsCard() || len(id.Roles) != 1 {
 		t.Errorf("card role: %+v, %v", id, err)
 	}
 	if _, err := roleIdentity(o, "role:boss"); err == nil || !strings.Contains(err.Error(), "names no role") {

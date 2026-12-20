@@ -154,8 +154,9 @@ var (
 type Assertion struct {
 	Issuer   string
 	Audience string
-	// Subject equals Remote-User and Remote-Email: an address, a
-	// break-glass card's "breakglass:<label>", or "" for a network.
+	// Subject equals Remote-User: an address, a break-glass card's "card:"
+	// and its number, or "" for a network. Remote-Email equals it for a
+	// person and is empty for a card or a network.
 	Subject string
 	// Roles equals Remote-Roles.
 	Roles string
@@ -174,13 +175,54 @@ type Assertion struct {
 //
 // A claim absent from the assertion binds its header to empty.
 //
+// Remote-Email has no row: Verify binds it by the signed reader claim, to
+// sub for a person and to empty for a card (Machine's spec, A3 and A10.2).
+// A network reader's sub is empty, so its Remote-Email is empty too.
+//
 // The team and tenant claims of the releases before teams were removed have
 // no row and are never read: like any other claim the verifier does not
 // know, they are ignored.
 var claimBindings = []struct{ claim, header string }{
 	{"sub", HeaderUser},
-	{"sub", HeaderEmail},
 	{"roles", HeaderRoles},
+}
+
+// The kinds of reader the gateway signs in the reader claim.
+const (
+	ReaderPerson  = "person"
+	ReaderNetwork = "network"
+	ReaderCard    = "card"
+)
+
+// bindHeader reports whether the request carries the header exactly once
+// with the value want, or, when want is empty, not at all.
+func bindHeader(r *http.Request, header, want string) bool {
+	got := r.Header.Values(header)
+	switch {
+	case len(got) > 1:
+		return false
+	case len(got) == 0:
+		return want == ""
+	}
+	return got[0] == want
+}
+
+// readerAgrees reports whether the signed reader claim and sub describe
+// the same kind of reader, so that a card's assertion cannot be presented
+// as a person's, nor a person's as a card's. An assertion with no reader
+// claim is bound as a person's, which no card's headers satisfy.
+func readerAgrees(reader, sub string) bool {
+	switch reader {
+	case ReaderCard:
+		return IsCardUser(sub) && cardNumber(sub[len(CardPrefix):])
+	case ReaderNetwork:
+		return sub == ""
+	case ReaderPerson:
+		return sub != "" && !IsCardUser(sub)
+	case "":
+		return !IsCardUser(sub)
+	}
+	return false
 }
 
 // b64 is base64url without padding, refusing non-canonical trailing bits.
@@ -602,15 +644,24 @@ func (v *Verifier) Verify(r *http.Request) (Assertion, error) {
 				return Assertion{}, ErrAssertionMalformed
 			}
 		}
-		got := r.Header.Values(b.header)
-		switch {
-		case len(got) > 1:
-			return Assertion{}, ErrAssertionMismatch
-		case len(got) == 0 && want != "":
-			return Assertion{}, ErrAssertionMismatch
-		case len(got) == 1 && got[0] != want:
+		if !bindHeader(r, b.header, want) {
 			return Assertion{}, ErrAssertionMismatch
 		}
+	}
+	if _, ok := claims["reader"]; ok && a.Reader == "" {
+		return Assertion{}, ErrAssertionMalformed
+	}
+	if !readerAgrees(a.Reader, a.Subject) {
+		return Assertion{}, ErrAssertionMismatch
+	}
+	// Remote-Email repeats sub for a person and is empty for a card. The
+	// signed reader claim chooses, never a header.
+	wantEmail := a.Subject
+	if a.Reader == ReaderCard {
+		wantEmail = ""
+	}
+	if !bindHeader(r, HeaderEmail, wantEmail) {
+		return Assertion{}, ErrAssertionMismatch
 	}
 	return a, nil
 }

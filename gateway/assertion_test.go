@@ -26,7 +26,12 @@ func clock() time.Time { return now }
 func request(sub, roles, tok string) *http.Request {
 	r := httptest.NewRequest("GET", "/notes", nil)
 	r.Header.Set(gateway.HeaderUser, sub)
-	r.Header.Set(gateway.HeaderEmail, sub)
+	if gateway.IsCardUser(sub) {
+		// A card's Remote-Email is empty (A3).
+		r.Header.Set(gateway.HeaderEmail, "")
+	} else {
+		r.Header.Set(gateway.HeaderEmail, sub)
+	}
 	r.Header.Set(gateway.HeaderRoles, roles)
 	if tok != "" {
 		r.Header.Set(gateway.HeaderAssertion, tok)
@@ -53,7 +58,8 @@ func TestVerifyAdmitsTheGatewaysAssertion(t *testing.T) {
 	for _, c := range []struct{ name, sub, roles, reader string }{
 		{"person", "ann@example.org", "user,admin", "person"},
 		{"network", "", "user", "network"},
-		{"card", "breakglass:Front desk", "user", "card"},
+		{"card", "card:5", "user", "card"},
+		{"card with a card role", "card:5", "emergency", "card"},
 		{"address with non-ASCII", "zoë@example.org", "user", "person"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -462,3 +468,67 @@ func mustJSON(c signedid.Claims) []byte {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// Remote-Email is bound by the signed reader claim: to sub for a person, and
+// to empty for a card or a network. Remote-User always equals sub.
+func TestVerifyBindsEmailByReader(t *testing.T) {
+	k := signedid.Generate()
+	v := verifier(t, gateway.AssertionEnforce, k)
+	const absent = "\x00absent"
+	mintRaw := func(claims string) string {
+		return k.MintRaw(`{"alg":"EdDSA","typ":"JWT","kid":"`+k.KID+`"}`, []byte(claims))
+	}
+	noReader := func(sub string) string {
+		return mintRaw(`{"iss":"https://auth.example.org","aud":"notes","sub":"` + sub + `","roles":"user","iat":` +
+			strconv.FormatInt(now.Unix(), 10) + `,"exp":` + strconv.FormatInt(now.Unix()+60, 10) + `}`)
+	}
+	emptyReader := mintRaw(`{"iss":"https://auth.example.org","aud":"notes","sub":"ann@example.org","roles":"user","reader":"","iat":` +
+		strconv.FormatInt(now.Unix(), 10) + `,"exp":` + strconv.FormatInt(now.Unix()+60, 10) + `}`)
+	mint := func(sub, roles, reader string) string {
+		return k.Mint(signedid.NewClaims("notes", sub, roles, reader, now))
+	}
+	for _, c := range []struct {
+		name               string
+		user, email, roles string
+		tok                string
+		err                error
+	}{
+		{"a card, as the gateway sends it", "card:5", "", "emergency", mint("card:5", "emergency", "card"), nil},
+		{"a card with no Remote-Email header", "card:5", absent, "emergency", mint("card:5", "emergency", "card"), nil},
+		{"a card presented with an email", "card:5", "a@example.org", "emergency", mint("card:5", "emergency", "card"), gateway.ErrAssertionMismatch},
+		{"a card presented with its sub as the email", "card:5", "card:5", "emergency", mint("card:5", "emergency", "card"), gateway.ErrAssertionMismatch},
+		{"a card's sub signed as a person", "card:5", "card:5", "emergency", mint("card:5", "emergency", "person"), gateway.ErrAssertionMismatch},
+		{"a card's sub signed as a person, with no email", "card:5", "", "emergency", mint("card:5", "emergency", "person"), gateway.ErrAssertionMismatch},
+		{"a card's sub signed with no reader", "card:5", "", "emergency", noReader("card:5"), gateway.ErrAssertionMismatch},
+		{"a person's sub signed as a card", "ann@example.org", "", "user", mint("ann@example.org", "user", "card"), gateway.ErrAssertionMismatch},
+		{"a card assertion for another card", "card:6", "", "emergency", mint("card:5", "emergency", "card"), gateway.ErrAssertionMismatch},
+		{"a card with an ill-formed number", "card:05", "", "emergency", mint("card:05", "emergency", "card"), gateway.ErrAssertionMismatch},
+		{"the old break-glass form signed as a card", "breakglass:Desk", "breakglass:Desk", "user", mint("breakglass:Desk", "user", "card"), gateway.ErrAssertionMismatch},
+		{"the old break-glass form with an empty email", "breakglass:Desk", "", "user", mint("breakglass:Desk", "user", "card"), gateway.ErrAssertionMismatch},
+		{"a person", "ann@example.org", "ann@example.org", "user", mint("ann@example.org", "user", "person"), nil},
+		{"a person with an empty Remote-Email", "ann@example.org", "", "user", mint("ann@example.org", "user", "person"), gateway.ErrAssertionMismatch},
+		{"a person with no Remote-Email header", "ann@example.org", absent, "user", mint("ann@example.org", "user", "person"), gateway.ErrAssertionMismatch},
+		{"a person with another email", "ann@example.org", "bob@example.org", "user", mint("ann@example.org", "user", "person"), gateway.ErrAssertionMismatch},
+		{"a person's assertion with no reader", "ann@example.org", "ann@example.org", "user", noReader("ann@example.org"), nil},
+		{"a person's assertion with no reader and no email", "ann@example.org", "", "user", noReader("ann@example.org"), gateway.ErrAssertionMismatch},
+		{"an empty reader claim", "ann@example.org", "ann@example.org", "user", emptyReader, gateway.ErrAssertionMalformed},
+		{"an unknown reader", "ann@example.org", "ann@example.org", "user", mint("ann@example.org", "user", "robot"), gateway.ErrAssertionMismatch},
+		{"a network", "", "", "user", mint("", "user", "network"), nil},
+		{"a network with an email", "", "ann@example.org", "user", mint("", "user", "network"), gateway.ErrAssertionMismatch},
+		{"a person's sub signed as a network", "ann@example.org", "ann@example.org", "user", mint("ann@example.org", "user", "network"), gateway.ErrAssertionMismatch},
+		{"an empty sub signed as a person", "", "", "user", mint("", "user", "person"), gateway.ErrAssertionMismatch},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/notes", nil)
+			r.Header.Set(gateway.HeaderUser, c.user)
+			if c.email != absent {
+				r.Header.Set(gateway.HeaderEmail, c.email)
+			}
+			r.Header.Set(gateway.HeaderRoles, c.roles)
+			r.Header.Set(gateway.HeaderAssertion, c.tok)
+			if _, err := v.Verify(r); !errors.Is(err, c.err) {
+				t.Fatalf("err = %v, want %v", err, c.err)
+			}
+		})
+	}
+}
