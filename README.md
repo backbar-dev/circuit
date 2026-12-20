@@ -148,6 +148,54 @@ user role only, so nothing undeclared reaches the app.
 
 ## Using it
 
+### Run a first server
+
+To try Circuit on its own, put this `main.go` in an empty directory.
+The server listens only on this computer and shows a public greeting.
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+
+	"github.com/backbar-dev/circuit/access"
+	"github.com/backbar-dev/circuit/router"
+	"github.com/backbar-dev/circuit/serve"
+)
+
+func main() {
+	const addr = "127.0.0.1:8080"
+	rt := router.New(router.Options{PublicOrigin: "http://" + addr})
+	rt.HandleFunc("GET /{$}", access.Public("local greeting"), func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintln(w, "Hello from Circuit.")
+	})
+	if err := serve.Run(serve.Logger(), addr, rt); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+In that directory, use Go 1.26 or later to create the module, fetch its
+dependencies and start the server.
+
+```sh
+go mod init example.org/hello
+go mod tidy
+go run .
+```
+
+Open [the home page](http://127.0.0.1:8080/) and look for
+`Hello from Circuit.` Press Ctrl+C in the terminal to stop the server.
+
+### Routes in a Backbar app
+
+[Gas](https://github.com/backbar-dev/gas) already connects the router to
+the app's settings and handlers. This excerpt shows how an app can also
+use its routes to generate the deployment files.
+
 ```go
 rt := router.New(router.Options{PublicOrigin: cfg.PublicURL, Deny: pages.Deny})
 rt.Handle("GET /static/", access.Public("stylesheets, scripts and images"), static.Handler())
@@ -163,8 +211,6 @@ snippet, err = rt.Caddy(declaration.Site(m))
 d, err := declaration.Build(m, rt)
 b, err := d.JSON() // deploy/declaration.json, one line
 ```
-
-The template wires all of this up already. Start there rather than here.
 
 ### An app with no website
 
