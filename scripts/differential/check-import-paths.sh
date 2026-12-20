@@ -9,7 +9,7 @@ for dir in cmd cmd/kitgate backbar backbar/declaration backbar/declaration/{spec
     exit 1
   fi
 done
-for file in cmd/kitgate/interlock.json backbar/declaration/{spec/machine.lock,spec/v1,testdata/examples,testdata/differential.json.gz}; do
+for file in cmd/kitgate/{interlock.json,renderer-inputs.txt} backbar/declaration/{spec/machine.lock,spec/v1,testdata/examples,testdata/differential.json.gz}; do
   if [[ -e "$file" || -L "$file" ]]; then
     unexpected=$(find "$file" ! -type d \( ! -type f -o -perm -100 \) -print)
     if [[ -n "$unexpected" ]]; then

@@ -132,6 +132,19 @@ func TestMachineLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// kitgate checks these inputs when fetched. The import check reproduces
+	// their hashes from the same Machine commit as the vendored files.
+	inputs, err := os.ReadFile("../../cmd/kitgate/renderer-inputs.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range strings.Fields(string(inputs)) {
+		p := "machine/" + input
+		if sum, err := hex.DecodeString(l.SHA256[p]); err != nil || len(sum) != sha256.Size || seen[p] {
+			t.Errorf("expected one sha256 for %s in spec/machine.lock", p)
+		}
+		seen[p] = true
+	}
 	for p := range l.SHA256 {
 		if !seen[p] {
 			t.Errorf("spec/machine.lock lists %s, which is missing", p)

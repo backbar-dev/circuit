@@ -1,0 +1,8 @@
+docker/check-restore-guard.py
+docker/render-app-links.py
+docker/render-app-roles.sh
+docker/render-app-uids.py
+docker/render-caddy-routes.sh
+docker/render-egress.py
+docker/stacklib.py
+scripts/server/backbarlib.py
