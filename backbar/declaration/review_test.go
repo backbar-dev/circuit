@@ -65,16 +65,38 @@ func TestSubdomainAuthIsRefusedOffline(t *testing.T) {
 func TestCopyNameOffline(t *testing.T) {
 	d := readExample(t, "valid/web-root.backbar.yaml")
 	x := readExample(t, "valid/web-root.backbar-decisions.yaml")
+	doc, err := Read([]byte(d))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for copy, want := range map[string]string{
-		"notes":  "",
-		"caddy":  "belongs to the platform",
-		"auth-x": "belongs to the platform",
-		"a--b":   "must be lower-case letters",
-		"a-":     "must be lower-case letters",
-		"Notes":  "must be lower-case letters",
-		"auth":   "belongs to the platform",
+		"auth--x":               "must be lower-case letters",
+		"egress":                "belongs to the platform",
+		"egress-x":              "belongs to the platform",
+		"rota-init":             "belongs to the platform",
+		"rota-uid-init":         "belongs to the platform",
+		"init":                  "",
+		"rota-uid":              "",
+		"rota-init-x":           "",
+		"egress2":               "",
+		"deploy":                "",
+		strings.Repeat("a", 63): "",
+		strings.Repeat("a", 64): "must be lower-case letters",
+		"notes":                 "",
+		"caddy":                 "belongs to the platform",
+		"auth-x":                "belongs to the platform",
+		"a--b":                  "must be lower-case letters",
+		"a-":                    "must be lower-case letters",
+		"Notes":                 "must be lower-case letters",
+		"auth":                  "belongs to the platform",
 	} {
 		r := CheckCopy([]byte(d), []byte(x), Options{Copy: copy})
+		// An app and its installed copy share A2.6, even though the
+		// copy name comes from the directory outside the document.
+		doc["name"] = copy
+		if valid := len(schemas.file.Validate(doc)) == 0; valid != (want == "") {
+			t.Errorf("declaration name %q valid = %t, want %t", copy, valid, want == "")
+		}
 		got := ""
 		for _, p := range r.Problems {
 			got += p.Message + "\n"

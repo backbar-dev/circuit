@@ -197,6 +197,21 @@ func (s *Schema) resolve(ref string) (any, *Schema, error) {
 	return node, owner, nil
 }
 
+// Pattern returns the checked pattern of a schema at a JSON reference.
+// A caller validating a value outside the document can reuse its exact rule.
+func (s *Schema) Pattern(ref string) (*regexp.Regexp, error) {
+	node, owner, err := s.resolve(ref)
+	if err != nil {
+		return nil, err
+	}
+	object, _ := node.(map[string]any)
+	pattern, ok := object["pattern"].(string)
+	if !ok || owner.patterns[pattern] == nil {
+		return nil, fmt.Errorf("jsonschema: %s has no pattern", ref)
+	}
+	return owner.patterns[pattern], nil
+}
+
 // Validate returns every way instance breaks the schema, each as one line
 // that starts with the path of the value, such as "$.routes[0].who". An
 // empty result means the instance is valid.

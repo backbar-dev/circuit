@@ -16,6 +16,22 @@ func TestRefusesAnUnsupportedKeyword(t *testing.T) {
 	}
 }
 
+func TestPattern(t *testing.T) {
+	s, err := New([]byte(`{"$defs":{"name":{"pattern":"^a\\u002db$"},"any":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Pattern("#/$defs/name")
+	if err != nil || !p.MatchString("a-b") || p.MatchString("ab") {
+		t.Fatalf("compiled pattern %v, error %v", p, err)
+	}
+	for _, ref := range []string{"#/$defs/missing", "#/$defs/any", "#/$defs", "#/$defs/name/pattern"} {
+		if _, err := s.Pattern(ref); err == nil {
+			t.Errorf("accepted %q without a pattern", ref)
+		}
+	}
+}
+
 func TestKeywords(t *testing.T) {
 	s, err := New([]byte(`{
 		"type": "object", "additionalProperties": false, "required": ["n"],
