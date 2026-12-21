@@ -81,7 +81,7 @@ func readGatewayPin(data []byte) (gatewayPin, error) {
 		return gatewayPin{}, err
 	}
 	if !fullCommit.MatchString(pin.Commit) ||
-		!regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(pin.Digest) || pin.Contract != 3 {
+		!regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(pin.Digest) || pin.Contract != 6 {
 		return gatewayPin{}, errors.New("invalid Interlock source, image or guard contract")
 	}
 	sum := sha256.Sum256(data)
@@ -763,6 +763,10 @@ func (t *tester) testCards() {
 			t.failf("pressing the card %q's button: %v %s", c.label, err, describe(r))
 			continue
 		}
+		if err := p.b.enterApp("https://"+t.appHost, c.page, r); err != nil {
+			t.failf("opening the card %q's page: %v", c.label, err)
+			continue
+		}
 		for _, rt := range t.routes {
 			l := parseLevel(rt.level)
 			if l.kind == "webhook" {
@@ -1149,6 +1153,7 @@ type browser struct {
 }
 
 type reply struct {
+	host     string // the address that answered, before any redirect
 	status   int
 	location string
 	body     string
@@ -1200,7 +1205,7 @@ func (b *browser) do(method, target, rawPath string, form url.Values, hdr map[st
 	}
 	defer res.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	return reply{status: res.StatusCode, location: res.Header.Get("Location"), body: string(data)}, nil
+	return reply{host: req.URL.Host, status: res.StatusCode, location: res.Header.Get("Location"), body: string(data)}, nil
 }
 
 var reHidden = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
@@ -1249,23 +1254,16 @@ func mailedCodes(logs, email string) []string {
 var errNoCode = errors.New("no sign-in code was mailed")
 
 func (t *tester) signIn(p *person, start string) error {
-	auth := "https://auth." + domain
-	r, err := p.b.do("GET", "https://"+t.appHost+start, "", nil, nil)
+	app := "https://" + t.appHost
+	login, err := p.b.loginPage(app, start)
 	if err != nil {
 		return err
 	}
-	if r.status != http.StatusFound || !strings.HasPrefix(r.location, auth+"/login") {
-		return fmt.Errorf("GET %s without a session answered %d to %q, not the sign-in page", start, r.status, r.location)
-	}
-	login, err := p.b.do("GET", r.location, "", nil, nil)
-	if err != nil {
-		return err
-	}
-	before := len(regexp.MustCompile(`to=`+regexp.QuoteMeta(p.email)+` subject=`).FindAllString(t.logs("auth"), -1))
+	before := len(mailedCodes(t.logs("auth"), p.email))
 	nav := map[string]string{"Origin": "null", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate"}
 	form := hidden(login.body)
 	form.Set("email", p.email)
-	codePage, err := p.b.do("POST", auth+"/request", "", form, nav)
+	codePage, err := p.b.do("POST", authOrigin+"/request", "", form, nav)
 	if err != nil {
 		return err
 	}
@@ -1278,27 +1276,23 @@ func (t *tester) signIn(p *person, start string) error {
 	}
 	form = hidden(codePage.body)
 	form.Set("code", code)
-	done, err := p.b.do("POST", auth+"/verify-code", "", form, nav)
+	done, err := p.b.do("POST", authOrigin+"/verify-code", "", form, nav)
 	if err != nil {
 		return err
 	}
 	if done.status != http.StatusFound {
 		return fmt.Errorf("entering the code for %s answered %d", p.email, done.status)
 	}
-	return nil
+	return p.b.enterApp(app, start, done)
 }
 
 // --- the checks ---------------------------------------------------------------
 
-// outcome reads a reply as admitted (the app answered) or refused (the
+// admittedBy reads a reply as admitted (the app answered) or refused (the
 // gateway redirected to sign in or to its refusal page, or someone answered
 // 401 or 403).
 func admittedBy(r reply) bool {
-	if (r.status == http.StatusFound || r.status == http.StatusSeeOther || r.status == http.StatusTemporaryRedirect) &&
-		strings.HasPrefix(r.location, "https://auth."+domain) {
-		return false
-	}
-	return r.status != http.StatusUnauthorized && r.status != http.StatusForbidden
+	return !gatewayRefused(r) && r.status != http.StatusUnauthorized && r.status != http.StatusForbidden
 }
 
 // gatewayRefused reads a reply as refused by the gateway itself: a redirect
@@ -1306,8 +1300,10 @@ func admittedBy(r reply) bool {
 // alone holds), but a refusal must come from the gateway, or Caddy's guard is
 // weaker than the route declares.
 func gatewayRefused(r reply) bool {
-	return (r.status == http.StatusFound || r.status == http.StatusSeeOther || r.status == http.StatusTemporaryRedirect) &&
-		strings.HasPrefix(r.location, "https://auth."+domain)
+	if r.status != http.StatusFound && r.status != http.StatusSeeOther && r.status != http.StatusTemporaryRedirect {
+		return false
+	}
+	return strings.HasPrefix(r.location, authOrigin+"/") || r.to("https://"+r.host+startPath)
 }
 
 // matches reports whether a reply is what the route's level says for this
@@ -1502,5 +1498,8 @@ func (t *tester) testPerson(p *person) {
 		} else {
 			t.check(gatewayRefused(r), "an unregistered path answered %s to %s, want the gateway to refuse", describe(r), p.name)
 		}
+	}
+	if err := p.b.signOut("https://"+t.appHost, start); err != nil {
+		t.failf("signing out as %s: %v", p.name, err)
 	}
 }

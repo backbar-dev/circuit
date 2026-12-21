@@ -402,7 +402,7 @@ func TestFromRouterAppliesTheRules(t *testing.T) {
 	})
 	// Names that differ only in a suffix share one rule (H2b, H2c).
 	for name, second := range map[string]access.Level{"H2b": access.Role("admin"), "public suffix": access.Public("the open figures")} {
-		refused(name, "/report, /report.json differ only in a suffix, so they share one who, readers and check (A3, rule 2)", func(rt *router.Router) {
+		refused(name, "/report, /report.json differ only in a suffix, so they share one who and readers (A3, rule 2)", func(rt *router.Router) {
 			rt.HandleFunc("GET /report", access.Role("user"), ok)
 			rt.HandleFunc("GET /report.json", second, ok)
 		})

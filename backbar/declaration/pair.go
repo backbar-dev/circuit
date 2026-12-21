@@ -1,6 +1,7 @@
 package declaration
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -56,12 +57,16 @@ func setMinus(a, b map[string]bool) []string {
 func jsonList(xs []string) string {
 	q := make([]string, len(xs))
 	for i, x := range xs {
-		q[i] = canonical(x)
+		b, _ := json.Marshal(x)
+		q[i] = string(b)
 	}
 	return "[" + strings.Join(q, ", ") + "]"
 }
 
 func checkPair(d, x map[string]any, defaultMemory string) []string {
+	if problems := webhookCheckErrors(x); len(problems) != 0 {
+		return problems
+	}
 	var out []string
 	g := mapOf(x["grants"])
 	missing := func(ask, line string) {
@@ -127,33 +132,13 @@ func checkPair(d, x map[string]any, defaultMemory string) []string {
 		}
 		extra := ""
 		if key == "webhooks" {
-			extra = ", check: ..."
+			extra = ", check: app"
 		}
 		for _, k := range sortedPairs(minus(asked, given)) {
 			missing(fmt.Sprintf("the %s route %s with %s", who, k.a, k.b), fmt.Sprintf("%s: [{ path: %s, methods: [%s]%s, why: ... }]", key, k.a, k.b, extra))
 		}
 		for _, k := range sortedPairs(minus(given, asked)) {
 			stale(fmt.Sprintf("%s for %s with %s", key, k.a, k.b))
-		}
-	}
-	// One webhook route has one check (round 20, I1).
-	checksByPath := map[string]map[string]bool{}
-	for _, e := range maps(g["webhooks"]) {
-		p := strOf(e["path"])
-		if checksByPath[p] == nil {
-			checksByPath[p] = map[string]bool{}
-		}
-		checksByPath[p][canonical(e["check"])] = true
-	}
-	for _, p := range slices.Sorted(func(yield func(string) bool) {
-		for p := range checksByPath {
-			if !yield(p) {
-				return
-			}
-		}
-	}) {
-		if n := len(checksByPath[p]); n > 1 {
-			out = append(out, fmt.Sprintf("backbar-decisions.yaml grants the webhook %s with %d different checks; the proxy checks a webhook route with one check, so every grant for one address names the same check (A3).", p, n))
 		}
 	}
 	// Readers, for the copy (A3, A7).

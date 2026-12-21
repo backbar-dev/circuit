@@ -293,19 +293,9 @@ func check(declaration, decisions []byte, noDecisions bool, opts []Options) Repo
 	case d != nil && x != nil:
 		add(StagePair, checkPair(d, x, o.DefaultMemory))
 		add(StagePair, checkCopyOffline(x, o.Copy))
-		// The rules read the webhook checks the decisions file grants. A
-		// problem the rules raise from backbar.yaml alone is the file's.
-		alone := map[string]bool{}
-		for _, m := range RouteRules(routesOf(d), nil) {
-			alone[m] = true
-		}
-		for _, m := range RouteRules(routesOf(d), x) {
-			stage := StagePair
-			if alone[m] {
-				stage = StageFile
-			}
-			r.Problems = append(r.Problems, Problem{stage, m})
-		}
+		// The grant requires check: app. The route rules now depend only
+		// on the declaration, so evaluate them once and report file errors.
+		add(StageFile, RouteRules(routesOf(d), nil))
 	case d != nil && decisions == nil:
 		add(StageFile, RouteRules(routesOf(d), nil))
 		if noDecisions {
