@@ -84,7 +84,7 @@ type fakeTransport struct{}
 
 func (fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	const root = "https://raw.githubusercontent.com/backbar-dev/"
-	status, body := http.StatusOK, "# guard-contract: 3\n"
+	status, body := http.StatusOK, "# guard-contract: 6\n"
 	if req.URL.String() != root+"interlock/"+*gatewayRef+"/deploy/auth.caddy" {
 		name, ok := strings.CutPrefix(req.URL.String(), root+"machine/"+*scaffoldRef+"/")
 		if !ok || !slices.Contains(strings.Fields(rendererInputs), name) {

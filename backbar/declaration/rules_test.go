@@ -102,22 +102,6 @@ func TestRouteRuleCases(t *testing.T) {
 	}
 }
 
-// withChecks is a decisions file that grants each webhook route its check.
-func withChecks(routes []Route, checks map[string]any) map[string]any {
-	var hooks []any
-	for _, r := range routes {
-		if r.Who != "webhook" {
-			continue
-		}
-		ms := make([]any, len(r.Methods))
-		for i, m := range r.Methods {
-			ms[i] = m
-		}
-		hooks = append(hooks, map[string]any{"path": r.Path, "methods": ms, "check": checks[r.Path+" "+strings.Join(r.Methods, ",")]})
-	}
-	return map[string]any{"grants": map[string]any{"webhooks": hooks}}
-}
-
 func TestNeitherAdmitsTheOther(t *testing.T) {
 	probs := RouteRules([]Route{rt("/team/**", get, "admin"), rt("/team/r-1", get, "porter")}, nil)
 	if len(probs) != 1 || !strings.Contains(probs[0], "neither lies inside the other") {
@@ -230,26 +214,45 @@ func TestLargeFiles(t *testing.T) {
 	}
 }
 
-// A header check is compared together with its path, and check: app alone.
-// With no decisions file, a webhook's check is unknown and compared alone.
 func TestWebhookChecks(t *testing.T) {
-	app, header := "app", map[string]any{"header": "X-Hook-Token"}
-	for _, c := range []struct {
-		name           string
-		routes         []Route
-		checks         map[string]any
-		given, unknown []int
-	}{
-		{"stem siblings, check: app", []Route{rt("/hooks", post, "webhook"), rt("/hooks.json", post, "webhook")},
-			map[string]any{"/hooks POST": app, "/hooks.json POST": app}, nil, nil},
-		{"stem siblings, header checks", []Route{rt("/hooks", post, "webhook"), rt("/hooks.json", post, "webhook")},
-			map[string]any{"/hooks POST": header, "/hooks.json POST": header}, []int{2}, nil},
-	} {
-		if got := rulesOf(RouteRules(c.routes, withChecks(c.routes, c.checks))); fmt.Sprint(got) != fmt.Sprint(c.given) {
-			t.Errorf("%s, checks given: rules %v, want %v", c.name, got, c.given)
+	d := map[string]any{"data": map[string]any{"class": "none"}, "routes": []any{
+		map[string]any{"path": "/hooks", "methods": []any{"POST"}, "who": "webhook"},
+		map[string]any{"path": "/hooks.json", "methods": []any{"POST"}, "who": "webhook"},
+		map[string]any{"path": "/about", "methods": []any{"GET"}, "who": "public"},
+	}}
+	routes := routesOf(d)
+	hook := map[string]any{"path": "/hooks", "methods": []any{"POST"}, "check": "app", "why": "deliveries"}
+	x := map[string]any{"grants": map[string]any{
+		"webhooks": []any{hook, map[string]any{"path": "/hooks.json", "methods": []any{"POST"}, "check": "app", "why": "deliveries"}},
+		"public":   []any{map[string]any{"path": "/about", "methods": []any{"GET"}, "why": "public page"}},
+	}}
+	if got := checkPair(d, x, "512m"); len(got) != 0 {
+		t.Errorf("app and public grants: %v", got)
+	}
+	for _, decisions := range []map[string]any{nil, x} {
+		if got := RouteRules(routes, decisions); len(got) != 0 {
+			t.Errorf("webhooks sharing a stem: %v", got)
 		}
-		if got := rulesOf(RouteRules(c.routes, nil)); fmt.Sprint(got) != fmt.Sprint(c.unknown) {
-			t.Errorf("%s, checks unknown: rules %v, want %v", c.name, got, c.unknown)
+		if got := Openings(routes, decisions); len(got) != 3 || got[0] || got[1] || got[2] {
+			t.Errorf("webhook openings: %v", got)
+		}
+	}
+
+	// Direct callers may supply decisions without going through the schema.
+	for _, check := range []any{nil, map[string]any{"header": "X-Hook-Token"}} {
+		if check == nil {
+			delete(hook, "check")
+		} else {
+			hook["check"] = check
+		}
+		if got := checkPair(d, x, "512m"); len(got) != 1 || !strings.Contains(got[0], "/hooks, which must name check: app") {
+			t.Errorf("grant with check %v: %v", check, got)
+		}
+		if got := RouteRules(routes, x); len(got) != 1 || !strings.Contains(got[0], "/hooks, which must name check: app") {
+			t.Errorf("check %v: %v", check, got)
+		}
+		if got := Openings(routes, x); len(got) != len(routes) || got[0] || got[1] || got[2] {
+			t.Errorf("openings with check %v: %v", check, got)
 		}
 	}
 }

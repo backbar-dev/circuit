@@ -1,7 +1,6 @@
 package declaration
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -228,68 +227,19 @@ func ClassesMeet(p, q string) bool {
 	return false
 }
 
-// ruleContext is backbarlib's _route_context: the webhook checks the
-// decisions file grants, by path and method.
-type ruleContext struct {
-	checks map[[2]string]string
-}
-
-func newRuleContext(x map[string]any) ruleContext {
-	c := ruleContext{checks: map[[2]string]string{}}
+func webhookCheckErrors(x map[string]any) []string {
+	var out []string
 	for _, e := range maps(mapOf(x["grants"])["webhooks"]) {
-		check := canonical(e["check"])
-		for _, m := range expandMethods(strs(e["methods"])) {
-			c.checks[[2]string{strOf(e["path"]), m}] = check
+		if e["check"] != "app" {
+			out = append(out, fmt.Sprintf("backbar-decisions.yaml grants the webhook %s, which must name check: app (A3).", strOf(e["path"])))
 		}
 	}
-	return c
+	return out
 }
 
-// canonical is a value as JSON with its keys sorted, to compare two checks.
-func canonical(v any) string {
-	b, _ := json.Marshal(v) // encoding/json sorts the keys of a map
-	return string(b)
-}
-
-var appCheck = canonical("app")
-
-// checkOf is the check as written, or "" with ok false when the route is
-// not a webhook or no grant names it, as when backbar.yaml is read alone.
-func (c ruleContext) checkOf(r *Route) (string, bool) {
-	if r.Who != "webhook" {
-		return "", false
-	}
-	found := map[string]bool{}
-	known := false
-	for _, m := range expandMethods(r.Methods) {
-		v, ok := c.checks[[2]string{r.Path, m}]
-		found[v] = true
-		known = known || ok
-	}
-	if !known {
-		return "", false
-	}
-	out := make([]string, 0, len(found))
-	for v := range found {
-		out = append(out, v)
-	}
-	sort.Strings(out)
-	return strings.Join(out, "\x00"), true
-}
-
-// ruleOf is what two overlapping routes must share: who, readers and the
-// check. A header check holds a secret of its own for each grant, so its
-// path is part of it; check: app is compared alone.
-func (c ruleContext) ruleOf(r *Route) string {
-	check, ok := c.checkOf(r)
-	rule := "\x01"
-	if ok {
-		rule = check
-		if check != appCheck {
-			rule = r.Path + "\x02" + check
-		}
-	}
-	return r.Who + "\x00" + strings.Join(r.readers(), ",") + "\x00" + rule
+// Every webhook has the same app check. A rule compares who and readers.
+func ruleOf(r *Route) string {
+	return r.Who + "\x00" + strings.Join(r.readers(), ",")
 }
 
 func superset(a, b []string) bool {
@@ -303,7 +253,7 @@ func superset(a, b []string) bool {
 
 // admitsAll reports whether route a admits every request that route b
 // admits (A3). A webhook counts as public here.
-func (c ruleContext) admitsAll(a, b *Route) bool {
+func admitsAll(a, b *Route) bool {
 	aw, bw := a.Who, b.Who
 	if aw == "webhook" {
 		aw = "public"
@@ -319,39 +269,32 @@ func (c ruleContext) admitsAll(a, b *Route) bool {
 	}
 	wider := superset(a.readers(), b.readers())
 	if aw == bw {
-		// Neither is a webhook here, so neither has a check.
 		return wider
 	}
 	return aw == "user" && bw != "public" && bw != "user" && wider
 }
 
 // admitsAllForPost is rule 3's comparison, where a webhook admits only its
-// own senders: a public route admits them, and so does a webhook with the
-// same check.
-func (c ruleContext) admitsAllForPost(a, b *Route) bool {
+// own senders. A public route or another webhook admits those senders.
+func admitsAllForPost(a, b *Route) bool {
 	if a.Who != "webhook" && b.Who != "webhook" {
-		return c.admitsAll(a, b)
+		return admitsAll(a, b)
 	}
 	if b.Who == "platform" {
 		return true
 	}
 	if a.Who == "webhook" {
-		if b.Who != "webhook" {
-			return false
-		}
-		ca, oka := c.checkOf(a)
-		cb, okb := c.checkOf(b)
-		return oka == okb && ca == cb
+		return b.Who == "webhook"
 	}
 	return a.Who == "public"
 }
 
-func (c ruleContext) isOpening(routes []Route, i int) bool {
+func isOpening(routes []Route, i int) bool {
 	r := &routes[i]
 	for j := range routes {
 		o := &routes[j]
-		if j != i && c.ruleOf(o) != c.ruleOf(r) && ClassesMeet(r.Path, o.Path) &&
-			(o.Path == r.Path || containsWritten(o.Path, r.Path)) && !c.admitsAll(o, r) {
+		if j != i && ruleOf(o) != ruleOf(r) && ClassesMeet(r.Path, o.Path) &&
+			(o.Path == r.Path || containsWritten(o.Path, r.Path)) && !admitsAll(o, r) {
 			return true
 		}
 	}
@@ -380,7 +323,6 @@ func servingRoutes(d map[string]any) []map[string]any {
 		key := stemPattern(path)
 		siblings[key] = append(siblings[key], path)
 	}
-	c := newRuleContext(nil)
 	hidden := make(map[string]bool)
 	for _, paths := range siblings {
 		if len(paths) < 2 {
@@ -394,7 +336,7 @@ func servingRoutes(d map[string]any) []map[string]any {
 			return paths[i] < paths[j]
 		})
 		for i, path := range paths {
-			if !c.isOpening(routes, addresses[path]) {
+			if !isOpening(routes, addresses[path]) {
 				for _, later := range paths[i+1:] {
 					hidden[later] = true
 				}
@@ -409,12 +351,12 @@ func servingRoutes(d map[string]any) []map[string]any {
 
 // Openings reports, for each route of a declaration, whether it is an
 // opening (A3): it admits someone that a route on its pattern, or on a
-// folder that contains it, does not admit. decisions may be nil.
-func Openings(routes []Route, decisions map[string]any) []bool {
-	c := newRuleContext(decisions)
+// folder that contains it, does not admit. Openings depend on the routes
+// alone. The decisions argument remains for callers of the original API.
+func Openings(routes []Route, _ map[string]any) []bool {
 	out := make([]bool, len(routes))
 	for i := range routes {
-		out[i] = c.isOpening(routes, i)
+		out[i] = isOpening(routes, i)
 	}
 	return out
 }
@@ -422,8 +364,7 @@ func Openings(routes []Route, decisions map[string]any) []bool {
 // RouteRules applies A3's rules to routes, with the webhook checks the
 // decisions file grants, which may be nil. Each problem is one line.
 func RouteRules(routes []Route, decisions map[string]any) []string {
-	c := newRuleContext(decisions)
-	var out []string
+	out := webhookCheckErrors(decisions)
 	bad := func(format string, a ...any) { out = append(out, fmt.Sprintf(format, a...)) }
 
 	var order []string
@@ -464,15 +405,15 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 					others = append(others, routes[i].name())
 				}
 			}
-			bad("routes: the address of the webhook %s carries another route, %s; a webhook's address carries no other route, because a POST to the address can name the webhook's method through _method without the webhook's secret (A3).", p, strings.Join(others, ", "))
+			bad("routes: the address of the webhook %s carries another route, %s; a webhook's address carries no other route, because a POST to the address can name the webhook's method through _method without passing the app's sender check (A3).", p, strings.Join(others, ", "))
 		}
 		for x, i := range rs {
 			for _, j := range rs[x+1:] {
 				r, o := &routes[i], &routes[j]
-				if r.Who == "webhook" || o.Who == "webhook" || c.ruleOf(r) == c.ruleOf(o) {
+				if r.Who == "webhook" || o.Who == "webhook" || ruleOf(r) == ruleOf(o) {
 					continue
 				}
-				if !c.admitsAll(r, o) && !c.admitsAll(o, r) {
+				if !admitsAll(r, o) && !admitsAll(o, r) {
 					bad("routes: %s and %s share one pattern, and neither admits everyone the other admits, so each would count as an opening against the other (A3, rule 1).", r.name(), o.name())
 				}
 			}
@@ -493,7 +434,7 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 			for _, i := range by[p] {
 				for _, j := range by[q] {
 					r, o := &routes[i], &routes[j]
-					if c.ruleOf(r) == c.ruleOf(o) {
+					if ruleOf(r) == ruleOf(o) {
 						continue
 					}
 					ok := false
@@ -503,10 +444,10 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 					}{{r, o, kp}, {o, r, kq}} {
 						a, b := pair.a, pair.b
 						inside := a.Path != b.Path && containsWritten(b.Path, a.Path)
-						if (pair.k == KindAddress || inside) && c.admitsAll(b, a) {
+						if (pair.k == KindAddress || inside) && admitsAll(b, a) {
 							ok = true // a admits no more than b
 						}
-						if inside && c.admitsAll(a, b) {
+						if inside && admitsAll(a, b) {
 							ok = true // a is an opening in b
 						}
 					}
@@ -541,11 +482,11 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 		rules := map[string]bool{}
 		for _, p := range ps {
 			for _, i := range by[p] {
-				rules[c.ruleOf(&routes[i])] = true
+				rules[ruleOf(&routes[i])] = true
 			}
 		}
 		if len(ps) > 1 && len(rules) > 1 {
-			bad("routes: %s differ only in a suffix, so they share one who, readers and check (A3, rule 2).", strings.Join(slices.Sorted(slices.Values(ps)), ", "))
+			bad("routes: %s differ only in a suffix, so they share one who and readers (A3, rule 2).", strings.Join(slices.Sorted(slices.Values(ps)), ", "))
 		}
 	}
 	for i := range routes {
@@ -558,7 +499,7 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 			if j == i || !(q.Path == r.Path || PatternKind(q.Path) == KindFolder && containsWritten(q.Path, r.Path)) {
 				continue
 			}
-			if !c.admitsAllForPost(q, r) {
+			if !admitsAllForPost(q, r) {
 				bad("routes: %s allows POST and admits more than %s, which covers it, and a POST can name through _method any action the framework keeps there (A3, rule 3).", r.name(), q.name())
 			}
 		}
@@ -569,7 +510,7 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 
 	for i := range routes {
 		o := &routes[i]
-		if PatternKind(o.Path) != KindFolder || !c.isOpening(routes, i) {
+		if PatternKind(o.Path) != KindFolder || !isOpening(routes, i) {
 			continue
 		}
 		own := strings.TrimSuffix(o.Path, "/**")
@@ -578,7 +519,7 @@ func RouteRules(routes []Route, decisions map[string]any) []string {
 		}
 		for j := range routes {
 			r := &routes[j]
-			if r.Path == own && c.ruleOf(r) == c.ruleOf(o) && sameSet(expandMethods(r.Methods), expandMethods(o.Methods)) {
+			if r.Path == own && ruleOf(r) == ruleOf(o) && sameSet(expandMethods(r.Methods), expandMethods(o.Methods)) {
 				continue // the opening folder's own address, with its rule and methods
 			}
 			if r.Path != o.Path && containsWritten(o.Path, r.Path) {

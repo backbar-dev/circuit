@@ -81,7 +81,7 @@ func readGatewayPin(data []byte) (gatewayPin, error) {
 		return gatewayPin{}, err
 	}
 	if !fullCommit.MatchString(pin.Commit) ||
-		!regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(pin.Digest) || pin.Contract != 3 {
+		!regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(pin.Digest) || pin.Contract != 6 {
 		return gatewayPin{}, errors.New("invalid Interlock source, image or guard contract")
 	}
 	sum := sha256.Sum256(data)
