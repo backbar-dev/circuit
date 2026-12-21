@@ -62,9 +62,14 @@ if bash "$vendor" "$historical" "$machine" >"$temp/log" 2>&1; then exit 1; fi
 grep -q 'differs from spec/machine.lock' "$temp/log"
 cmp "$copy/$lock" "$root/$lock"
 cp "$root/$pin" "$copy/$pin"
-bash "$vendor" "$historical" "$machine"
+
+# This revision predates the pin and accepts header checks. Its examples
+# must fail on the retired grant without replacing the reviewed files.
+if bash "$vendor" "$historical" "$machine" >"$temp/log" 2>&1; then exit 1; fi
+grep -Fq 'TestMachineExamples/pair_valid/webhook-checks.' "$temp/log"
+grep -Fq 'must name check: app (A3)' "$temp/log"
 cmp "$copy/$pin" "$root/$pin"
-grep -Fx "commit $historical" "$copy/$lock"
+cmp "$copy/$lock" "$root/$lock"
 
 # A matching edit to the lock and fixture can pass both local hash checks.
 # The import must restore the exact upstream bytes, even in that case.
