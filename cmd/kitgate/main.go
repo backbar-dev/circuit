@@ -1048,7 +1048,7 @@ func (t *tester) writeStack(snippet, service string) error {
 %[15]s    depends_on:
       auth:
         condition: service_healthy
-      %[4]s:
+      %[4]q:
         condition: service_healthy
   auth:
     image: %[5]s
@@ -1080,7 +1080,7 @@ func (t *tester) writeStack(snippet, service string) error {
       interval: 2s
       timeout: 2s
       retries: 30
-  %[4]s:
+  %[4]q:
     image: %[9]s
     user: "65532:65532"
     cap_drop: [ALL]
