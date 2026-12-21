@@ -49,6 +49,22 @@ func (b *browser) hasSession(app string) bool {
 	return false
 }
 
+// A signed-out visitor must reach the sign-in form from the protected page.
+func (b *browser) loginPage(app, page string) (reply, error) {
+	r, err := b.do(http.MethodGet, app+page, "", nil, nil)
+	if err != nil {
+		return reply{}, err
+	}
+	login, err := b.follow(r, app+startPath, handoffURL, authOrigin+"/login")
+	if err != nil {
+		return reply{}, err
+	}
+	if login.status != http.StatusOK || b.hasSession(app) {
+		return reply{}, fmt.Errorf("expected a signed-out visit to the sign-in page (status %d)", login.status)
+	}
+	return login, nil
+}
+
 // A card starts at the address it names. A person returns to the hand-off
 // begun before sign-in. Stop before loading the page: the route checks
 // below decide which roles can see it, including people with no app role.
@@ -70,7 +86,10 @@ func (b *browser) enterApp(app, page string, r reply) error {
 	return nil
 }
 
-func (b *browser) signOut(app string) error {
+func (b *browser) signOut(app, page string) error {
+	if !b.hasSession(app) {
+		return fmt.Errorf("no app session at %s before sign-out", app)
+	}
 	r, err := b.do(http.MethodPost, app+signOutPath, "", url.Values{}, map[string]string{
 		"Origin": app, "Sec-Fetch-Site": "same-origin",
 	})
@@ -80,5 +99,9 @@ func (b *browser) signOut(app string) error {
 	if r.status != http.StatusOK || b.hasSession(app) {
 		return fmt.Errorf("the app session did not end at %s (status %d)", app, r.status)
 	}
-	return nil
+	// Revisit the same protected page with this browser. If the sign-in host
+	// still considers the visitor signed in, it will issue another hand-off
+	// to the app instead of asking the visitor to sign in again.
+	_, err = b.loginPage(app, page)
+	return err
 }

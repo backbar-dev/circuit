@@ -1255,16 +1255,9 @@ var errNoCode = errors.New("no sign-in code was mailed")
 
 func (t *tester) signIn(p *person, start string) error {
 	app := "https://" + t.appHost
-	r, err := p.b.do("GET", app+start, "", nil, nil)
+	login, err := p.b.loginPage(app, start)
 	if err != nil {
 		return err
-	}
-	login, err := p.b.follow(r, app+startPath, handoffURL, authOrigin+"/login")
-	if err != nil {
-		return err
-	}
-	if login.status != http.StatusOK {
-		return fmt.Errorf("opening the sign-in page answered %d", login.status)
 	}
 	before := len(mailedCodes(t.logs("auth"), p.email))
 	nav := map[string]string{"Origin": "null", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate"}
@@ -1506,7 +1499,7 @@ func (t *tester) testPerson(p *person) {
 			t.check(gatewayRefused(r), "an unregistered path answered %s to %s, want the gateway to refuse", describe(r), p.name)
 		}
 	}
-	if err := p.b.signOut("https://" + t.appHost); err != nil {
+	if err := p.b.signOut("https://"+t.appHost, start); err != nil {
 		t.failf("signing out as %s: %v", p.name, err)
 	}
 }
