@@ -195,6 +195,8 @@ func TestAppWorkflowVerifiesDigestBeforePromotion(t *testing.T) {
 			verified = step.Env["DIGEST"] == digest && strings.Contains(step.Run, "$IMAGE@$DIGEST") &&
 				strings.Contains(step.Run, "docker pull") && strings.Contains(step.Run, "cmp deploy/data.json")
 			for _, comparison := range []string{
+				`--arg revision "$GITHUB_SHA"`,
+				`.["org.opencontainers.image.revision"] == $revision`,
 				`(.["org.vps-app-kit.declaration"] // "") == $decl`,
 				`.["run.backbar.data"] == $data`,
 				`.["run.backbar.data-changes"] == $changes`,

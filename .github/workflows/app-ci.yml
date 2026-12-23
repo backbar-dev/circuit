@@ -579,9 +579,10 @@ jobs:
             declaration="$(tr -d '\n' <deploy/declaration.json)"
           fi
           docker image inspect "$ref" \
-            | jq -e --arg decl "$declaration" --arg data "$DATA" --arg changes "$CHANGES" --arg arch "$ARCH" '
+            | jq -e --arg decl "$declaration" --arg data "$DATA" --arg changes "$CHANGES" --arg arch "$ARCH" --arg revision "$GITHUB_SHA" '
               length == 1 and .[0].Os == "linux" and .[0].Architecture == $arch and
               (.[0].Config.Labels |
+                .["org.opencontainers.image.revision"] == $revision and
                 (.["org.vps-app-kit.declaration"] // "") == $decl and
                 .["run.backbar.data"] == $data and
                 .["run.backbar.data-changes"] == $changes)
@@ -601,6 +602,7 @@ jobs:
       group: backbar-app-promote-${{ github.repository }}
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write

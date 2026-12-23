@@ -32,13 +32,14 @@ definition exists with no declared changes. If `deploy/data.json` is
 absent, the job sets both data labels to empty, overriding inherited values.
 
 With read-only package access, `verify-image` reads the exact published
-digest for each platform and compares all three labels with the checked-in files.
+digest for each platform. The image revision must match the build commit.
+It compares the declaration and data labels with the checked-in files.
 If `deploy/data.json` exists, it also compares each platform's
 `/app -data-definition` output with that file byte for byte. Duplicate
 platforms, oversized label sets or any failed comparison stop the workflow
 and leave `main` unchanged.
 
-Promotions run one at a time. For public repositories `promote` first
+Promotions run one at a time with a ten-minute limit per job. For public repositories `promote` first
 attests the verified digest. Then it compares the candidate commit with
 the revision of the current `main` image. For a first image or an older
 image with no revision label, it uses the default branch head. A stale
