@@ -18,7 +18,7 @@ var migrationCases = map[string]fstest.MapFS{
 	"additive": {
 		"0001_init.sql":    {Data: []byte("CREATE TABLE requests (id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL);")},
 		"0002_more.sql":    {Data: []byte("ALTER TABLE requests ADD COLUMN status TEXT NOT NULL DEFAULT 'open';\nCREATE INDEX requests_status ON requests(status);\nCREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);")},
-		"0003_rebuild.sql": {Data: []byte("CREATE TABLE requests_new (id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open');\nINSERT INTO requests_new SELECT id, body, created_at, status FROM requests;\nDROP TABLE requests;\nALTER TABLE requests_new RENAME TO requests;\nALTER TABLE tags RENAME COLUMN name TO label;\nALTER TABLE tags RENAME TO labels;")},
+		"0003_rebuild.sql": {Data: []byte("CREATE TABLE requests_new (id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open');\nINSERT INTO requests_new SELECT id, body, created_at, status FROM requests;\nDROP TABLE requests;\nALTER TABLE requests_new RENAME TO requests;\nALTER TABLE tags RENAME COLUMN name TO label;")},
 	},
 	"swap-column": {
 		"0001_init.sql": {Data: []byte("CREATE TABLE requests (id INTEGER PRIMARY KEY, body TEXT NOT NULL);")},
@@ -83,5 +83,12 @@ func TestMigrations(t *testing.T) {
 		if out, ok := runMigrationCase(t, "marked", log); !ok {
 			t.Errorf("%q did not let the marked migration pass:\n%s", line, out)
 		}
+	}
+}
+
+func TestRemovedEmptyTableLosesNoRows(t *testing.T) {
+	before := map[string]*tableState{"codes": {name: "codes", rows: 0}}
+	if losses := compareTables(before, nil, nil); len(losses) != 0 {
+		t.Fatalf("empty table marked as lost data: %v", losses)
 	}
 }

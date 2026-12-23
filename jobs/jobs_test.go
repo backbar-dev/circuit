@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backbar-dev/circuit/sqlitex"
@@ -112,6 +113,37 @@ func TestAJobRunsOnceAndIsDone(t *testing.T) {
 	j := got.Load().(Job)
 	if j.ID != id || j.Kind != "welcome" || string(j.Payload) != `{"id":7}` || j.Attempt != 1 {
 		t.Fatalf("handler saw %+v", j)
+	}
+}
+
+func TestRunWaitsWithoutClaimingJobsInPrivateCheck(t *testing.T) {
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	db := openDB(t, dbPath(t))
+	q := newQueue(t, db, Options{})
+	var ran bool
+	q.Handle("welcome", func(context.Context, Job) error { ran = true; return nil })
+	id, _, err := q.Enqueue(t.Context(), "welcome", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- q.Run(ctx) }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Run returned before cancellation: %v", err)
+		default:
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	})
+	if got := jobRow(t, db, id); ran || got.state != "queued" || got.attempts != 0 {
+		t.Fatalf("private check changed the queued job: handler ran %v, row %+v", ran, got)
 	}
 }
 

@@ -49,6 +49,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/backbar-dev/circuit/lifecycle"
 	_ "modernc.org/sqlite"
 )
 
@@ -225,6 +226,10 @@ var migrationName = regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.sql$`)
 // refuses to start if a file that has already run has changed since: a
 // schema change is always a new numbered file.
 func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+	return migrate(ctx, db, fsys, nil)
+}
+
+func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, targets map[string][]string) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS kit_migrations (
 		name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
 		return err
@@ -292,6 +297,12 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		case !errors.Is(err, sql.ErrNoRows):
 			tx.Rollback()
 			return err
+		}
+		if len(targets[n]) > 0 {
+			if err := checkMigrationTargets(ctx, tx, targets[n]); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("sqlitex: migration %s: %w", n, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, string(b)); err != nil {
 			tx.Rollback()
@@ -376,8 +387,13 @@ func Snapshot(ctx context.Context, dbPath, dest string) error {
 }
 
 // SnapshotEvery takes a snapshot now and then at each interval until ctx is
-// done, reporting failures to onErr.
+// done, reporting failures to onErr. During a private check it waits for
+// cancellation without taking snapshots.
 func SnapshotEvery(ctx context.Context, dbPath, dest string, every time.Duration, onErr func(error)) {
+	if lifecycle.PrivateCheck() {
+		<-ctx.Done()
+		return
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {

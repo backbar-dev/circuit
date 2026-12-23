@@ -38,6 +38,7 @@ import (
 
 	"github.com/backbar-dev/circuit/jobs"
 	"github.com/backbar-dev/circuit/lease"
+	"github.com/backbar-dev/circuit/lifecycle"
 	"github.com/backbar-dev/circuit/wallclock"
 )
 
@@ -218,8 +219,12 @@ func kind(name string) string { return "schedule." + name }
 
 func key(name string, due time.Time) string { return name + "@" + wallclock.Stamp(due) }
 
-// Plan makes one planning pass over every schedule.
+// Plan makes one planning pass over every schedule. In a private check
+// it does no work and returns immediately.
 func (s *Scheduler) Plan(ctx context.Context) error {
+	if lifecycle.PrivateCheck() {
+		return nil
+	}
 	now := s.now().UTC()
 	for _, n := range s.order {
 		if err := s.plan(ctx, s.specs[n], now); err != nil {
@@ -235,6 +240,10 @@ func (s *Scheduler) Plan(ctx context.Context) error {
 // Run plans on a timer until ctx is done, as the lease's holder. Pass it to
 // lease.Lease.Run, or call it directly when there is nothing to share.
 func (s *Scheduler) Run(ctx context.Context) error {
+	if lifecycle.PrivateCheck() {
+		<-ctx.Done()
+		return nil
+	}
 	t := time.NewTicker(s.Tick)
 	defer t.Stop()
 	for {

@@ -7,7 +7,37 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
+	"time"
 )
+
+func TestSnapshotEveryWaitsInPrivateCheck(t *testing.T) {
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		done := make(chan struct{})
+		attempts := make(chan error, 1)
+		go func() {
+			defer close(done)
+			// An attempted snapshot fails before opening a database.
+			dest := filepath.Join("\x00", "snapshot.db")
+			SnapshotEvery(ctx, "", dest, time.Hour, func(err error) { attempts <- err })
+		}()
+
+		synctest.Wait()
+		select {
+		case err := <-attempts:
+			t.Fatalf("attempted a snapshot during private check: %v", err)
+		case <-done:
+			t.Fatal("returned before cancellation")
+		default:
+		}
+		cancel()
+		<-done
+	})
+}
 
 func TestMigrateAndSnapshot(t *testing.T) {
 	ctx := context.Background()

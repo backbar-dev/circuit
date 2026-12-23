@@ -172,6 +172,7 @@ capabilities:
     aka: [sqlite, wal, busy timeout, query count, migration readiness, replica safety]
     code:
       - sqlitex
+      - internal/sqliteschema
       - ownership/load.go
     tests:
       - sqlitex/hardening_test.go
@@ -180,6 +181,9 @@ capabilities:
       - ownership/load_test.go
       - sqlitex/busy_test.go
       - sqlitex/ready_test.go
+      - sqlitex/metadata_test.go
+      - sqlitex/targets_test.go
+      - testkit/startup_test.go
     decision: [vps-base-template:design-docs/decisions/replica-safety-without-scaling.md]
 
   - id: circuit.job-queue
