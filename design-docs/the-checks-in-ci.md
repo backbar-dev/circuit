@@ -17,16 +17,27 @@ publishing unless the caller switched it off.
 |---|---|---|
 | Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, a check for known vulnerabilities in the app's dependencies, kitlint across the whole repository, and a search of the history for committed secrets | Every push and pull request |
 | Container | Builds the image, compares `/app -data-definition` with `deploy/data.json` when present, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, confirms that an app with a guarded page does not start without `BACKBAR_PROXY_ADDRESS`, and then runs kitgate | Every push and pull request |
-| Publish | Pushes the image with the app's declaration and data labels, a software bill of materials, and a signed record of how it was built when the repository is public, then, when the app has been given a token for the purpose, asks the platform's Renovate runner to offer the new image to the servers | Pushes to the default branch only |
+| Publish | Any `provisional: HARD:` line blocks publishing. Otherwise `publish` pushes only the `sha-<commit>` tag with a software bill of materials, the declaration label and both data labels. | Pushes to the default branch only |
 
 The app owns its definition. The container job asks the built binary for
 it in a temporary directory without a network connection. The publish job
-reads the checked file. It sets `run.backbar.data` to the SHA-256 of the
-exact bytes with the `sha256:` prefix. `run.backbar.data-changes` contains
+sets `org.vps-app-kit.declaration` from `deploy/declaration.json`. It hashes
+the exact bytes of `deploy/data.json` with SHA-256 and stores the result
+in `run.backbar.data` with the `sha256:` prefix. `run.backbar.data-changes` contains
 only migrations with declared targets. An empty list (`[]`) means a
-definition exists with no declared changes. When an older app has no file,
-both values are empty, overriding any inherited values. The job checks
-both labels on every published platform before attestation.
+definition exists with no declared changes. If either file is missing,
+the job explicitly sets its labels to empty, overriding inherited values.
+
+With read-only package access, `verify-image` reads the exact published
+digest for each platform and compares all three labels with the checked files.
+If `deploy/data.json` exists, it also compares each platform's
+`/app -data-definition` output with that file byte for byte. Duplicate
+platforms, oversized label sets or any failed comparison stop the workflow
+and leave `main` unchanged.
+
+After verification, `promote` attests the digest for public repositories.
+It then points `main` at the verified digest and requests a Renovate pass
+if configured. A failed Renovate request only produces a warning.
 
 ## kitlint
 

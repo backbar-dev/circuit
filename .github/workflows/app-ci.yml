@@ -42,7 +42,7 @@
 #     workflow_dispatch:
 #
 # The caller grants the most any job needs; each job below narrows it. Only
-# the publish job, on a push to the default branch, can write packages.
+# publish and promote, on pushes to the default branch, can write packages.
 name: App CI
 
 on:
@@ -172,12 +172,56 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Reuse the same encoding in the pull request, push and readback jobs.
+      # Keep app-controlled values local to each job.
+      - &app-labels
+        id: labels
+        name: Read the checked image labels
+        shell: bash
+        run: |
+          export LC_ALL=C
+          declaration=
+          f=deploy/declaration.json
+          if [[ -f "$f" ]]; then
+            if [[ "$(wc -c <"$f")" -gt 65536 || "$(wc -l <"$f")" -ne 1 ]]; then
+              echo "::error title=Declaration::deploy/declaration.json must be one line of at most 64 KiB; run make generate." >&2
+              exit 1
+            fi
+            if ! jq -se 'length == 1 and (.[0] | type == "object" and .schema == 1)' "$f" >/dev/null; then
+              echo "::error title=Declaration::deploy/declaration.json is not a schema 1 declaration; run make generate." >&2
+              exit 1
+            fi
+            declaration="$(tr -d '\n' <"$f")"
+          else
+            echo "::warning title=Declaration::The app has no deploy/declaration.json, so the image carries no declaration and each server that runs it warns on every deploy. Add -declaration to cmd/server and a line to make generate, as the template does."
+          fi
+          digest=
+          changes=
+          if [[ -f deploy/data.json ]]; then
+            digest="sha256:$(sha256sum <deploy/data.json | cut -d' ' -f1)"
+            changes=$(jq -ces '
+              if length == 1 and .[0].version == 1 and (.[0].migrations | type == "array")
+              then .[0].migrations | map(select(.targets | length > 0) | {migration, sha256, targets})
+              else error("expected one version 1 data definition")
+              end' deploy/data.json)
+          fi
+          # build-push-action consumes CSV. Its single labels input must fit
+          # Linux's 128 KiB string limit including the OCI metadata and names.
+          decl_csv=$(printf '%s' "$declaration" | sed 's/"/""/g')
+          changes_csv=$(printf '%s' "$changes" | sed 's/"/""/g')
+          if (( ${#decl_csv} + ${#changes_csv} > 120 * 1024 )); then
+            echo "::error::The quoted declaration and data changes exceed 120 KiB." >&2
+            exit 1
+          fi
+          {
+            printf 'declaration=%s\n' "$decl_csv"
+            printf 'digest=%s\nchanges=%s\ncsv=%s\n' "$digest" "$changes" "$changes_csv"
+          } >> "$GITHUB_OUTPUT"
       - name: Build the image
         # The commit becomes the release ID the app sends in X-Release, if
         # the Dockerfile passes the RELEASE_ID argument to the link step.
         run: docker build --build-arg RELEASE_ID="$GITHUB_SHA" -t app:ci .
-      # Run the app's own binary only in this read-only job. A stale file
-      # could otherwise make a changed schema look identical to the old one.
+      # Catch stale definitions before the push. Recheck the exact published digest below.
       - name: Compare the app's data definition with the built image
         shell: bash
         run: |
@@ -406,11 +450,13 @@ jobs:
       (needs.standalone.result == 'success' || (!inputs.standalone-check && needs.standalone.result == 'skipped')) &&
       (needs.brand-parity.result == 'success' || (!inputs.brand-parity-check && needs.brand-parity.result == 'skipped'))
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+      platforms: ${{ steps.platforms.outputs.matrix }}
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -449,69 +495,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Two tags. "main" moves with every build: the server repo pins
-      # :main@sha256:..., and Renovate proposes each new digest, as it does
-      # for every first-party app. "sha-<commit>" never moves, and ties each
-      # digest back to the commit it was built from.
+      # Only promote may move the tag that servers follow.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.name.outputs.image }}
-          tags: |
-            type=raw,value=main
-            type=sha,format=long
-      # The app's declaration (deploy/declaration.json, which make generate
-      # writes and kitlint compares with a fresh generation in the checks
-      # job) becomes the label org.vps-app-kit.declaration. The server reads
-      # it with docker image inspect and refuses an image that asks for more
-      # than the server allows (the scaffold's check-app-declarations.py).
-      # The file is one line of JSON, the same for every build of a commit,
-      # so the label is too. build-push-action reads each label line as CSV,
-      # so the line is quoted and its quotes doubled: commas and quotes then
-      # reach the label unchanged.
-      - id: declaration
-        name: Read the app's declaration
-        shell: bash
-        run: |
-          f=deploy/declaration.json
-          if [[ ! -f "$f" ]]; then
-            echo "::warning title=Declaration::The app has no deploy/declaration.json, so the image carries no declaration and each server that runs it warns on every deploy. Add -declaration to cmd/server and a line to make generate, as the template does."
-            exit 0
-          fi
-          if [[ "$(wc -c <"$f")" -gt 65536 || "$(wc -l <"$f")" -ne 1 ]]; then
-            echo "::error title=Declaration::deploy/declaration.json must be one line of at most 64 KiB; run make generate." >&2
-            exit 1
-          fi
-          if ! jq -e 'type == "object" and .schema == 1' "$f" >/dev/null; then
-            echo "::error title=Declaration::deploy/declaration.json is not a schema 1 declaration; run make generate." >&2
-            exit 1
-          fi
-          json="$(tr -d '\n' <"$f")"
-          {
-            echo 'label<<KIT_DECLARATION_EOF'
-            printf '"org.vps-app-kit.declaration=%s"\n' "${json//\"/\"\"}"
-            echo 'KIT_DECLARATION_EOF'
-          } >> "$GITHUB_OUTPUT"
-      # Always override both labels, even on an older app. An empty
-      # value tells Machine there is no evidence for that image.
-      - id: data
-        name: Read the checked data definition
-        shell: bash
-        run: |
-          digest=
-          changes=
-          if [[ -f deploy/data.json ]]; then
-            digest="sha256:$(sha256sum <deploy/data.json | cut -d' ' -f1)"
-            changes=$(jq -ces '
-              if length == 1 and .[0].version == 1 and (.[0].migrations | type == "array")
-              then .[0].migrations | map(select(.targets | length > 0) | {migration, sha256, targets})
-              else error("expected one version 1 data definition")
-              end' deploy/data.json)
-          fi
-          {
-            printf 'digest=%s\nchanges=%s\n' "$digest" "$changes"
-            printf 'csv=%s\n' "${changes//\"/\"\"}"
-          } >> "$GITHUB_OUTPUT"
+          tags: type=sha,format=long
+      - *app-labels
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -523,32 +513,97 @@ jobs:
             RELEASE_ID=${{ github.sha }}
           labels: |
             ${{ steps.meta.outputs.labels }}
-            ${{ steps.declaration.outputs.label }}
-            run.backbar.data=${{ steps.data.outputs.digest }}
-            "run.backbar.data-changes=${{ steps.data.outputs.csv }}"
+            "org.vps-app-kit.declaration=${{ steps.labels.outputs.declaration }}"
+            run.backbar.data=${{ steps.labels.outputs.digest }}
+            "run.backbar.data-changes=${{ steps.labels.outputs.csv }}"
           sbom: true
           provenance: mode=max
-      # Inspect the pushed digest, checking every platform, before attestation.
-      - name: Read back the published declaration and data labels
+      - id: platforms
+        name: Select one native runner per published platform
         shell: bash
         env:
           IMAGE: ${{ steps.name.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
-          DATA: ${{ steps.data.outputs.digest }}
-          CHANGES: ${{ steps.data.outputs.changes }}
         run: |
+          # The raw index retains duplicates that a platform-keyed map loses.
+          matrix=$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --raw | jq -ce '
+            if has("manifests") then
+              [.manifests[] |
+                select((.platform.os == "unknown" and .platform.architecture == "unknown" and
+                  .annotations["vnd.docker.reference.type"] == "attestation-manifest") | not) |
+                .platform | if .os == "linux" then .architecture else error("unexpected image OS") end]
+            elif has("config") then ["amd64"]
+            else error("missing image manifest") end
+            | if length == 0 or length != (unique | length) then error("missing or duplicate image platform") end
+            | map(if . == "amd64" then {arch: ., runner: "ubuntu-latest"}
+                  elif . == "arm64" then {arch: ., runner: "ubuntu-24.04-arm"}
+                  else error("unsupported image platform") end)')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  verify-image:
+    needs: publish
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.publish.outputs.platforms) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - *app-labels
+      - name: Compare the published image and its labels with the checked files
+        shell: bash
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+          DATA: ${{ steps.labels.outputs.digest }}
+          CHANGES: ${{ steps.labels.outputs.changes }}
+        run: |
+          ref="$IMAGE@$DIGEST"
+          docker pull --platform "linux/$ARCH" "$ref"
           declaration=
           if [[ -f deploy/declaration.json ]]; then
             declaration="$(tr -d '\n' <deploy/declaration.json)"
           fi
-          docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}' \
-            | jq -e --arg decl "$declaration" --arg data "$DATA" --arg changes "$CHANGES" '
-              [if has("config") then . else .[] end | .config.Labels]
-              | length > 0 and all(.[];
-                  ($decl == "" or .["org.vps-app-kit.declaration"] == $decl) and
-                  .["run.backbar.data"] == $data and
-                  .["run.backbar.data-changes"] == $changes)
+          docker image inspect "$ref" \
+            | jq -e --arg decl "$declaration" --arg data "$DATA" --arg changes "$CHANGES" --arg arch "$ARCH" '
+              length == 1 and .[0].Os == "linux" and .[0].Architecture == $arch and
+              (.[0].Config.Labels |
+                .["org.vps-app-kit.declaration"] == $decl and
+                .["run.backbar.data"] == $data and
+                .["run.backbar.data-changes"] == $changes)
               or error("published image labels differ from the checked files")' >/dev/null
+          if [[ -f deploy/data.json ]]; then
+            docker run --rm --pull=never --network none --read-only --tmpfs /tmp --cap-drop ALL \
+              --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
+              --entrypoint /app "$ref" -data-definition | cmp deploy/data.json -
+          fi
+
+  promote:
+    needs: [publish, verify-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # GitHub signs build provenance only for public repositories on most
       # plans. A private repository's image still carries the OCI source and
       # revision labels and the SBOM; it skips the signed record.
@@ -558,9 +613,15 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: github.event.repository.visibility == 'public'
         with:
-          subject-name: ${{ steps.name.outputs.image }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-name: ${{ needs.publish.outputs.image }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
           push-to-registry: true
+      - name: Move main to the checked digest
+        shell: bash
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: docker buildx imagetools create --prefer-index=false --tag "$IMAGE:main" "$IMAGE@$DIGEST"
       # Ask the fleet's Renovate runner for a servers pass, so the servers
       # that run this app pick up the new image in minutes instead of at
       # the daily run. The REST call with an explicit ref needs only the
