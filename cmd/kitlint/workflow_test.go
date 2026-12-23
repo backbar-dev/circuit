@@ -139,8 +139,23 @@ func TestAppWorkflowVerifiesDigestBeforePromotion(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(needs)
-	if verify.Needs.Value != "publish" || !slices.Equal(needs, []string{"publish", "verify-image"}) || promote.If != "" {
+	if verify.Needs.Value != "publish" || !slices.Equal(needs, []string{"publish", "verify-image"}) {
 		t.Fatal("promotion must require successful publication and verification of the published image")
+	}
+	// Explicit status checks keep a caller-disabled ancestor from skipping
+	// these jobs after publish has already checked the optional jobs.
+	const published = "!cancelled() && needs.publish.result == 'success'"
+	for job, want := range map[string]string{
+		"verify-image": published,
+		"promote":      published + " && needs.verify-image.result == 'success'",
+	} {
+		got := strings.TrimSpace(jobs[job].If)
+		if strings.HasPrefix(got, "${{") && strings.HasSuffix(got, "}}") {
+			got = got[3 : len(got)-2]
+		}
+		if strings.Join(strings.Fields(got), " ") != want {
+			t.Errorf("%s condition is %q, want %q", job, got, want)
+		}
 	}
 	inputs := map[string]map[string]string{}
 	for _, step := range publish.Steps {
@@ -154,6 +169,22 @@ func TestAppWorkflowVerifiesDigestBeforePromotion(t *testing.T) {
 		publish.Outputs["digest"] != "${{ steps.build.outputs.digest }}" {
 		t.Error("publish must push only the commit tag and expose the resulting digest")
 	}
+	// The declaration output supplies the entire label, or nothing for an
+	// older app without deploy/declaration.json.
+	labels := inputs["build"]["labels"]
+	if strings.Contains(labels, "org.vps-app-kit.declaration=") {
+		t.Error("publish must omit the declaration label when the app has no declaration")
+	}
+	lines := strings.Split(labels, "\n")
+	for _, label := range []string{
+		"${{ steps.labels.outputs.declaration }}",
+		"run.backbar.data=${{ steps.labels.outputs.digest }}",
+		`"run.backbar.data-changes=${{ steps.labels.outputs.csv }}"`,
+	} {
+		if !slices.Contains(lines, label) {
+			t.Errorf("publish is missing the build label %q", label)
+		}
+	}
 	if p := verify.Permissions; len(p) != 2 || p["contents"] != "read" || p["packages"] != "read" {
 		t.Errorf("verify-image needs read access to contents and packages, got %v", p)
 	}
@@ -163,6 +194,15 @@ func TestAppWorkflowVerifiesDigestBeforePromotion(t *testing.T) {
 		if strings.Contains(step.Run, "-data-definition") {
 			verified = step.Env["DIGEST"] == digest && strings.Contains(step.Run, "$IMAGE@$DIGEST") &&
 				strings.Contains(step.Run, "docker pull") && strings.Contains(step.Run, "cmp deploy/data.json")
+			for _, comparison := range []string{
+				`(.["org.vps-app-kit.declaration"] // "") == $decl`,
+				`.["run.backbar.data"] == $data`,
+				`.["run.backbar.data-changes"] == $changes`,
+			} {
+				if !strings.Contains(step.Run, comparison) {
+					t.Errorf("verify-image is missing the label comparison %q", comparison)
+				}
+			}
 		}
 	}
 	if !verified {

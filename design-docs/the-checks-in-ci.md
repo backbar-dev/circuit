@@ -11,33 +11,41 @@ Every app made from the template runs one shared CI workflow, which lives in
 the kit's repository. An app calls it from its own workflow, pinned to an
 exact commit of the kit. Publishing waits for Checks, Container and every
 enabled browser, standalone and brand parity check. A skipped check blocks
-publishing unless the caller switched it off.
+publishing unless the caller explicitly disabled it. Explicitly disabled
+optional jobs do not block verification or promotion.
 
 | Job | What it checks | When it runs |
 |---|---|---|
 | Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, a check for known vulnerabilities in the app's dependencies, kitlint across the whole repository, and a search of the history for committed secrets | Every push and pull request |
 | Container | Builds the image, compares `/app -data-definition` with `deploy/data.json` when present, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, confirms that an app with a guarded page does not start without `BACKBAR_PROXY_ADDRESS`, and then runs kitgate | Every push and pull request |
-| Publish | Any `provisional: HARD:` line blocks publishing. Otherwise `publish` pushes only the `sha-<commit>` tag with a software bill of materials, the declaration label and both data labels. | Pushes to the default branch only |
+| Publish | Any `provisional: HARD:` line blocks publishing. Otherwise `publish` pushes only the `sha-<commit>` tag with a software bill of materials, both data labels and the declaration label when available. | Pushes to the default branch only |
 
 The app owns its definition. The container job asks the built binary for
 it in a temporary directory without a network connection. The publish job
-sets `org.vps-app-kit.declaration` from `deploy/declaration.json`. It hashes
-the exact bytes of `deploy/data.json` with SHA-256 and stores the result
-in `run.backbar.data` with the `sha256:` prefix. `run.backbar.data-changes` contains
-only migrations with declared targets. An empty list (`[]`) means a
-definition exists with no declared changes. If either file is missing,
-the job explicitly sets its labels to empty, overriding inherited values.
+sets `org.vps-app-kit.declaration` from `deploy/declaration.json`. If the
+file is absent, the job omits the label and verification rejects any
+nonempty inherited value. The job hashes the exact bytes of `deploy/data.json`
+with SHA-256 and stores the result in `run.backbar.data` with the `sha256:`
+prefix. `run.backbar.data-changes` contains only migrations with declared
+targets. An empty list (`[]`) means a
+definition exists with no declared changes. If `deploy/data.json` is
+absent, the job sets both data labels to empty, overriding inherited values.
 
 With read-only package access, `verify-image` reads the exact published
-digest for each platform and compares all three labels with the checked files.
+digest for each platform and compares all three labels with the checked-in files.
 If `deploy/data.json` exists, it also compares each platform's
 `/app -data-definition` output with that file byte for byte. Duplicate
 platforms, oversized label sets or any failed comparison stop the workflow
 and leave `main` unchanged.
 
-After verification, `promote` attests the digest for public repositories.
-It then points `main` at the verified digest and requests a Renovate pass
-if configured. A failed Renovate request only produces a warning.
+Promotions run one at a time. For public repositories `promote` first
+attests the verified digest. Then it compares the candidate commit with
+the revision of the current `main` image. For a first image or an older
+image with no revision label, it uses the default branch head. A stale
+candidate leaves `main` unchanged and skips Renovate. If the comparison
+fails or the histories diverge, the job fails. After moving `main`,
+the job confirms its digest before any Renovate request.
+A failed request only produces a warning.
 
 ## kitlint
 
