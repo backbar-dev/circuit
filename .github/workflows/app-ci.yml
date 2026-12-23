@@ -331,8 +331,7 @@ jobs:
   # The standalone profile (deploy/standalone/: Caddy, Authelia and the app,
   # with three test people) must work without the platform: who is refused,
   # who gets in, forged identity headers, and that nothing but Caddy reaches
-  # the app. The script exits 2 when it skips an app it cannot run (an app
-  # with teams); that is its own, announced skip.
+  # the app. An app that cannot run this profile opts out explicitly.
   standalone:
     if: inputs.standalone-check
     runs-on: ubuntu-latest
@@ -352,14 +351,7 @@ jobs:
       - name: Build the image
         run: docker build -t app:ci .
       - name: Run the standalone profile and check its boundary
-        run: |
-          rc=0
-          scripts/standalone-check.sh app:ci || rc=$?
-          if [ "$rc" -eq 2 ]; then
-            echo "::notice title=Standalone profile::The script skipped this app, as it does for an app it cannot run."
-          elif [ "$rc" -ne 0 ]; then
-            exit "$rc"
-          fi
+        run: scripts/standalone-check.sh app:ci
 
   # brand.css must come out the same on every architecture: authors generate
   # it on arm64 Macs and CI checks it on amd64 (brand/palette.go).
@@ -390,9 +382,19 @@ jobs:
       - name: The generator writes the committed brand.css
         run: go run ./brand/gen && git diff --exit-code brand/
 
+  # The mutation job runs only on pull requests. On a push, each optional
+  # job must succeed or be skipped because the caller turned it off.
   publish:
-    needs: [checks, container]
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [checks, container, browser, standalone, brand-parity]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      !cancelled() &&
+      needs.checks.result == 'success' &&
+      needs.container.result == 'success' &&
+      (needs.browser.result == 'success' || (!inputs.browser-check && needs.browser.result == 'skipped')) &&
+      (needs.standalone.result == 'success' || (!inputs.standalone-check && needs.standalone.result == 'skipped')) &&
+      (needs.brand-parity.result == 'success' || (!inputs.brand-parity-check && needs.brand-parity.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

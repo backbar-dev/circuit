@@ -9,8 +9,9 @@ lastmod: 2026-12-06
 
 Every app made from the template runs one shared CI workflow, which lives in
 the kit's repository. An app calls it from its own workflow, pinned to an
-exact commit of the kit. The workflow has three jobs, and an image is
-published only when the first two pass.
+exact commit of the kit. Publishing waits for Checks, Container and every
+enabled browser, standalone and brand parity check. A skipped check blocks
+publishing unless the caller switched it off.
 
 | Job | What it checks | When it runs |
 |---|---|---|

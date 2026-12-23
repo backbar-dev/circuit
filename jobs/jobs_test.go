@@ -338,18 +338,22 @@ func TestShutdownReturnsAJobWithoutUsingAnAttempt(t *testing.T) {
 func TestWorkersAreBounded(t *testing.T) {
 	db := openDB(t, dbPath(t))
 	q := newQueue(t, db, Options{Workers: 2})
-	var now, most atomic.Int32
-	q.Handle("work", func(context.Context, Job) error {
-		n := now.Add(1)
-		defer now.Add(-1)
-		for {
-			m := most.Load()
-			if n <= m || most.CompareAndSwap(m, n) {
-				break
-			}
+	// Let both workers claim a job before either finishes. The second
+	// SQLite claim can take longer than a short sleep on a busy runner.
+	release := make(chan struct{})
+	var active atomic.Int32
+	q.Handle("work", func(ctx context.Context, _ Job) error {
+		n := active.Add(1)
+		defer active.Add(-1)
+		if n > 2 {
+			t.Errorf("%d jobs ran at once, want at most 2", n)
 		}
-		time.Sleep(20 * time.Millisecond)
-		return nil
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	for range 10 {
 		if _, _, err := q.Enqueue(context.Background(), "work", nil); err != nil {
@@ -357,13 +361,12 @@ func TestWorkersAreBounded(t *testing.T) {
 		}
 	}
 	start(t, q)
+	eventually(t, "two simultaneous jobs", func() bool { return active.Load() >= 2 })
+	close(release)
 	eventually(t, "all jobs", func() bool {
 		c, _ := q.Counts(context.Background())
 		return c["done"] == 10
 	})
-	if most.Load() != 2 {
-		t.Fatalf("%d jobs ran at once, want 2", most.Load())
-	}
 }
 
 func TestAKindThisReleaseDoesNotKnowWaits(t *testing.T) {
