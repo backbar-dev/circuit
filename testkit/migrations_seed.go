@@ -118,7 +118,7 @@ func generateRows(ctx context.Context, db *sql.DB, n int) error {
 				}
 			}
 			// A table the generator cannot fill is reported by the
-			// caller if the table survives the migration.
+			// caller unless the migration explicitly removes it.
 			_ = lastErr
 		}
 	}

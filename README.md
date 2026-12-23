@@ -477,8 +477,10 @@ requires `serve.Options.Ready` and serves only `GET /readyz` during the
 check. The app stays ready without activating, even after 30 seconds.
 
 The `Run` methods on `jobs.Queue`, `schedule.Scheduler` and `lease.Lease`
-wait for cancellation in a private check. Circuit cannot stop goroutines
-the app starts itself. Start them inside `OnActive`. Keep startup and
+wait for cancellation in a private check. `Scheduler.Plan` skips planning
+and waits if its context supports cancellation. Run it only after activation,
+never as a startup or readiness step. Circuit cannot stop goroutines the app
+starts itself. Start them inside `OnActive`. Keep startup and
 readiness checks free of background work. Private shutdown skips both
 `OnDrain` and `AfterShutdown`.
 
@@ -1539,8 +1541,9 @@ removing a populated table requires `table.*` for that table.
 The check does not infer table renames. If a populated `orders` table
 disappears, declare `-- changes-data: orders.*` even if a new table has
 identical keys and values. Dropping a table that was empty immediately
-before the migration loses no rows. In `testkit.Migrations` this exception
-applies only if the table is still empty after seeding.
+before the migration loses no rows. A failed test seed cannot establish
+that the real table is empty. If `testkit.Migrations` cannot generate rows,
+supply `MigrationOptions.Seed` or explicitly declare an intended removal.
 
 ```sql
 -- destroys-data: the requests from last season are no longer needed

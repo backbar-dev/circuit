@@ -150,11 +150,21 @@ DROP TABLE notes;`}),
 			decisions: "destroys-data: 0002_move_notes.sql: move notes to the journal",
 			fail:      true, want: []string{"outside changes-data targets", "the table notes", "is gone"},
 		},
-		"empty-table-removal": {
+		"unseeded-drop": {
 			files: map[string]string{
-				"0001_init.sql":       "CREATE TABLE empty (id INTEGER PRIMARY KEY CHECK (0));",
-				"0002_drop_empty.sql": "DROP TABLE empty;",
+				"0001_init.sql": "CREATE TABLE codes (value TEXT NOT NULL CHECK(length(value)=23));",
+				"0002_drop.sql": "DROP TABLE codes;",
 			},
+			fail: true, want: []string{"could not add a row to codes", "MigrationOptions.Seed"},
+		},
+		"declared-unseeded-drop": {
+			files: map[string]string{
+				"0001_init.sql": "CREATE TABLE codes (value TEXT NOT NULL CHECK(length(value)=23));",
+				"0002_drop.sql": `-- destroys-data: retire old codes
+-- changes-data: codes.*
+DROP TABLE codes;`,
+			},
+			decisions: "destroys-data: 0002_drop.sql: retire old codes",
 		},
 		"declared-value-without-decision": {
 			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace old note bodies

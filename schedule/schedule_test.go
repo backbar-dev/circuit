@@ -211,6 +211,13 @@ func TestPlanningWaitsWithoutWritingInPrivateCheck(t *testing.T) {
 					t.Fatalf("returned %v, want %v", err, tc.want)
 				}
 			})
+			if tc.name == "Plan" {
+				synctest.Test(t, func(t *testing.T) {
+					if err := r.s.Plan(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
 			var states int
 			if err := r.db.QueryRow(`SELECT count(*) FROM sched_state`).Scan(&states); err != nil {
 				t.Fatal(err)

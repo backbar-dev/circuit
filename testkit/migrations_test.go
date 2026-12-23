@@ -85,3 +85,10 @@ func TestMigrations(t *testing.T) {
 		}
 	}
 }
+
+func TestRemovedEmptyTableLosesNoRows(t *testing.T) {
+	before := map[string]*tableState{"codes": {name: "codes", rows: 0}}
+	if losses := compareTables(before, nil, nil); len(losses) != 0 {
+		t.Fatalf("empty table marked as lost data: %v", losses)
+	}
+}

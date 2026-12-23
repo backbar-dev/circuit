@@ -135,8 +135,9 @@ ones to sort after the last merged file.
 
 The checks do not infer table renames. Removing a populated `orders` table needs
 `-- changes-data: orders.*` even if another table has identical keys.
-`testkit.Migrations` allows a table to disappear without a declaration
-only when it was empty after seeding.
+An empty table that disappears loses no rows. If `testkit.Migrations`
+cannot generate rows, provide a seed or declare the intended removal.
+Only the rehearsal sees the real contents.
 
 If a merged `UPDATE` fails the stronger value checks on upgrade, keep the
 SQL unchanged and verify the result on representative old records. Set or

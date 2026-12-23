@@ -219,10 +219,14 @@ func kind(name string) string { return "schedule." + name }
 
 func key(name string, due time.Time) string { return name + "@" + wallclock.Stamp(due) }
 
-// Plan makes one planning pass over every schedule.
+// Plan makes one planning pass over every schedule. In a private check
+// it does no work and waits for cancellation if the context allows it.
 func (s *Scheduler) Plan(ctx context.Context) error {
 	if lifecycle.PrivateCheck() {
-		<-ctx.Done()
+		// A synchronous pass with context.Background cannot be cancelled.
+		if done := ctx.Done(); done != nil {
+			<-done
+		}
 		return ctx.Err()
 	}
 	now := s.now().UTC()

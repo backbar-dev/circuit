@@ -58,8 +58,8 @@ var (
 // lost rows or columns, a column lost values, the rows can no
 // longer be read, or the migration fails on a database that holds rows.
 //
-// An empty table that disappears loses no rows. A surviving table that
-// could not be seeded needs an explicit seed to exercise its data.
+// A failed seed is a missing fixture, even for a table the migration
+// drops, unless the migration explicitly declares that removal.
 //
 // The app's other tests start from an empty database, so without this a
 // migration that deletes every record passes them all.
@@ -164,12 +164,6 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 		t.Errorf("migrations: %s: reading the rows after it ran: %v", next, err)
 		return
 	}
-	for name, tb := range pre {
-		if tb.rows == 0 && post[name] != nil {
-			t.Errorf("migrations: %s: testkit could not add a row to %s before it, so the check cannot see what the migration does to it; add rows for %s in MigrationOptions.Seed", next, name, name)
-			return
-		}
-	}
 	for _, tb := range post {
 		if tb.readErr != nil {
 			t.Errorf("migrations: %s: reading migrated table %s: %v", next, tb.name, tb.readErr)
@@ -189,6 +183,14 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 			return
 		}
 		targets[target] = true
+	}
+	// A failed seed tells us nothing about a real table's contents.
+	// Only an explicit removal can make its contents immaterial.
+	for name, tb := range pre {
+		if tb.rows == 0 && (post[name] != nil || !targets[name+".*"]) {
+			t.Errorf("migrations: %s: testkit could not add a row to %s before it, so the check cannot see what the migration does to it. Add rows for %s in MigrationOptions.Seed", next, name, name)
+			return
+		}
 	}
 	losses := compareTables(pre, post, nil)
 	src := string(files[next])
