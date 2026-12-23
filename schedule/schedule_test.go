@@ -181,51 +181,45 @@ func TestFirstStartOwesNothing(t *testing.T) {
 	}
 }
 
-func TestPlanningWaitsWithoutWritingInPrivateCheck(t *testing.T) {
+func TestPrivateCheckPlanReturnsAndRunWaitsWithoutWriting(t *testing.T) {
 	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
-	for _, tc := range []struct {
-		name string
-		call func(*Scheduler, context.Context) error
-		want error
-	}{
-		{"Plan", (*Scheduler).Plan, context.Canceled},
-		{"Run", (*Scheduler).Run, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t, nil)
-			var ticked bool
-			r.s.OnTick = func(time.Time) { ticked = true }
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				done := make(chan error, 1)
-				go func() { done <- tc.call(r.s, ctx) }()
-				synctest.Wait()
-				select {
-				case err := <-done:
-					t.Fatalf("returned before cancellation: %v", err)
-				default:
-				}
-				cancel()
-				if err := <-done; !errors.Is(err, tc.want) {
-					t.Fatalf("returned %v, want %v", err, tc.want)
-				}
-			})
-			if tc.name == "Plan" {
-				synctest.Test(t, func(t *testing.T) {
-					if err := r.s.Plan(context.Background()); err != nil {
-						t.Fatal(err)
-					}
-				})
+	r := newRig(t, nil)
+	var ticked bool
+	r.s.OnTick = func(time.Time) { ticked = true }
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		planned := make(chan error, 1)
+		go func() { planned <- r.s.Plan(ctx) }()
+		synctest.Wait()
+		select {
+		case err := <-planned:
+			if err != nil {
+				t.Fatalf("Plan: %v", err)
 			}
-			var states int
-			if err := r.db.QueryRow(`SELECT count(*) FROM sched_state`).Scan(&states); err != nil {
-				t.Fatal(err)
-			}
-			if ticked || states != 0 {
-				t.Fatalf("private check planned a schedule: OnTick called %v, states %d", ticked, states)
-			}
-		})
+		default:
+			t.Fatal("Plan waited for cancellation")
+		}
+
+		done := make(chan error, 1)
+		go func() { done <- r.s.Run(ctx) }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Run returned before cancellation: %v", err)
+		default:
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	})
+	var states int
+	if err := r.db.QueryRow(`SELECT count(*) FROM sched_state`).Scan(&states); err != nil {
+		t.Fatal(err)
+	}
+	if ticked || states != 0 {
+		t.Fatalf("private check planned a schedule: OnTick called %v, states %d", ticked, states)
 	}
 }
 

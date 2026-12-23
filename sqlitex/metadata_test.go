@@ -3,6 +3,7 @@ package sqlitex_test
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -55,6 +56,44 @@ func TestDefinitionKeepsAppTableNamedLikeFTSShadow(t *testing.T) {
 	withIndex, afterIndex := describe()
 	if !slices.Contains(withIndex.Schema, index) || bytes.Equal(afterTable, afterIndex) {
 		t.Fatalf("app-owned docs_content index did not enter the definition: %q", withIndex.Schema)
+	}
+}
+
+func TestDefinitionTracksSchemaAddedToFTSShadow(t *testing.T) {
+	exec, describe := metadataDefinition(t)
+	isShadow := func(ddl string) bool {
+		return strings.HasPrefix(ddl, "CREATE TABLE ") && strings.Contains(ddl, "docs_data")
+	}
+	d, before := describe()
+	if slices.ContainsFunc(d.Schema, isShadow) {
+		t.Fatalf("unchanged FTS shadow table entered the definition: %q", d.Schema)
+	}
+
+	for _, ddl := range []string{
+		"CREATE INDEX docs_data_app_index ON docs_data(block)",
+		"CREATE TRIGGER docs_data_app_trigger AFTER INSERT ON docs_data BEGIN SELECT 1; END",
+	} {
+		exec(ddl)
+		d, after := describe()
+		if !slices.Contains(d.Schema, ddl) || slices.ContainsFunc(d.Schema, isShadow) || bytes.Equal(before, after) {
+			t.Fatalf("definition did not record only the extra object %q: %q", ddl, d.Schema)
+		}
+		before = after
+	}
+
+	exec("ALTER TABLE docs_data ADD COLUMN app_note TEXT")
+	d, after := describe()
+	if !slices.ContainsFunc(d.Schema, func(ddl string) bool {
+		return isShadow(ddl) && strings.Contains(ddl, "app_note TEXT")
+	}) || bytes.Equal(before, after) {
+		t.Fatalf("altered FTS shadow table did not enter the definition: %q", d.Schema)
+	}
+
+	// Changing the table shape must not hide its persistent options.
+	exec("ALTER TABLE docs_config ADD COLUMN app_note TEXT")
+	config, _ := describe()
+	if len(config.FTS5["docs_config"]) == 0 {
+		t.Fatal("altered FTS configuration table lost its options")
 	}
 }
 

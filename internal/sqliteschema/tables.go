@@ -14,7 +14,8 @@ type queryer interface {
 // Shadows returns the tables that SQLite creates for virtual tables. SQLite
 // also reports names it recognises as shadows even when the module did not
 // make them. For example, a contentless FTS5 table docs leaves docs_content
-// available to the app. Recreate just the virtual tables to tell them apart.
+// available to the app. Each value says whether the original DDL is
+// unchanged. Keep altered names so callers can still read FTS options.
 func Shadows(ctx context.Context, db queryer) (map[string]bool, error) {
 	virtual, err := stringsFrom(ctx, db, `SELECT s.sql FROM main.sqlite_schema AS s
 		JOIN pragma_table_list AS t ON t.name = s.name
@@ -34,16 +35,41 @@ func Shadows(ctx context.Context, db queryer) (map[string]bool, error) {
 			return nil, fmt.Errorf("recreate virtual table: %w", err)
 		}
 	}
-	names, err := stringsFrom(ctx, scratch, `SELECT name FROM pragma_table_list
-		WHERE "schema" = 'main' AND type = 'shadow'`)
+	generated, err := shadowSQL(ctx, scratch)
 	if err != nil {
 		return nil, err
 	}
-	shadows := make(map[string]bool, len(names))
-	for _, name := range names {
-		shadows[name] = true
+	actual, err := shadowSQL(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	shadows := make(map[string]bool, len(generated))
+	for name, ddl := range generated {
+		if stored, ok := actual[name]; ok {
+			shadows[name] = stored == ddl
+		}
 	}
 	return shadows, nil
+}
+
+func shadowSQL(ctx context.Context, db queryer) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT s.name, s.sql FROM main.sqlite_schema AS s
+		JOIN pragma_table_list AS t ON t.name = s.name
+		WHERE t."schema" = 'main' AND t.type = 'shadow'
+		  AND s.type = 'table' AND s.sql IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tables := make(map[string]string)
+	for rows.Next() {
+		var name, ddl string
+		if err := rows.Scan(&name, &ddl); err != nil {
+			return nil, err
+		}
+		tables[name] = ddl
+	}
+	return tables, rows.Err()
 }
 
 // Tables gives both migration checks the same ordinary tables, in name order.

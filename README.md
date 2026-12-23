@@ -35,7 +35,7 @@ Keep only one of these files at the repository root.
 | [Refusing listed words in forms](#refusing-listed-words-in-forms) | The optional word filter and the `WORD_FILTER` setting |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
 | [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Checking a data change](#checking-a-data-change) | Structural migration checks and the private previous-version rehearsal |
-| [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
+| [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.14](#upgrading-from-v014) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
 | [CI for apps](#ci-for-apps) | The reusable workflow and its checks |
 | [Versions](#versions) | Semantic versioning and cutting a release |
 
@@ -476,13 +476,15 @@ Prepare storage and register readiness checks as usual. `serve.RunWith`
 requires `serve.Options.Ready` and serves only `GET /readyz` during the
 check. The app stays ready without activating, even after 30 seconds.
 
-The `Run` methods on `jobs.Queue`, `schedule.Scheduler` and `lease.Lease`
-wait for cancellation in a private check. `Scheduler.Plan` skips planning
-and waits if its context supports cancellation. Run it only after activation,
-never as a startup or readiness step. Circuit cannot stop goroutines the app
-starts itself. Start them inside `OnActive`. Keep startup and
-readiness checks free of background work. Private shutdown skips both
-`OnDrain` and `AfterShutdown`.
+During a private check, `Scheduler.Plan` returns immediately without
+planning. The `Run` methods on `jobs.Queue`, `schedule.Scheduler` and
+`lease.Lease` wait for cancellation. `sqlitex.SnapshotEvery` also waits
+for cancellation without writing a snapshot.
+
+Start background work inside `OnActive`. Private shutdown skips `OnDrain`
+and `AfterShutdown`. If you start workers directly, give them the same
+cancellable context you pass to `serve.RunWith`. Cancel it when
+`RunWith` returns, before waiting for those workers to stop.
 
 ## Recurring work
 
@@ -1525,8 +1527,10 @@ func TestMigrationsKeepData(t *testing.T) {
 }
 ```
 
-Use app-specific assertions over representative records and state changes
-to check the business meaning of intentional rewrites.
+The check sees only the rows in its test database. A deletion can pass if
+no sample row matches its condition. Use `MigrationOptions.Seed` to include
+representative records on both sides of that condition. Check the business
+meaning of intentional rewrites in the app's own tests.
 
 `testkit` generates rows that respect each column's type, `NOT NULL`, foreign
 keys, `UNIQUE` and `CHECK (col IN (...))`. For constraints the generator
@@ -1582,6 +1586,11 @@ Include finite allowed values for status columns. The definition records
 the schema, migration digests, `user_version`, `application_id` and stored
 FTS5 options. It checks each declared target against the tables and columns
 present immediately before that migration runs.
+
+The migration checks cannot detect loss of text stored only in FTS5.
+Neither a virtual table nor its shadow tables can be a `changes-data`
+target. Keep the original text in an ordinary table and use FTS5 as an
+index you can rebuild.
 
 The fingerprint covers the exact bytes of this definition. Equal
 fingerprints cannot establish compatibility for changed JSON or text

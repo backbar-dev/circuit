@@ -49,6 +49,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/backbar-dev/circuit/lifecycle"
 	_ "modernc.org/sqlite"
 )
 
@@ -386,8 +387,13 @@ func Snapshot(ctx context.Context, dbPath, dest string) error {
 }
 
 // SnapshotEvery takes a snapshot now and then at each interval until ctx is
-// done, reporting failures to onErr.
+// done, reporting failures to onErr. During a private check it waits for
+// cancellation without taking snapshots.
 func SnapshotEvery(ctx context.Context, dbPath, dest string, every time.Duration, onErr func(error)) {
+	if lifecycle.PrivateCheck() {
+		<-ctx.Done()
+		return
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
