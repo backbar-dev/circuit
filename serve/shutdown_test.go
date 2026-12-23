@@ -305,3 +305,68 @@ func TestProbesAreNeverShed(t *testing.T) {
 		}
 	}
 }
+
+// General OPTIONS is answered by net/http itself in normal operation.
+// Exercise RunWith, since a handler-only test never sees that behaviour.
+func TestGeneralOptionsDuringRehearsal(t *testing.T) {
+	for _, tc := range []struct {
+		name, private string
+		want          int
+	}{
+		{"normal", "0", http.StatusOK},
+		{"private", "1", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKBAR_PRIVATE_CHECK", tc.private)
+			r := start(t, Options{
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					t.Error("general OPTIONS reached the app")
+					w.WriteHeader(http.StatusInternalServerError)
+				}),
+				Ready: func(context.Context) error { return nil },
+			})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, r.base, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.URL.Path = "*"
+			client := http.Client{Timeout: 5 * time.Second}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Fatalf("OPTIONS * = %d, want %d", resp.StatusCode, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrivateStartupAndShutdown(t *testing.T) {
+	for _, value := range []string{"true", "yes", "01", " "} {
+		t.Setenv("BACKBAR_PRIVATE_CHECK", value)
+		if err := RunWith(t.Context(), Options{Addr: "invalid"}); err == nil || !strings.Contains(err.Error(), "BACKBAR_PRIVATE_CHECK") {
+			t.Fatalf("private setting %q: %v", value, err)
+		}
+	}
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	if err := RunWith(t.Context(), Options{Addr: "invalid"}); err == nil || !strings.Contains(err.Error(), "requires a readiness check") {
+		t.Fatalf("missing readiness check: %v", err)
+	}
+	r := start(t, Options{
+		Handler:       http.NotFoundHandler(),
+		Ready:         func(context.Context) error { return nil },
+		OnDrain:       func() { t.Error("private check called OnDrain") },
+		AfterShutdown: func(context.Context) error { t.Error("private check called AfterShutdown"); return nil },
+	})
+	if code, _, _ := get(t, r.base+ReadyPath); code != http.StatusOK {
+		t.Fatalf("private readiness returned %d", code)
+	}
+	r.stop()
+	err := <-r.done
+	r.done <- err
+	if err != nil {
+		t.Fatal(err)
+	}
+}

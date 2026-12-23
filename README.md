@@ -34,8 +34,8 @@ Keep only one of these files at the repository root.
 | [Records within a page](#records-within-a-page) | Declaring tables, records added for someone else, assigned work and the access matrix |
 | [Refusing listed words in forms](#refusing-listed-words-in-forms) | The optional word filter and the `WORD_FILTER` setting |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
-| [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Whether the previous release survives a rollback](#whether-the-previous-release-survives-a-rollback) | The migration tests and the rollback promise |
-| [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
+| [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Checking a data change](#checking-a-data-change) | Structural migration checks and the private previous-version rehearsal |
+| [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.14](#upgrading-from-v014) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
 | [CI for apps](#ci-for-apps) and [Upgrading the app CI workflow](#upgrading-the-app-ci-workflow) | The reusable workflow and the checks required to publish |
 | [Versions](#versions) | Semantic versioning and cutting a release |
 
@@ -74,12 +74,12 @@ app should be built some other way.
 | `backbar` | Circuit's runtime loader for the app's `backbar.yaml`. `Parse` validates the file with `backbar/declaration`, then refuses a third-party product, which is valid but which Circuit cannot run, and a `circuit` key that breaks Circuit's own schema, `backbar/circuit.schema.json`, which holds `records` and `libraries`. The port, the health check, a data folder's backup and the memory ceiling are optional, and `(*File).Manifest` gives the declaration as a `manifest.Manifest`, taking the copy's name as its subdomain and 8080 as its port when the file leaves them out, so an app with `backbar.yaml` needs no `app.yaml`. |
 | `manifest` | Reads and validates `app.yaml` (an app with no website says `site: false`), and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
-| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit act as a verified person, and without it a test that asks for one stops with a message that says so. |
+| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` checks structural retention through each migration; it does not decide whether rewritten values keep their business meaning. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit act as a verified person, and without it a test that asks for one stops with a message that says so. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `wordfilter` | An optional check that refuses a submitted form when any text field holds a word from a short built-in list. An app switches it on with `WORD_FILTER=on`; with the setting absent it does nothing. |
 | `cmd/circuit` | `circuit routes` prints the routes the app registers (from its `-routes` table) as `backbar.yaml`'s `roles` and `routes` keys, in A3's form, and `circuit routes -check` lists every difference from the file and fails. A role whose routes the app registers with `access.CardRole` is written with `card: true`, `card` is never written in `readers`, and a webhook must be registered on an exact path. `-check` proves that the routes the kit's router registers agree with the file, and nothing about a handler that `cmd/server` puts in front of the router or beside it. `kitlint` stops the usual ways of doing that, and the obvious deliberate ones: in `cmd/server`, every server must be given the router itself, and an `http.ServeMux`, the default mux and `net/http`'s wrapping handlers are refused, and `net/http` may not be dot-imported anywhere. `kitlint` is not a sandbox, and code written to evade it can still do so. The proxy enforces `backbar.yaml`'s routes whatever the app serves, so a handler the router does not know about can be reached only by the people the route around it admits. The app CI runs the check whenever the app has a `backbar.yaml`. In a test, `backbar.CheckRouter(rt, f)` makes the same comparison. A route is written as an address or a folder: a `{name}` segment, or a final slash, makes it the folder of the literal segments before it, so `/notes/{id}/edit` becomes `/notes/**`. Two registrations that become one folder and method with different rules would need a wildcard, so they are refused, and the message names the folder to register the stricter routes under instead, such as `/admin/requests/`. A route for `access.CardRole` must admit cards in the file. The router's own `GET /healthz` need not be declared, and if the file declares it, it is for `public`. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
-| `cmd/kitcompat` | Runs the previous release's tests with this release's migrations, the proof behind `vps-scaffold.deploy.migration: compatible`. |
+| `cmd/kitcompat` | Locally runs the previous release's tests against current migrations and, when a data definition or fixture is present, checks a populated-data round trip and allowed values. |
 | `cmd/kitgate` | Compares the level each route declares with the access matrix's Route column, then tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
 | `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn, and with the assertion's signature check switched off. The tables are those of the root `app.yaml` and of every nested `app.yaml` that a package of the app embeds or reads, such as a second store's; a run on a nested declaration names its file, and every run also tests that declaration's packages. |
 
@@ -439,7 +439,7 @@ the app. Set it when the image is built:
 go build -ldflags "-X github.com/backbar-dev/circuit/release.ID=$(git rev-parse --short=12 HEAD)" ./cmd/server
 ```
 
-When the container is asked to stop, `/readyz` turns unready first and
+During normal shutdown, `/readyz` turns unready first and
 `OnDrain` runs. The server keeps answering for `DrainDelay` (one second), then
 closes its listener and gives requests already running until
 `ShutdownTimeout` (eight seconds) to finish. Docker waits ten seconds before
@@ -448,14 +448,12 @@ raising either.
 
 ## Lifecycle
 
-An app moves through five stages: starting, ready, active, draining and
-stopped. It is ready once `Started` is called after its start-up checks, and
-active once the first request other than a probe arrives, or 30 seconds
-after it became ready if nobody visits. Background work registered with
-`OnActive` starts only then, so a candidate container in a blue/green deploy
-that fails its smoke test is removed without having run a job. When the
-container is asked to stop, the app drains: readiness fails and background
-work is told to stop.
+In normal operation an app moves through five stages, from starting to
+ready, active, draining and stopped. Call `Started` after the startup checks
+pass. The first request other than a probe activates the app, or it activates
+after 30 seconds if nobody visits. Only then does work registered with
+`OnActive` start. During draining, readiness fails and background work is
+told to stop.
 
 ```go
 lc := lifecycle.New(lifecycle.Options{Log: log})
@@ -469,6 +467,24 @@ serve.RunWith(ctx, serve.Options{Addr: addr, Handler: lc.Track(rt), Log: log,
 
 Two versions can both be active for a few seconds while the old one drains,
 so work that must run in one place at a time also takes the singleton lease.
+
+### Private checks
+
+Machine sets `BACKBAR_PRIVATE_CHECK=1` to rehearse an update. Leave it
+unset, empty or set to `0` for normal startup. Any other value is an error.
+Prepare storage and register readiness checks as usual. `serve.RunWith`
+requires `serve.Options.Ready` and serves only `GET /readyz` during the
+check. The app stays ready without activating, even after 30 seconds.
+
+During a private check, `Scheduler.Plan` returns immediately without
+planning. The `Run` methods on `jobs.Queue`, `schedule.Scheduler` and
+`lease.Lease` wait for cancellation. `sqlitex.SnapshotEvery` also waits
+for cancellation without writing a snapshot.
+
+Start background work inside `OnActive`. Private shutdown skips `OnDrain`
+and `AfterShutdown`. If you start workers directly, give them the same
+cancellable context you pass to `serve.RunWith`. Cancel it when
+`RunWith` returns, before waiting for those workers to stop.
 
 ## Recurring work
 
@@ -1494,16 +1510,14 @@ and the old secret once the older cookie's lifetime has passed.
 
 The app's other tests start from an empty database, so a migration that
 deletes every record passes them all. `testkit.Migrations` closes that gap.
-For each migration it builds a database with the migrations before it, adds
-rows to every table, runs the migration, and fails when a table that existed
-is gone, holds fewer rows, can no longer be read, or a column is gone or holds
-fewer values. It also fails a migration that fails on a database holding rows,
-such as one that adds a `NOT NULL` column without a default. A table rebuilt
-in place, or a table or column renamed, keeps its rows and passes. A value
-changed to another value is not a loss, so a migration may still rewrite
-data. Foreign keys are on inside every migration, so rebuilding a parent
-table whose children say `ON DELETE CASCADE` deletes the children, and the
-check fails it.
+For each migration it runs the earlier migrations, seeds the ordinary app
+tables and runs the migration under test. It fails if a populated table
+disappears, loses rows, keys or existing values, or becomes unreadable.
+It also catches SQL that fails on a populated database, such as adding a
+`NOT NULL` column without a default. A table rebuilt under
+the same name can pass if it preserves existing data. Foreign keys are on
+inside every migration, so rebuilding a parent table with `ON DELETE CASCADE`
+children can also delete those rows.
 
 ```go
 func TestMigrationsKeepData(t *testing.T) {
@@ -1513,72 +1527,107 @@ func TestMigrationsKeepData(t *testing.T) {
 }
 ```
 
-testkit generates rows that respect each column's type, `NOT NULL`, foreign
-keys, `UNIQUE` and `CHECK (col IN (...))`. When a table has a rule it cannot
-meet, the test names the table; add rows for it with `MigrationOptions.Seed`,
-which is told which migrations have run.
+The check sees only the rows in its test database. A deletion can pass if
+no sample row matches its condition. Use `MigrationOptions.Seed` to include
+representative records on both sides of that condition. Check the business
+meaning of intentional rewrites in the app's own tests.
 
-A migration that is meant to destroy data needs two lines. The migration
-carries one of its own:
+`testkit` generates rows that respect each column's type, `NOT NULL`, foreign
+keys, `UNIQUE` and `CHECK (col IN (...))`. For constraints the generator
+cannot meet, add representative rows with `MigrationOptions.Seed`. This
+function receives the names of the migrations that have run.
+
+For an intentional change to existing data, add one `-- destroys-data: <reason>`
+line and one `-- changes-data: table.column` line per target to the SQL. Use
+names from before the migration. Removing rows, changing primary keys or
+removing a populated table requires `table.*` for that table.
+
+The check does not infer table renames. If a populated `orders` table
+disappears, declare `-- changes-data: orders.*` even if a new table has
+identical keys and values. Dropping a table that was empty immediately
+before the migration loses no rows. A failed test seed cannot establish
+that the real table is empty. If `testkit.Migrations` cannot generate rows,
+supply `MigrationOptions.Seed` or explicitly declare an intended removal.
 
 ```sql
 -- destroys-data: the requests from last season are no longer needed
+-- changes-data: requests.*
 DELETE FROM requests;
 ```
 
-The decisions log names the migration, as a hard-to-undo decision that a
-person has still to confirm:
+Record the migration filename and the same reason in the decisions log.
 
 ```markdown
 provisional: HARD: destroys-data: 0007_new_season.sql: the requests from last season are no longer needed
 ```
 
-kitlint then warns, the publish job refuses to publish the image, and the
-declaration lists the decision under `hard_unconfirmed`, so a server refuses
-the image too. A person confirms the decision by removing
-`provisional: HARD: ` from the log, which leaves
-`destroys-data: 0007_new_season.sql: ...` as the record. The decision is kept
-in the log, not the migration, because a migration can never be edited once
-it has merged.
+A provisional hard decision can be tested locally and blocks publication.
+To confirm it, remove `provisional: HARD: ` from the log. Keep merged SQL
+immutable, including historical migrations that only recorded a reason.
+`kitcompat` rejects a new reason without a target. A declaration never
+waives a previous-release test failure.
 
-When an app adopts the check, a migration that has already run on a server
-and destroyed data cannot gain the marker. Set `MigrationOptions.From` to the
-number after the newest migration, such as `"0003"`, once, and never move it. If the app has never been
-deployed, change the migration that made the table instead of adding one
-that drops it.
+When upgrading, a plain `UPDATE` in a merged migration may fail the new
+value checks. Leave that SQL unchanged. Review the old changes and keep a
+test with representative old records and their expected values after the
+update. Set or advance `testkit.MigrationOptions.From` once to the first
+new migration, for example `"0003"` after a merged `0002`. Earlier files
+still run when building the test database. Keep this boundary fixed so
+every new migration gets checked.
 
-## Whether the previous release survives a rollback
+## Checking a data change
 
-A server rolls a failed deploy back to the previous image when the app's
-server bundle declares `vps-scaffold.deploy.migration: compatible` on its
-service, and holds the deploy for a person when it declares `incompatible` or
-nothing. A rollback runs the previous release on a database that the new
-release has already migrated, so `compatible` is a promise that each
-release's schema change still works under the previous release's code. The
-usual way to keep it is to make a change in two releases: add what the new
-code needs now, and remove what the old code needs in a later release.
+Keep merged migrations immutable. Give every new file a name that sorts
+after the last merged file so existing and fresh databases run them in the
+same order. Use `testkit.Migrations` to check structural retention. Generate
+`deploy/data.json` with `sqlitex.Describe` and `Definition.JSON` after
+preparing all persistent tables, including queues, in a fresh database.
+Include finite allowed values for status columns. The definition records
+the schema, migration digests, `user_version`, `application_id` and stored
+FTS5 options. It checks each declared target against the tables and columns
+present immediately before that migration runs.
 
-`kitcompat` proves the promise. It exports the previous release (`-base`) to
-a temporary folder, gives it this release's migrations, and runs its tests
-there, so the previous release's reads and writes run against the new schema.
-CI runs it on every pull request, against the base branch.
+The migration checks cannot detect loss of text stored only in FTS5.
+Neither a virtual table nor its shadow tables can be a `changes-data`
+target. Keep the original text in an ordinary table and use FTS5 as an
+index you can rebuild.
 
-From the app checkout, set `KIT_TOOLS` to the published Circuit tools version
-pinned by the CI workflow you are reproducing before running the check.
+The fingerprint covers the exact bytes of this definition. Equal
+fingerprints cannot establish compatibility for changed JSON or text
+formats, undeclared values, tables created after generation or a second
+database file. Exercise those cases with representative old data.
 
-```
-go run "github.com/backbar-dev/circuit/cmd/kitcompat@${KIT_TOOLS}" -base origin/main .
-```
+Maintain `internal/store/release_data_test.go` with a `TestReleaseData` scenario
+that compiles with both releases and checks exact values on representative
+records. Run `kitcompat -base <previous-release> .` from the app checkout.
 
-For an untagged Circuit checkout, build `./cmd/kitcompat` from that checkout
-and run the resulting binary from the app root with the same flags.
+For a previous store, including one created in Go without migration files,
+a data definition or fixture in either release triggers the round trip
+even on code-only changes. Through a Go test overlay, the
+candidate scenario drives four opens of one disposable database using each
+version's own store and migrations. The previous release seeds it, the
+candidate updates it, the previous release reads and writes it, and the
+candidate reopens it. Each step must pass using `KITCOMPAT_DB`, including
+the first seed. The runner checks the opening version's allowed values when
+its definition supplies them.
 
-It fails when the previous release's tests fail, and also when a merged
-migration has been edited or removed, or when an app with migrations declares
-`none`, which is only for an app that keeps no data. A release that cannot
-keep the promise declares `incompatible` in that release, and kitcompat then
-says so and passes; the server holds a failed deploy instead of rolling it
-back. Set the label back to `compatible` in the next release.
+When migrations are added to an existing migration folder, `kitcompat` also
+runs the previous app's own test suite with the candidate migrations and
+decision log. This run uses the previous app's original tests and fixtures.
+The same suite check covers older releases that lack both data artifacts.
+
+To retire old data, first ship the new representation while keeping what
+the previous release still reads or writes. Move readers and writers over
+while both representations work. Remove the old data in a later release
+after the previous version can work without it. Keep each intervening
+candidate scenario compatible with its base, including its seed and
+rollback writes. Code-only stages still need the round trip once the check
+applies. A first installation with no evidence of a prior store has no
+rollback trial. Add the definition and scenario from the start so the next
+release can exercise the first version.
+
+The local check runs Go tests against disposable databases and records
+build and CI evidence.
 
 ## Upgrading the app CI workflow
 
@@ -1729,22 +1778,15 @@ CI. Only a build with that tag lets `testkit` act as a verified person, and a
 test that asks for one without the tag stops with a message that says so.
 `manifest.KitTables` lists, exactly, the tables the kit creates.
 
-## Upgrading from v0.15
-
-Add `vps-scaffold.deploy.migration: compatible` under `labels:` on the app's
-service in `deploy/apps/<app>/docker-compose.yml`, and run
-`kitcompat -base origin/main .`. If the newest release cannot keep the
-promise, declare `incompatible` until the next one.
-
 ## Upgrading from v0.14
 
 1. Add a Route column to `design-docs/access-matrix.md`, naming the route each
    row's Action requests, such as `` `GET /notes` ``. kitgate now fails while a
    row names no route. `kitgate -matrix none` skips the comparison, but CI does
    not pass it.
-2. Add `TestMigrationsKeepData`, as the section above shows. If it fails on a
-   migration that has already run on a server, set `From` to the migration
-   after it.
+2. Add `TestMigrationsKeepData`. Follow [Migrations that keep existing
+   rows](#migrations-that-keep-existing-rows) for the one-time choice of
+   `From` when a merged migration fails the check.
 
 ## Upgrading from v0.12
 

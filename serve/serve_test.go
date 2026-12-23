@@ -2,6 +2,8 @@ package serve
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -28,4 +30,33 @@ func TestRequestLogRecordsNoPersonalData(t *testing.T) {
 	if !strings.Contains(out, `"route":"GET /people/{id}"`) || !strings.Contains(out, `"status":204`) {
 		t.Errorf("log lacks route or status: %s", out)
 	}
+}
+
+func TestPrivateCheckOnlyAnswersReadiness(t *testing.T) {
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	log := slog.New(slog.DiscardHandler)
+	ready := false
+	p := &probe{log: log, ready: func(context.Context) error {
+		if !ready {
+			return errors.New("data not ready")
+		}
+		return nil
+	}}
+	h := handler(log, p, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("app ran during a private check") }))
+	check := func(method, path string, want int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		if rec.Code != want {
+			t.Fatalf("%s %s returned %d, want %d", method, path, rec.Code, want)
+		}
+	}
+	check("GET", ReadyPath, 503)
+	ready = true
+	check("GET", ReadyPath, 200)
+	check("GET", "/", 404)
+	check("POST", "/notes", 404)
+	check("GET", "/healthz", 404)
+	check("POST", ReadyPath, 404)
+	check("GET", ReadyPath, 200)
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backbar-dev/circuit/sqlitex"
@@ -164,4 +165,35 @@ func TestRunStopsTheWorkWhenTheLeaseIsLost(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the work was not stopped after the lease was lost")
 	}
+}
+
+func TestRunWaitsWithoutAcquiringLeaseInPrivateCheck(t *testing.T) {
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	a, _, _ := pair(t)
+	var ran bool
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- a.Run(ctx, func(context.Context) error { ran = true; return nil })
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Run returned before cancellation: %v", err)
+		default:
+		}
+		var leases int
+		if err := a.db.QueryRow(`SELECT count(*) FROM kit_leases`).Scan(&leases); err != nil {
+			t.Fatal(err)
+		}
+		if ran || leases != 0 {
+			t.Fatalf("private check acquired the lease: callback ran %v, leases %d", ran, leases)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	})
 }

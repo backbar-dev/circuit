@@ -147,10 +147,10 @@ jobs:
       - name: The routes agree with backbar.yaml (circuit routes)
         if: hashFiles('backbar.yaml') != ''
         run: go run "github.com/backbar-dev/circuit/cmd/circuit@${KIT_TOOLS}" routes -check .
-      # An app that declares vps-scaffold.deploy.migration: compatible
-      # promises that the previous release still works on this release's
-      # migrations, because a failed deploy rolls back to it. kitcompat runs
-      # the previous release's tests with this release's migrations.
+      # kitcompat checks migration history and runs the previous suite
+      # when migrations are added to an existing folder. For an existing
+      # store with a data definition or fixture, it also checks update and
+      # rollback on a populated database, even when only code changed.
       - name: The previous release on this release's migrations (kitcompat)
         env:
           BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before }}

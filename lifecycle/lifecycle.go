@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 )
@@ -86,6 +87,7 @@ type work struct {
 type Lifecycle struct {
 	log           *slog.Logger
 	activateAfter time.Duration
+	private       bool
 
 	mu     sync.Mutex
 	state  State
@@ -96,6 +98,15 @@ type Lifecycle struct {
 	wg     sync.WaitGroup
 }
 
+// PrivateCheck reports whether Machine is rehearsing an update before
+// opening the app. Prepare local data and readiness checks, but leave all
+// work that can affect the outside world to OnActive.
+// An invalid setting also keeps work paused until serve rejects startup.
+func PrivateCheck() bool {
+	v := os.Getenv("BACKBAR_PRIVATE_CHECK")
+	return v != "" && v != "0"
+}
+
 // New returns a Lifecycle in the starting state.
 func New(o Options) *Lifecycle {
 	if o.Log == nil {
@@ -104,7 +115,7 @@ func New(o Options) *Lifecycle {
 	if o.ActivateAfter == 0 {
 		o.ActivateAfter = 30 * time.Second
 	}
-	return &Lifecycle{log: o.Log, activateAfter: o.ActivateAfter}
+	return &Lifecycle{log: o.Log, activateAfter: o.ActivateAfter, private: PrivateCheck()}
 }
 
 // State returns the current stage.
@@ -148,7 +159,7 @@ func (l *Lifecycle) Started() {
 		return
 	}
 	l.set(Ready)
-	if l.activateAfter > 0 {
+	if !l.private && l.activateAfter > 0 {
 		l.timer = time.AfterFunc(l.activateAfter, func() {
 			if l.Activate() {
 				l.log.Info("activated without traffic", "after_ms", l.activateAfter.Milliseconds())
@@ -162,7 +173,7 @@ func (l *Lifecycle) Started() {
 func (l *Lifecycle) Activate() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.state != Ready {
+	if l.private || l.state != Ready {
 		return false
 	}
 	if l.timer != nil {

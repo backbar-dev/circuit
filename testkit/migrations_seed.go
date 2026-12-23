@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/backbar-dev/circuit/internal/sqliteschema"
 )
 
 // foreignKey is one column's reference to a parent table.
@@ -58,7 +60,7 @@ func allowedValues(createSQL string) map[string][]any {
 // generateRows adds n rows to every ordinary table, parents before
 // children, so that each foreign key points at a real row.
 func generateRows(ctx context.Context, db *sql.DB, n int) error {
-	tables, err := userTables(ctx, db)
+	tables, err := sqliteschema.Tables(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -116,7 +118,7 @@ func generateRows(ctx context.Context, db *sql.DB, n int) error {
 				}
 			}
 			// A table the generator cannot fill is reported by the
-			// caller when it holds no rows at all.
+			// caller unless the migration explicitly removes it.
 			_ = lastErr
 		}
 	}
