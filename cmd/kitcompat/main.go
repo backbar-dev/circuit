@@ -1,23 +1,13 @@
-// Command kitcompat proves that a release's migrations keep the previous
-// release working, which is what an app promises when its server bundle
-// declares vps-scaffold.deploy.migration: compatible. On that promise the
-// server rolls a failed deploy back to the previous image, which then runs
-// on the database the new release has already migrated.
-//
-// kitcompat exports the previous release (the -base git ref) to a
-// temporary folder, replaces its migrations with this release's, and runs
-// the previous release's own tests there. Those tests create their
-// databases, run every migration, now this release's, and exercise the
-// previous release's reads and writes against the new schema. A failure
-// means the previous release cannot read or write what this release's
-// migrations leave: make the change in two releases (add now, remove
-// later), or declare incompatible for this release, so the server holds the
-// deploy instead of rolling it back.
+// Command kitcompat checks whether the previous release still works on
+// the data left behind by a candidate. A fingerprinted app runs its store
+// fixture on a shared database before, during and after rollback. When
+// migrations change, the previous release also runs its test suite against
+// the new migrations in a temporary export of the base commit.
 //
 //	kitcompat -base origin/main .
 //
-// Exit status: 0 when the promise holds or there is nothing to check, 1
-// when it is broken, 2 on a usage or setup error.
+// Exit status: 0 when the tests pass or there is nothing to check, 1
+// on a failed check, 2 on a usage or setup error.
 package main
 
 import (
@@ -26,25 +16,19 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
+	"slices"
 	"strings"
-)
 
-const (
-	labelName  = "vps-scaffold.deploy.migration"
-	none       = "none"
-	compatible = "compatible"
-	incompat   = "incompatible"
+	"github.com/backbar-dev/circuit/sqlitex"
 )
 
 type result struct {
-	Declared string   // none, compatible or incompatible
-	Checked  bool     // the previous release's tests ran
-	Problems []string // why the promise is broken; empty when it holds
+	Checked  bool     // a previous release test ran
+	Problems []string // failures in the migration history or store checks
 }
 
 func main() {
@@ -72,41 +56,6 @@ func main() {
 	}
 }
 
-// labelRe finds the label in a compose file, in map or list form.
-var labelRe = regexp.MustCompile(`(?m)^\s*-?\s*["']?` + regexp.QuoteMeta(labelName) + `["']?\s*[:=]\s*["']?([^"'\s#]*)["']?\s*(?:#.*)?$`)
-
-// declared returns the promise the app's server bundle makes, from every
-// deploy/apps/*/docker-compose.yml. No label is incompatible, as on the
-// server.
-func declared(dir string) (string, error) {
-	files, _ := filepath.Glob(filepath.Join(dir, "deploy", "apps", "*", "docker-compose.yml"))
-	sort.Strings(files)
-	value, from := "", ""
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return "", err
-		}
-		for _, m := range labelRe.FindAllStringSubmatch(string(b), -1) {
-			v := m[1]
-			rel, _ := filepath.Rel(dir, f)
-			switch v {
-			case none, compatible, incompat:
-			default:
-				return "", fmt.Errorf("%s: %s is %q; write none, compatible or incompatible", rel, labelName, v)
-			}
-			if value != "" && v != value {
-				return "", fmt.Errorf("%s declares %s, but %s declares %s; the app makes one promise", rel, v, from, value)
-			}
-			value, from = v, rel
-		}
-	}
-	if value == "" {
-		return incompat, nil
-	}
-	return value, nil
-}
-
 func check(dir, base, migrations string) (result, error) {
 	return checkAll(dir, base, migrations)
 }
@@ -116,11 +65,6 @@ func check(dir, base, migrations string) (result, error) {
 // leave them.
 func checkAll(dir, base string, folders ...string) (result, error) {
 	var r result
-	d, err := declared(dir)
-	if err != nil {
-		return r, err
-	}
-	r.Declared = d
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return r, err
@@ -147,7 +91,7 @@ func checkAll(dir, base string, folders ...string) (result, error) {
 		now, then map[string][]byte
 	}
 	var fs []folder
-	anyNow, anyThen, changed := false, false, false
+	changed := false
 	for _, name := range folders {
 		now, err := readMigrations(filepath.Join(root, name))
 		if err != nil {
@@ -158,25 +102,30 @@ func checkAll(dir, base string, folders ...string) (result, error) {
 			return r, err
 		}
 		fs = append(fs, folder{name, now, then})
-		anyNow = anyNow || len(now) > 0
-		anyThen = anyThen || then != nil
-		changed = changed || len(now) != len(then)
-	}
-	if anyNow && d == none {
-		r.Problems = append(r.Problems, fmt.Sprintf("the app has migrations but declares %s: none, which is for an app that keeps no data; declare compatible or incompatible", labelName))
-		return r, nil
-	}
-	if !anyThen {
-		fmt.Printf("kitcompat: %s has no %s; nothing to check\n", base, strings.Join(folders, " or "))
-		return r, nil
+		changed = changed || (then != nil && len(now) != len(then))
 	}
 	for _, f := range fs {
-		var names []string
-		for n := range f.then {
-			names = append(names, n)
+		// Historical migrations cannot be edited. Require targets only on
+		// newly added files, even when no example row matches their WHERE.
+		history := slices.Sorted(maps.Keys(f.then))
+		for _, name := range slices.Sorted(maps.Keys(f.now)) {
+			if _, old := f.then[name]; old {
+				continue
+			}
+			// Existing stores run only new files. Keep their order identical
+			// to a fresh install, including after another branch merges.
+			if len(history) > 0 && name < history[len(history)-1] {
+				r.Problems = append(r.Problems, fmt.Sprintf("the migration %s/%s sorts before %s from %s. Rename the new file to run after all merged migrations.", f.name, name, history[len(history)-1], base))
+				continue
+			}
+			change, err := sqlitex.ParseMigrationChanges(name, f.now[name])
+			if err != nil {
+				r.Problems = append(r.Problems, err.Error())
+			} else if change.Reason != "" && len(change.Targets) == 0 {
+				r.Problems = append(r.Problems, fmt.Sprintf("%s has a destroys-data reason. Add -- changes-data: table.column for each change or table.* for removing rows or a table.", name))
+			}
 		}
-		sort.Strings(names)
-		for _, n := range names {
+		for _, n := range history {
 			b, ok := f.now[n]
 			switch {
 			case !ok:
@@ -189,15 +138,26 @@ func checkAll(dir, base string, folders ...string) (result, error) {
 	if len(r.Problems) > 0 {
 		return r, nil
 	}
+	for _, f := range fs {
+		pkg := filepath.Dir(f.name)
+		trial, err := needsDataTrial(prev, root, pkg, len(f.then) > 0)
+		if err != nil {
+			return r, err
+		}
+		if !trial {
+			continue
+		}
+		r.Checked = true
+		if err := dataTrial(prev, root, pkg); err != nil {
+			r.Problems = append(r.Problems, fmt.Sprintf("data round trip with %s (%s) failed: %v", base, short, err))
+			return r, nil
+		}
+		fmt.Printf("kitcompat: both releases read the populated database through update and rollback against %s (%s)\n", base, short)
+	}
 	if !changed {
-		fmt.Printf("kitcompat: no migration since %s; nothing to check\n", base)
+		fmt.Printf("kitcompat: no prior migration suite to rerun for %s\n", base)
 		return r, nil
 	}
-	if d == incompat {
-		fmt.Printf("kitcompat: this release declares %s: incompatible, so the previous release is not run against its migrations; a failed deploy will be held, not rolled back\n", labelName)
-		return r, nil
-	}
-
 	// The previous release, built with this release's migrations.
 	for _, f := range fs {
 		if len(f.now) == 0 {
@@ -213,6 +173,19 @@ func checkAll(dir, base string, folders ...string) (result, error) {
 			}
 		}
 	}
+	// The decisions travel with the migrations they explain. Keep the
+	// previous release's own code, fixtures and tests for this phase.
+	log := filepath.Join("design-docs", "_index.md")
+	if data, err := os.ReadFile(filepath.Join(root, log)); err == nil {
+		if err := os.MkdirAll(filepath.Join(prev, "design-docs"), 0755); err != nil {
+			return r, err
+		}
+		if err := os.WriteFile(filepath.Join(prev, log), data, 0644); err != nil {
+			return r, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return r, err
+	}
 	r.Checked = true
 	cmd := exec.Command("go", "test", "-tags", "kittest", "-count=1", "./...")
 	cmd.Dir = prev
@@ -224,7 +197,7 @@ func checkAll(dir, base string, folders ...string) (result, error) {
 			return r, fmt.Errorf("running the previous release's tests: %v", err)
 		}
 		fmt.Println(tail(string(out), 200))
-		r.Problems = append(r.Problems, fmt.Sprintf("the previous release (%s, %s) fails its tests against this release's migrations, so it cannot read or write what they leave, and a rollback would run it on that data. Make the change in two releases: add what the new code needs now, and remove what the old code needs in a later release. If this release cannot keep the promise, declare %s: incompatible in deploy/apps/*/docker-compose.yml, so the server holds a failed deploy instead of rolling it back", base, short, labelName))
+		r.Problems = append(r.Problems, fmt.Sprintf("the previous release (%s, %s) fails its tests against this release's migrations. Add what the new code needs first and remove what the old code needs in a later release.", base, short))
 		return r, nil
 	}
 	fmt.Printf("kitcompat: the previous release (%s, %s) passes its tests against this release's migrations\n", base, short)

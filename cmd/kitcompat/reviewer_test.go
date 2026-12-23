@@ -264,26 +264,13 @@ const migInit = "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
 
 const defaultMigrations = "internal/store/migrations"
 
-func composeMap(value string) string {
-	return "services:\n  app:\n    image: example.org/app:1\n    labels:\n      vps-scaffold.deploy.migration: " + value + "\n"
-}
-
-func composeList(value string) string {
-	return "services:\n  app:\n    image: example.org/app:1\n    labels:\n      - vps-scaffold.deploy.migration=" + value + "\n"
-}
-
-const composeNoLabel = "services:\n  app:\n    image: example.org/app:1\n    labels:\n      other.label: x\n"
-
 // release1 writes and commits the first release under pkg (the folder that
 // holds the store package; its migrations live in pkg/migrations).
-func (a *app) release1(pkg, compose string) string {
+func (a *app) release1(pkg string) string {
 	a.t.Helper()
 	a.write(pkg+"/store.go", storeV1)
 	a.write(pkg+"/store_test.go", storeTestV1)
 	a.write(pkg+"/migrations/0001_init.sql", migInit)
-	if compose != "" {
-		a.write("deploy/apps/app/docker-compose.yml", compose)
-	}
 	return a.commit("release 1")
 }
 
@@ -296,13 +283,10 @@ func mustCheck(t *testing.T, dir, base, migrations string) result {
 	return r
 }
 
-func wantPass(t *testing.T, r result, declaredValue string, checked bool) {
+func wantPass(t *testing.T, r result, checked bool) {
 	t.Helper()
 	if len(r.Problems) != 0 {
 		t.Fatalf("want no problems, got %q", r.Problems)
-	}
-	if r.Declared != declaredValue {
-		t.Errorf("Declared = %q, want %q", r.Declared, declaredValue)
 	}
 	if r.Checked != checked {
 		t.Errorf("Checked = %v, want %v", r.Checked, checked)
@@ -320,18 +304,18 @@ func wantProblem(t *testing.T, r result) {
 // the previous release's reads and writes working, and its tests run.
 func TestReviewerAdditiveMigrationPasses(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0002_add.sql",
 		"ALTER TABLE items ADD COLUMN colour TEXT NOT NULL DEFAULT 'blue';\nCREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT NOT NULL);\n")
 	a.commit("release 2")
-	wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), "compatible", true)
+	wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), true)
 }
 
 // Rule 7 failure: dropping a column the previous release selects breaks it,
 // even though the new release's own code and tests no longer use it.
 func TestReviewerDropColumnFails(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write("internal/store/store.go", storeV2NoNote)
 	a.write("internal/store/store_test.go", storeTestV2NoNote)
 	a.write(defaultMigrations+"/0002_drop.sql", "ALTER TABLE items DROP COLUMN note;\n")
@@ -340,28 +324,29 @@ func TestReviewerDropColumnFails(t *testing.T) {
 	if !r.Checked {
 		t.Errorf("Checked = false; the previous release's tests should have run and failed")
 	}
-	if r.Declared != "compatible" {
-		t.Errorf("Declared = %q, want compatible", r.Declared)
-	}
 }
 
-// Rule 6: the same breaking change declared incompatible in this release (the
-// base declared compatible, so the working tree's label is what counts)
-// passes without running the previous release's tests.
-func TestReviewerDropColumnDeclaredIncompatiblePasses(t *testing.T) {
+func TestReviewerLegacyIncompatibleLabelDoesNotSkipSQLCheck(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
-	a.write("internal/store/store.go", storeV2NoNote)
-	a.write("internal/store/store_test.go", storeTestV2NoNote)
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0002_drop.sql", "ALTER TABLE items DROP COLUMN note;\n")
-	a.write("deploy/apps/app/docker-compose.yml", composeMap("incompatible"))
-	wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), "incompatible", false)
+	a.write("deploy/apps/app/docker-compose.yml", `services:
+  app:
+    image: example.org/app:1
+    labels:
+      vps-scaffold.deploy.migration: incompatible
+`)
+	r := mustCheck(t, a.dir, base, defaultMigrations)
+	wantProblem(t, r)
+	if !r.Checked {
+		t.Error("the legacy Compose label skipped the previous release's tests")
+	}
 }
 
 // Rule 7 failure: renaming a column the previous release inserts into.
 func TestReviewerRenameColumnFails(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0002_rename.sql", "ALTER TABLE items RENAME COLUMN note TO remark;\n")
 	a.commit("release 2")
 	r := mustCheck(t, a.dir, base, defaultMigrations)
@@ -375,9 +360,9 @@ func TestReviewerRenameColumnFails(t *testing.T) {
 // still accepts the previous release's writes.
 func TestReviewerNotNullWithDefaultPasses(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0002_kind.sql", "ALTER TABLE items ADD COLUMN kind TEXT NOT NULL DEFAULT 'plain';\n")
-	wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), "compatible", true)
+	wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), true)
 }
 
 // Rule 7 failure: a new table plus a trigger that refuses the previous
@@ -385,7 +370,7 @@ func TestReviewerNotNullWithDefaultPasses(t *testing.T) {
 // only running its tests can find this.
 func TestReviewerTriggerRefusingOldInsertFails(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0002_owner.sql", `CREATE TABLE owners (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
 CREATE TRIGGER items_need_owner BEFORE INSERT ON items
 BEGIN
@@ -399,11 +384,11 @@ END;
 	}
 }
 
-// Rule 3: no migration since the base, even with code changes, is nothing
-// to check.
+// A legacy fixture with no data declaration or release data test skips
+// compatibility checks when only code changes.
 func TestReviewerNoMigrationSinceBase(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write("internal/store/extra.go", "package store\n\n// Extra is new in release 2.\nconst Extra = 1\n")
 	a.commit("release 2")
 	r := mustCheck(t, a.dir, base, defaultMigrations)
@@ -415,7 +400,7 @@ func TestReviewerNoMigrationSinceBase(t *testing.T) {
 // Rule 3, with the base as HEAD itself and the tree clean.
 func TestReviewerBaseIsHead(t *testing.T) {
 	a := newApp(t)
-	a.release1("internal/store", composeMap("compatible"))
+	a.release1("internal/store")
 	r := mustCheck(t, a.dir, "HEAD", defaultMigrations)
 	if len(r.Problems) != 0 || r.Checked {
 		t.Fatalf("want a pass with Checked false, got %+v", r)
@@ -425,7 +410,7 @@ func TestReviewerBaseIsHead(t *testing.T) {
 // Rule 4: a migration merged at the base that is edited now.
 func TestReviewerEditedOldMigration(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0001_init.sql", migInit+"CREATE INDEX items_name ON items(name);\n")
 	r := mustCheck(t, a.dir, base, defaultMigrations)
 	wantProblem(t, r)
@@ -434,11 +419,24 @@ func TestReviewerEditedOldMigration(t *testing.T) {
 	}
 }
 
+func TestReviewerRejectsMigrationBeforeHistoricalMigration(t *testing.T) {
+	a := newApp(t)
+	a.release1("internal/store")
+	a.write(defaultMigrations+"/0002_extra.sql", "ALTER TABLE items ADD COLUMN extra TEXT;\n")
+	base := a.commit("release 2")
+	const inserted = "0002_adjust.sql"
+	a.write(defaultMigrations+"/"+inserted, "CREATE INDEX items_name ON items(name);\n")
+	r := mustCheck(t, a.dir, base, defaultMigrations)
+	if len(r.Problems) != 1 || !strings.Contains(r.Problems[0], inserted) || r.Checked {
+		t.Fatalf("want %s rejected before running tests, got %+v", inserted, r)
+	}
+}
+
 // Rule 4: a byte-level edit that changes nothing visible (a trailing
 // newline) is still an edit, since Migrate hashes the bytes.
 func TestReviewerWhitespaceEditedOldMigration(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0001_init.sql", migInit+"\n")
 	wantProblem(t, mustCheck(t, a.dir, base, defaultMigrations))
 }
@@ -447,7 +445,7 @@ func TestReviewerWhitespaceEditedOldMigration(t *testing.T) {
 // new one so that the sets differ in both directions.
 func TestReviewerRemovedOldMigration(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.remove(defaultMigrations + "/0001_init.sql")
 	a.write(defaultMigrations+"/0002_init.sql", migInit)
 	a.commit("release 2")
@@ -461,141 +459,15 @@ func TestReviewerRemovedOldMigration(t *testing.T) {
 // Rule 4: a migration renamed (same bytes, new name) is a removal.
 func TestReviewerRenamedOldMigration(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.git("mv", defaultMigrations+"/0001_init.sql", defaultMigrations+"/0001_items.sql")
 	wantProblem(t, mustCheck(t, a.dir, base, defaultMigrations))
-}
-
-// Rule 5: declared none while the app has migrations and adds one.
-func TestReviewerNoneWithMigrations(t *testing.T) {
-	a := newApp(t)
-	base := a.release1("internal/store", composeMap("none"))
-	a.write(defaultMigrations+"/0002_add.sql", "ALTER TABLE items ADD COLUMN colour TEXT;\n")
-	r := mustCheck(t, a.dir, base, defaultMigrations)
-	wantProblem(t, r)
-	if r.Declared != "none" {
-		t.Errorf("Declared = %q, want none", r.Declared)
-	}
-	if r.Checked {
-		t.Errorf("Checked = true; want false")
-	}
-}
-
-// Rule 1: no label anywhere is incompatible, so a breaking change passes
-// unchecked (the scaffold will hold rather than roll back).
-func TestReviewerNoLabelIsIncompatible(t *testing.T) {
-	for name, compose := range map[string]string{
-		"no deploy folder":        "",
-		"compose without a label": composeNoLabel,
-	} {
-		t.Run(name, func(t *testing.T) {
-			a := newApp(t)
-			base := a.release1("internal/store", compose)
-			got, err := declared(a.dir)
-			if err != nil {
-				t.Fatalf("declared: %v", err)
-			}
-			if got != "incompatible" {
-				t.Fatalf("declared = %q, want incompatible", got)
-			}
-			a.write(defaultMigrations+"/0002_drop.sql", "ALTER TABLE items DROP COLUMN note;\n")
-			wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), "incompatible", false)
-		})
-	}
-}
-
-// Rule 1: the label's accepted spellings.
-func TestReviewerLabelForms(t *testing.T) {
-	cases := map[string]struct {
-		compose string
-		want    string
-	}{
-		"map":                   {composeMap("compatible"), "compatible"},
-		"map none":              {composeMap("none"), "none"},
-		"map incompatible":      {composeMap("incompatible"), "incompatible"},
-		"map double quoted":     {composeMap(`"compatible"`), "compatible"},
-		"map single quoted":     {composeMap(`'incompatible'`), "incompatible"},
-		"map quoted key":        {"services:\n  app:\n    labels:\n      \"vps-scaffold.deploy.migration\": \"none\"\n", "none"},
-		"list":                  {composeList("compatible"), "compatible"},
-		"list incompatible":     {composeList("incompatible"), "incompatible"},
-		"list double quoted":    {"services:\n  app:\n    labels:\n      - \"vps-scaffold.deploy.migration=compatible\"\n", "compatible"},
-		"list single quoted":    {"services:\n  app:\n    labels:\n      - 'vps-scaffold.deploy.migration=none'\n", "none"},
-		"among other labels":    {"services:\n  app:\n    labels:\n      a.b: c\n      vps-scaffold.deploy.migration: compatible\n      d.e: f\n", "compatible"},
-		"two services, same":    {"services:\n  app:\n    labels:\n      vps-scaffold.deploy.migration: compatible\n  worker:\n    labels:\n      - vps-scaffold.deploy.migration=compatible\n", "compatible"},
-		"one of two services":   {"services:\n  db:\n    image: x\n  app:\n    labels:\n      vps-scaffold.deploy.migration: incompatible\n", "incompatible"},
-		"labels after the rest": {"services:\n  app:\n    image: x\n    read_only: true\n    labels:\n      vps-scaffold.deploy.migration: none\n", "none"},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			a := newApp(t)
-			a.write("deploy/apps/app/docker-compose.yml", c.compose)
-			got, err := declared(a.dir)
-			if err != nil {
-				t.Fatalf("declared: %v", err)
-			}
-			if got != c.want {
-				t.Fatalf("declared = %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-// Rule 1: an unknown value is a setup error naming the file, from declared
-// and from check alike.
-func TestReviewerUnknownLabelValue(t *testing.T) {
-	for name, compose := range map[string]string{
-		"map":        composeMap("yes"),
-		"list":       composeList("Compatible"),
-		"empty":      composeMap(`""`),
-		"misspelled": composeMap("compatable"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			a := newApp(t)
-			base := a.release1("internal/store", compose)
-			_, err := declared(a.dir)
-			if err == nil {
-				t.Fatal("declared: want a setup error for an unknown value")
-			}
-			if !strings.Contains(err.Error(), "docker-compose.yml") {
-				t.Errorf("declared error %q does not name the file", err)
-			}
-			a.write(defaultMigrations+"/0002_add.sql", "ALTER TABLE items ADD COLUMN colour TEXT;\n")
-			if _, err := check(a.dir, base, defaultMigrations); err == nil {
-				t.Fatal("check: want a setup error for an unknown value")
-			}
-		})
-	}
-}
-
-// Rule 1: services that disagree are a setup error, within one file or
-// across two apps.
-func TestReviewerConflictingLabels(t *testing.T) {
-	t.Run("one file", func(t *testing.T) {
-		a := newApp(t)
-		a.write("deploy/apps/app/docker-compose.yml",
-			"services:\n  app:\n    labels:\n      vps-scaffold.deploy.migration: compatible\n  worker:\n    labels:\n      - vps-scaffold.deploy.migration=incompatible\n")
-		if _, err := declared(a.dir); err == nil {
-			t.Fatal("want a setup error for two services with different values")
-		}
-	})
-	t.Run("two apps", func(t *testing.T) {
-		a := newApp(t)
-		base := a.release1("internal/store", composeMap("compatible"))
-		a.write("deploy/apps/worker/docker-compose.yml", composeMap("none"))
-		if _, err := declared(a.dir); err == nil {
-			t.Fatal("declared: want a setup error for two apps with different values")
-		}
-		a.write(defaultMigrations+"/0002_add.sql", "ALTER TABLE items ADD COLUMN colour TEXT;\n")
-		if _, err := check(a.dir, base, defaultMigrations); err == nil {
-			t.Fatal("check: want a setup error for two apps with different values")
-		}
-	})
 }
 
 // Step 2: a base ref that does not exist is a setup error, not a pass.
 func TestReviewerMissingBaseRef(t *testing.T) {
 	a := newApp(t)
-	a.release1("internal/store", composeMap("compatible"))
+	a.release1("internal/store")
 	a.write(defaultMigrations+"/0002_add.sql", "ALTER TABLE items ADD COLUMN colour TEXT;\n")
 	for _, ref := range []string{"origin/main", "no-such-branch", "0123456789abcdef0123456789abcdef01234567", ""} {
 		t.Run(fmt.Sprintf("%q", ref), func(t *testing.T) {
@@ -616,7 +488,7 @@ func TestReviewerWorkingTreeUnchanged(t *testing.T) {
 	for name, mig := range cases {
 		t.Run(name, func(t *testing.T) {
 			a := newApp(t)
-			base := a.release1("internal/store", composeMap("compatible"))
+			base := a.release1("internal/store")
 			a.write(defaultMigrations+"/0002_change.sql", mig)
 			a.write("internal/store/store.go", storeV1+"\n// Release 2 edits this file without committing.\n")
 			statusBefore := a.git("status", "--porcelain=v1", "--ignored", "--untracked-files=all")
@@ -687,7 +559,6 @@ func snapshot(t *testing.T, dir string) string {
 func TestReviewerBaseWithoutMigrations(t *testing.T) {
 	a := newApp(t)
 	a.write("main.go", "package main\n\nfunc main() {}\n")
-	a.write("deploy/apps/app/docker-compose.yml", composeMap("compatible"))
 	base := a.commit("release 1")
 	a.write("internal/store/store.go", storeV1)
 	a.write("internal/store/store_test.go", storeTestV1)
@@ -703,7 +574,7 @@ func TestReviewerBaseWithoutMigrations(t *testing.T) {
 // "nothing to check".
 func TestReviewerCustomMigrationsFolder(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("db", composeMap("compatible"))
+	base := a.release1("db")
 	a.write("db/migrations/0002_drop.sql", "ALTER TABLE items DROP COLUMN note;\n")
 	r := mustCheck(t, a.dir, base, "db/migrations")
 	wantProblem(t, r)
@@ -716,11 +587,11 @@ func TestReviewerCustomMigrationsFolder(t *testing.T) {
 // -mod=vendor and GOWORK=off, so neither leaks in from the caller.
 func TestReviewerCallerGoEnvIgnored(t *testing.T) {
 	a := newApp(t)
-	base := a.release1("internal/store", composeMap("compatible"))
+	base := a.release1("internal/store")
 	a.write(defaultMigrations+"/0002_add.sql", "ALTER TABLE items ADD COLUMN colour TEXT;\n")
 	t.Setenv("GOFLAGS", "-mod=vendor")
 	t.Setenv("GOWORK", filepath.Join(t.TempDir(), "missing", "go.work"))
-	wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), "compatible", true)
+	wantPass(t, mustCheck(t, a.dir, base, defaultMigrations), true)
 }
 
 // Rule 7: a previous release that does not build is a failure, not a pass.
@@ -732,10 +603,25 @@ func TestReviewerPreviousReleaseDoesNotBuild(t *testing.T) {
 	a.write("internal/store/store_test.go", storeTestV1)
 	a.write("internal/store/broken_test.go", "package store\n\nvar _ = undefinedThing\n")
 	a.write(defaultMigrations+"/0001_init.sql", migInit)
-	a.write("deploy/apps/app/docker-compose.yml", composeMap("compatible"))
 	base := a.commit("release 1, which does not build its tests")
 	a.remove("internal/store/broken_test.go")
 	a.write(defaultMigrations+"/0002_add.sql", "ALTER TABLE items ADD COLUMN colour TEXT;\n")
 	r := mustCheck(t, a.dir, base, defaultMigrations)
 	wantProblem(t, r)
+	if !r.Checked {
+		t.Error("the previous release's tests were not run")
+	}
+}
+
+func TestNewDestructiveMigrationNeedsTargets(t *testing.T) {
+	a := newApp(t)
+	base := a.release1("internal/store")
+	a.write(defaultMigrations+"/0002_update.sql", "-- destroys-data: update labels\nUPDATE items SET note='new' WHERE note='historic';\n")
+	r := mustCheck(t, a.dir, base, defaultMigrations)
+	if len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "changes-data") || r.Checked {
+		t.Fatalf("missing target: %+v", r)
+	}
+	// Once merged, historical SQL stays untouched and grants no target.
+	historic := a.commit("old data change")
+	wantPass(t, mustCheck(t, a.dir, historic, defaultMigrations), false)
 }

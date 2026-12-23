@@ -2,14 +2,13 @@ package testkit
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -43,9 +42,6 @@ type MigrationOptions struct {
 
 var (
 	migrationFile = regexp.MustCompile(`^\d{4}_[a-z0-9_]+\.sql$`)
-	// destroysMarker is the line a migration that destroys data carries:
-	//	-- destroys-data: the old season's requests are no longer needed
-	destroysMarker = regexp.MustCompile(`^\s*--\s*destroys-data:\s*(\S.*)$`)
 	// provisionalInSQL is a provisional marker inside a migration, which can
 	// never be removed once the migration has merged.
 	provisionalInSQL = regexp.MustCompile(`(?:^|[\s#/*<!-])provisional:`)
@@ -71,13 +67,18 @@ var (
 //
 //	-- destroys-data: <the reason>
 //
-// and the decisions log (Decisions) has a line naming it. An unattended
-// build writes the decision as hard to undo:
+// and the decisions log (Decisions) has a line naming it. A migration
+// that also declares changes-data targets can change only the named
+// pre-migration columns; table.* is required to remove rows or a table.
+// Its decisions log reason must match the SQL reason. Historical migrations
+// with only a destroys-data marker still use the original decision check.
+// An unattended build writes the decision as hard to undo:
 //
 //	provisional: HARD: destroys-data: 0007_new_season.sql: <the reason>
 //
-// so kitlint warns, the publish job refuses and the declaration lists it,
-// until a person confirms it by removing "provisional: HARD: ". The marker
+// Testkit accepts the provisional decision so the author can test it.
+// Kitlint warns and publication remains held until a person confirms it
+// by removing "provisional: HARD: ". The marker
 // is in the log, not the migration, because a merged migration can never be
 // edited.
 func Migrations(t *testing.T, fsys fs.FS, o MigrationOptions) {
@@ -147,6 +148,10 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 		return
 	}
 	for _, tb := range pre {
+		if tb.readErr != nil {
+			t.Errorf("migrations: %s: reading seeded table %s: %v", next, tb.name, tb.readErr)
+			return
+		}
 		if tb.rows == 0 {
 			t.Errorf("migrations: %s: testkit could not add a row to %s before it, so the check cannot see what the migration does to it; add rows for %s in MigrationOptions.Seed", next, tb.name, tb.name)
 			return
@@ -161,7 +166,27 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 		t.Errorf("migrations: %s: reading the rows after it ran: %v", next, err)
 		return
 	}
-	losses := compareTables(pre, post)
+	for _, tb := range post {
+		if tb.readErr != nil {
+			t.Errorf("migrations: %s: reading migrated table %s: %v", next, tb.name, tb.readErr)
+			return
+		}
+	}
+	change, err := sqlitex.ParseMigrationChanges(next, files[next])
+	if err != nil {
+		t.Errorf("migrations: %s: %v", next, err)
+		return
+	}
+	targets := make(map[string]bool, len(change.Targets))
+	for _, target := range change.Targets {
+		table, column, _ := strings.Cut(target, ".")
+		if st := pre[table]; st == nil || (column != "*" && !slices.Contains(st.columns, column)) {
+			t.Errorf("migrations: %s: changes-data target %s was not present before the migration", next, target)
+			return
+		}
+		targets[target] = true
+	}
+	losses := compareTables(pre, post, nil)
 	src := string(files[next])
 	if provisionalInSQL.MatchString(src) {
 		for _, line := range strings.Split(src, "\n") {
@@ -171,75 +196,31 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 			}
 		}
 	}
-	if len(losses) == 0 {
+	// A scoped change can affect real rows missing from the seed.
+	if len(losses) == 0 && len(targets) == 0 {
 		return
 	}
-	reason := markerReason(src)
+	reason := change.Reason
 	if reason == "" {
 		t.Errorf("migrations: %s: destroys existing data: %s. If the migration is meant to do this, add the line \"-- destroys-data: <the reason>\" to it, and the line \"provisional: HARD: destroys-data: %s: <the reason>\" to the decisions log, so that a person confirms it before the app is published. If the app has never been deployed, change the migration that made the table instead.", next, strings.Join(losses, "; "), next)
 		return
 	}
+	if len(targets) > 0 {
+		if outside := compareTables(pre, post, targets); len(outside) > 0 {
+			t.Errorf("migrations: %s: destroys existing data outside changes-data targets: %s", next, strings.Join(outside, "; "))
+			return
+		}
+	}
 	decision, err := findDecision(o.Decisions, next)
 	if err != nil {
-		t.Errorf("migrations: %s: destroys existing data (%s) and carries the destroys-data marker, but %v", next, strings.Join(losses, "; "), err)
+		t.Errorf("migrations: %s: the marker says this destroys existing data, but %v", next, err)
+		return
+	}
+	if len(targets) > 0 && strings.TrimSpace(decisionRe.FindStringSubmatch(decision)[3]) != strings.TrimSpace(reason) {
+		t.Errorf("migrations: %s: the hard destroys-data decision reason does not match the SQL marker", next)
 		return
 	}
 	t.Logf("migrations: %s destroys existing data, as its marker says (%s): %s. The decisions log reads: %s", next, reason, strings.Join(losses, "; "), decision)
-}
-
-// markerReason returns the reason on the migration's destroys-data line,
-// or "" when it has none. Only a line that starts outside any string
-// literal or block comment counts, so a marker cannot be smuggled in as
-// data.
-func markerReason(src string) string {
-	for _, line := range commentLines(src) {
-		if m := destroysMarker.FindStringSubmatch(line); m != nil {
-			if r := strings.TrimSpace(m[1]); r != "" {
-				return r
-			}
-		}
-	}
-	return ""
-}
-
-// commentLines returns the lines of src that begin outside a string
-// literal, a quoted identifier and a block comment.
-func commentLines(src string) []string {
-	var out []string
-	var quote byte // ' or " while inside one
-	block := false
-	lines := strings.Split(src, "\n")
-	for _, line := range lines {
-		if quote == 0 && !block {
-			out = append(out, line)
-		}
-		for i := 0; i < len(line); i++ {
-			c := line[i]
-			switch {
-			case block:
-				if c == '*' && i+1 < len(line) && line[i+1] == '/' {
-					block = false
-					i++
-				}
-			case quote != 0:
-				if c == quote {
-					if i+1 < len(line) && line[i+1] == quote {
-						i++
-					} else {
-						quote = 0
-					}
-				}
-			case c == '-' && i+1 < len(line) && line[i+1] == '-':
-				i = len(line) // the rest of the line is a comment
-			case c == '/' && i+1 < len(line) && line[i+1] == '*':
-				block = true
-				i++
-			case c == '\'' || c == '"':
-				quote = c
-			}
-		}
-	}
-	return out
 }
 
 // findDecision returns the decisions log's line naming the migration.
@@ -271,55 +252,35 @@ type tableState struct {
 	rows    int64
 	columns []string
 	nonNull map[string]int64
-	// prints holds, for each column, a fingerprint of its values, so a
-	// renamed column or table is recognised by what it holds.
-	prints  map[string]string
+	// Counts locate columns by their values, including after a rename.
+	// Compare whole rows too. A declared key can be nullable or added later.
+	values  map[string]map[string]int
+	keys    map[string]int
+	primary map[string]bool
+	tuples  [][]string
 	readErr error
 }
 
-// userTables lists the ordinary tables: not SQLite's own, not the kit's
-// migration record, not virtual tables or their shadow tables.
+// SQLite knows which tables are virtual or shadow tables. A shared
+// prefix alone says nothing about who owns an ordinary app table.
 func userTables(ctx context.Context, db *sql.DB) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'table' ORDER BY name`)
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_list
+		WHERE "schema" = 'main' AND type = 'table'
+		  AND name NOT GLOB 'sqlite_*' AND name <> 'kit_migrations'
+		ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
-	type tb struct{ name, sql string }
-	var all []tb
+	defer rows.Close()
+	var tables []string
 	for rows.Next() {
-		var x tb
-		if err := rows.Scan(&x.name, &x.sql); err != nil {
-			rows.Close()
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		all = append(all, x)
+		tables = append(tables, name)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	var virtual []string
-	for _, x := range all {
-		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(x.sql)), "CREATE VIRTUAL TABLE") {
-			virtual = append(virtual, x.name)
-		}
-	}
-	var out []string
-	for _, x := range all {
-		if strings.HasPrefix(x.name, "sqlite_") || x.name == "kit_migrations" {
-			continue
-		}
-		skip := false
-		for _, v := range virtual {
-			if x.name == v || strings.HasPrefix(x.name, v+"_") {
-				skip = true
-			}
-		}
-		if !skip {
-			out = append(out, x.name)
-		}
-	}
-	return out, nil
+	return tables, rows.Err()
 }
 
 type column struct {
@@ -356,114 +317,104 @@ func snapshotTables(ctx context.Context, db *sql.DB) (map[string]*tableState, er
 	}
 	out := map[string]*tableState{}
 	for _, n := range names {
-		st := &tableState{name: n, nonNull: map[string]int64{}, prints: map[string]string{}}
+		st := &tableState{name: n, nonNull: map[string]int64{}, values: map[string]map[string]int{}}
 		out[n] = st
 		cols, err := tableColumns(ctx, db, n)
 		if err != nil {
 			st.readErr = err
 			continue
 		}
-		var sel []string
 		for _, c := range cols {
-			if c.hidden == 1 { // a virtual table's hidden column
-				continue
-			}
-			st.columns = append(st.columns, c.name)
-			sel = append(sel, "count("+quoteIdent(c.name)+")")
-		}
-		q := "SELECT count(*)"
-		if len(sel) > 0 {
-			q += ", " + strings.Join(sel, ", ")
-		}
-		dest := make([]any, 1+len(st.columns))
-		vals := make([]int64, len(dest))
-		for i := range dest {
-			dest[i] = &vals[i]
-		}
-		if err := db.QueryRowContext(ctx, q+" FROM "+quoteIdent(n)).Scan(dest...); err != nil {
-			st.readErr = err
-			continue
-		}
-		st.rows = vals[0]
-		for i, c := range st.columns {
-			st.nonNull[c] = vals[i+1]
-		}
-		st.readErr = readAll(ctx, db, n)
-		for _, c := range st.columns {
-			if st.readErr == nil {
-				st.prints[c], st.readErr = fingerprint(ctx, db, n, c)
+			if c.hidden != 1 {
+				st.columns = append(st.columns, c.name)
 			}
 		}
+		st.readErr = st.readValues(ctx, db, cols)
 	}
 	return out, nil
 }
 
-// fingerprint hashes the column's values, in order.
-func fingerprint(ctx context.Context, db *sql.DB, table, col string) (string, error) {
-	rows, err := db.QueryContext(ctx, "SELECT quote("+quoteIdent(col)+") FROM "+quoteIdent(table)+" ORDER BY 1")
+// readValues records every cell, including NULL, and the primary keys. Type
+// tags distinguish SQLite storage classes, and hex preserves embedded NULs.
+func (st *tableState) readValues(ctx context.Context, db *sql.DB, cols []column) error {
+	var selected []string
+	var primary []column
+	for _, c := range cols {
+		if c.pk > 0 {
+			primary = append(primary, c)
+		}
+	}
+	sort.Slice(primary, func(i, j int) bool { return primary[i].pk < primary[j].pk })
+	names := append([]string(nil), st.columns...)
+	st.primary = make(map[string]bool, len(primary))
+	st.keys = map[string]int{}
+	for _, c := range primary {
+		names = append(names, c.name)
+		st.primary[c.name] = true
+	}
+	for _, c := range names {
+		q := quoteIdent(c)
+		selected = append(selected, "CASE typeof("+q+") WHEN 'null' THEN '' WHEN 'text' THEN 't:'||hex("+q+
+			") WHEN 'blob' THEN 'b:'||hex("+q+") WHEN 'real' THEN 'r:'||printf('%!.26g', "+q+") ELSE 'i:'||quote("+q+") END")
+	}
+	rows, err := db.QueryContext(ctx, "SELECT "+strings.Join(selected, ", ")+" FROM "+quoteIdent(st.name))
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer rows.Close()
-	h := sha256.New()
-	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return "", err
-		}
-		h.Write([]byte(v))
-		h.Write([]byte{0})
+	vals := make([]string, len(names))
+	dest := make([]any, len(names))
+	for i := range vals {
+		dest[i] = &vals[i]
 	}
-	return hex.EncodeToString(h.Sum(nil)), rows.Err()
-}
-
-// holdsAll reports whether every non-empty column of b has a column in a
-// with the same values.
-func holdsAll(a, b *tableState) bool {
-	for _, c := range b.columns {
-		if b.nonNull[c] == 0 {
-			continue
+	for _, c := range st.columns {
+		st.values[c] = map[string]int{}
+	}
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return err
 		}
-		found := false
-		for _, ac := range a.columns {
-			if a.prints[ac] == b.prints[c] {
-				found = true
-				break
+		st.rows++
+		st.tuples = append(st.tuples, slices.Clone(vals[:len(st.columns)]))
+		key := strings.Join(vals[len(st.columns):], "|")
+		if len(primary) > 0 {
+			st.keys[key]++
+		}
+		for i, c := range st.columns {
+			st.values[c][vals[i]]++
+			if vals[i] != "" {
+				st.nonNull[c]++
 			}
 		}
-		if !found {
+	}
+	return rows.Err()
+}
+
+func preservesValues(after, before map[string]int) bool {
+	for value, count := range before {
+		if after[value] < count {
 			return false
 		}
 	}
 	return true
 }
 
-// readAll reads every row of the table, every column.
-func readAll(ctx context.Context, db *sql.DB, table string) error {
-	rows, err := db.QueryContext(ctx, "SELECT * FROM "+quoteIdent(table))
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
-		return err
-	}
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
-	}
-	for rows.Next() {
-		if err := rows.Scan(ptrs...); err != nil {
-			return err
+// Compare complete rows on the retained columns. Encoded cells never
+// contain '|'. Counts preserve duplicate rows even without a primary key.
+func projectedRows(rows [][]string, columns []int) map[string]int {
+	counts := make(map[string]int, len(rows))
+	values := make([]string, len(columns))
+	for _, row := range rows {
+		for i, column := range columns {
+			values[i] = row[column]
 		}
+		counts[strings.Join(values, "|")]++
 	}
-	return rows.Err()
+	return counts
 }
 
 // compareTables lists what the migration lost.
-func compareTables(pre, post map[string]*tableState) []string {
+func compareTables(pre, post map[string]*tableState, targets map[string]bool) []string {
 	var losses []string
 	var names []string
 	for n := range pre {
@@ -473,6 +424,9 @@ func compareTables(pre, post map[string]*tableState) []string {
 	renamedTo := map[string]bool{}
 	for _, n := range names {
 		b := pre[n]
+		if targets[n+".*"] {
+			continue
+		}
 		a, ok := post[n]
 		if !ok {
 			// A rename: a table that is new holds every row and value.
@@ -486,7 +440,7 @@ func compareTables(pre, post map[string]*tableState) []string {
 				if _, existed := pre[m]; existed || renamedTo[m] {
 					continue
 				}
-				if post[m].readErr == nil && post[m].rows >= b.rows && holdsAll(post[m], b) {
+				if post[m].readErr == nil && post[m].rows >= b.rows && len(compareTableValues(b, post[m], targets)) == 0 {
 					found = m
 					break
 				}
@@ -508,33 +462,64 @@ func compareTables(pre, post map[string]*tableState) []string {
 			losses = append(losses, fmt.Sprintf("%s held %d rows and now holds %d", n, b.rows, a.rows))
 			continue
 		}
-		after := map[string]bool{}
-		for _, c := range a.columns {
-			after[c] = true
+		losses = append(losses, compareTableValues(b, a, targets)...)
+	}
+	return losses
+}
+
+func compareTableValues(before, after *tableState, targets map[string]bool) []string {
+	var losses []string
+	if !preservesValues(after.keys, before.keys) {
+		losses = append(losses, fmt.Sprintf("the table %s no longer preserves its existing primary keys", before.name))
+	}
+	var oldColumns, newColumns, removed []int
+	var names []string
+	used := make([]bool, len(after.columns))
+	for i, c := range before.columns {
+		j := slices.Index(after.columns, c)
+		if j >= 0 {
+			used[j] = true
 		}
-		before := map[string]bool{}
-		for _, c := range b.columns {
-			before[c] = true
+		if targets[before.name+"."+c] && !before.primary[c] {
+			continue
 		}
-		usedNew := map[string]bool{}
-		for _, c := range b.columns {
-			if after[c] {
-				if a.nonNull[c] < b.nonNull[c] {
-					losses = append(losses, fmt.Sprintf("the column %s.%s held %d values and now holds %d", n, c, b.nonNull[c], a.nonNull[c]))
-				}
+		names = append(names, before.name+"."+c)
+		if j < 0 {
+			removed = append(removed, i)
+			continue
+		}
+		oldColumns = append(oldColumns, i)
+		newColumns = append(newColumns, j)
+		if after.nonNull[c] < before.nonNull[c] {
+			losses = append(losses, fmt.Sprintf("the column %s.%s held %d values and now holds %d", before.name, c, before.nonNull[c], after.nonNull[c]))
+		} else if !preservesValues(after.values[c], before.values[c]) {
+			losses = append(losses, fmt.Sprintf("the column %s.%s no longer preserves its existing values", before.name, c))
+		}
+	}
+	if len(losses) == 0 && !preservesValues(projectedRows(after.tuples, newColumns), projectedRows(before.tuples, oldColumns)) {
+		losses = append(losses, fmt.Sprintf("the table %s no longer preserves its existing row tuples (%s)", before.name, strings.Join(names, ", ")))
+	}
+	// Try renames against the rows already matched. Two columns can have
+	// the same counts but assign their values to different records.
+	for _, i := range removed {
+		c := before.columns[i]
+		oldColumns = append(oldColumns, i)
+		want := projectedRows(before.tuples, oldColumns)
+		found := false
+		for j, next := range after.columns {
+			if used[j] || !preservesValues(after.values[next], before.values[c]) {
 				continue
 			}
-			// A rename: a new column holds the same values.
-			renamed := false
-			for _, nc := range a.columns {
-				if !before[nc] && !usedNew[nc] && a.prints[nc] == b.prints[c] {
-					usedNew[nc], renamed = true, true
-					break
-				}
+			columns := append(newColumns, j)
+			if preservesValues(projectedRows(after.tuples, columns), want) {
+				newColumns = columns
+				found, used[j] = true, true
+				break
 			}
-			if !renamed && b.nonNull[c] > 0 {
-				losses = append(losses, fmt.Sprintf("the column %s.%s, which held %d values, is gone", n, c, b.nonNull[c]))
-			}
+		}
+		if !found {
+			oldColumns = oldColumns[:len(oldColumns)-1]
+			losses = append(losses, fmt.Sprintf("the column %s.%s, which held %d values, is gone", before.name, c, before.nonNull[c]))
 		}
 	}
 	return losses

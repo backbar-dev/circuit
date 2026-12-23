@@ -91,6 +91,145 @@ func migCases() map[string]migCase {
 			files: with(map[string]string{"0002_blank_body.sql": "UPDATE notes SET body = NULL;\n"}),
 			fail:  true, want: []string{"migrations: 0002_blank_body.sql:", "body"},
 		},
+		"rewrite-value": {
+			files: with(map[string]string{"0002_rewrite.sql": "UPDATE notes SET body = 'replaced';"}),
+			fail:  true, want: []string{"destroys existing data", "notes.body"},
+		},
+		"rewrite-and-add-row": {
+			files: with(map[string]string{"0002_rewrite.sql": `INSERT INTO notes(person_id, title, body)
+SELECT person_id, title, body FROM notes ORDER BY id LIMIT 1;
+UPDATE notes SET body = 'replaced' WHERE id = (SELECT min(id) FROM notes);`}),
+			fail: true, want: []string{"destroys existing data", "notes.body"},
+		},
+		"swap-existing-values": {
+			files: with(map[string]string{"0002_swap.sql": `WITH originals AS MATERIALIZED (
+SELECT id, body FROM notes ORDER BY id LIMIT 2
+)
+UPDATE notes SET body = (SELECT body FROM originals WHERE id != notes.id)
+WHERE id IN (SELECT id FROM originals);`}),
+			fail: true, want: []string{"destroys existing data", "notes.body"},
+		},
+		"declared-rewrite-needs-decision-even-without-a-seed-match": {
+			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace legacy wording
+-- changes-data: notes.body
+UPDATE notes SET body = 'new' WHERE body = 'old wording before 2003';`}),
+			fail: true, want: []string{"decisions log"},
+		},
+		"declared-value-rewrite": {
+			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace old note bodies
+-- changes-data: notes.body
+UPDATE notes SET body = 'replaced';`}),
+			decisions: "provisional: HARD: destroys-data: 0002_rewrite.sql: replace old note bodies",
+		},
+		"declared-rewrite-also-changes-title": {
+			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace old note bodies
+-- changes-data: notes.body
+UPDATE notes SET body = 'replaced', title = 'unintended';`}),
+			decisions: "destroys-data: 0002_rewrite.sql: replace old note bodies",
+			fail:      true, want: []string{"outside changes-data targets", "notes.title"},
+		},
+		"declared-column-cannot-replace-rows": {
+			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace old note bodies
+-- changes-data: notes.body
+UPDATE notes SET id = id + 1000, body = 'replaced';`}),
+			decisions: "destroys-data: 0002_rewrite.sql: replace old note bodies",
+			fail:      true, want: []string{"outside changes-data targets", "existing primary keys"},
+		},
+		"declared-table-removal": {
+			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: remove the note table
+-- changes-data: notes.*
+DROP TABLE notes;`}),
+			decisions: "destroys-data: 0002_rewrite.sql: remove the note table",
+		},
+		"declared-value-without-decision": {
+			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace old note bodies
+-- changes-data: notes.body
+UPDATE notes SET body = 'replaced';`}),
+			fail: true, want: []string{"destroys existing data", "decisions log"},
+		},
+		"declared-value-with-different-reason": {
+			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace old note bodies
+-- changes-data: notes.body
+UPDATE notes SET body = 'replaced';`}),
+			decisions: "destroys-data: 0002_rewrite.sql: a different reason",
+			fail:      true, want: []string{"reason does not match the SQL marker"},
+		},
+		"declared-keyless-rewrite-preserves-other-cells": {
+			files: map[string]string{
+				"0001_init.sql": "CREATE TABLE pairs (label TEXT, side TEXT, value TEXT); INSERT INTO pairs VALUES ('x', 'left', 'old'), ('y', 'right', 'old');",
+				"0002_rewrite.sql": `-- destroys-data: replace old values
+-- changes-data: pairs.value
+UPDATE pairs SET value = 'new', side = CASE label WHEN 'x' THEN 'right' ELSE 'left' END WHERE label IN ('x', 'y');`,
+			},
+			decisions: "destroys-data: 0002_rewrite.sql: replace old values",
+			fail:      true, want: []string{"outside changes-data targets", "row tuples"},
+		},
+		"swap-keyless-values": {
+			files: map[string]string{
+				"0001_init.sql": "CREATE TABLE pairs (label TEXT, value TEXT); INSERT INTO pairs VALUES ('x', 'left'), ('y', 'right');",
+				"0002_swap.sql": "UPDATE pairs SET value = CASE label WHEN 'x' THEN 'right' ELSE 'left' END WHERE label IN ('x', 'y');",
+			},
+			fail: true, want: []string{"destroys existing data", "pairs", "row tuples"},
+		},
+		"swap-values-with-null-primary-keys": {
+			files: map[string]string{
+				"0001_init.sql": "CREATE TABLE pairs (k TEXT PRIMARY KEY, label TEXT NOT NULL, value TEXT NOT NULL);",
+				"0002_swap.sql": `UPDATE pairs SET value = CASE label WHEN 'x' THEN 'right' ELSE 'left' END
+WHERE k IS NULL AND label IN ('x', 'y');`,
+			},
+			opts: func(t *testing.T, o *testkit.MigrationOptions) {
+				o.Seed = func(t *testing.T, db *sql.DB, applied []string, next string) {
+					if next != "0002_swap.sql" {
+						return
+					}
+					if _, err := db.Exec(`INSERT INTO pairs VALUES (NULL, 'x', 'left'), (NULL, 'y', 'right')`); err != nil {
+						t.Fatalf("seed: %v", err)
+					}
+				}
+			},
+			fail: true, want: []string{"destroys existing data", "pairs", "row tuples"},
+		},
+		"reorder-and-rename-equal-value-sets": {
+			files: map[string]string{
+				"0001_init.sql": `CREATE TABLE pairs (id INTEGER PRIMARY KEY CHECK(id IN (100,200)), left_old TEXT, right_old TEXT);
+INSERT INTO pairs VALUES (100, 'a', 'b'), (200, 'b', 'a');`,
+				"0002_rebuild.sql": `CREATE TABLE pairs_new (id INTEGER PRIMARY KEY, right_new TEXT, left_new TEXT);
+INSERT INTO pairs_new SELECT id, right_old, left_old FROM pairs;
+DROP TABLE pairs;
+ALTER TABLE pairs_new RENAME TO pairs;`,
+			},
+		},
+		"keyless-rebuild-adds-primary-key": {
+			files: map[string]string{
+				"0001_init.sql": `CREATE TABLE items (id INTEGER NOT NULL UNIQUE, label TEXT NOT NULL);
+INSERT INTO items VALUES (7, 'first'), (42, 'second');`,
+				"0002_rebuild.sql": `CREATE TABLE items_new (id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+INSERT INTO items_new (id, label) SELECT id, label FROM items;
+DROP TABLE items;
+ALTER TABLE items_new RENAME TO items;`,
+			},
+		},
+		"undeclared-null-backfill": {
+			files: map[string]string{
+				"0001_init.sql": "CREATE TABLE orders (id INTEGER PRIMARY KEY, reviewed_at TEXT); INSERT INTO orders VALUES (1, NULL);",
+				"0002_fill.sql": "UPDATE orders SET reviewed_at='2026-01-01' WHERE reviewed_at IS NULL;",
+			},
+			fail: true, want: []string{"destroys existing data", "orders.reviewed_at"},
+		},
+		"keyless-rename-and-add": {
+			files: map[string]string{
+				"0001_init.sql": "CREATE TABLE pairs (label TEXT, value TEXT); INSERT INTO pairs VALUES ('x', NULL), ('x', 'left'), ('y', 'right');",
+				"0002_more.sql": `ALTER TABLE pairs RENAME COLUMN value TO side;
+ALTER TABLE pairs RENAME TO renamed;
+ALTER TABLE renamed ADD COLUMN present INTEGER DEFAULT 1;
+INSERT INTO renamed(label, side) VALUES ('z', 'new');`,
+			},
+		},
+		"rename-and-add-row": {
+			files: with(map[string]string{"0002_more.sql": `ALTER TABLE notes RENAME COLUMN body TO text;
+ALTER TABLE notes RENAME TO memos;
+INSERT INTO memos(person_id, title, text) SELECT person_id, title, text FROM memos LIMIT 1;`}),
+		},
 		// Rule 5: a table that is gone with no new table holding its rows is a loss.
 		"drop-table": {
 			files: with(map[string]string{"0002_drop_notes.sql": "DROP TABLE notes;\n"}),
@@ -186,6 +325,15 @@ CREATE VIRTUAL TABLE notes_fts USING fts5(body);
 `,
 				"0002_more.sql": "ALTER TABLE events ADD COLUMN at TEXT;\n",
 			},
+		},
+		"fts-prefix-does-not-hide-ordinary-table": {
+			files: map[string]string{
+				"0001_init.sql": `CREATE VIRTUAL TABLE search USING fts5(body);
+CREATE TABLE search_history (id INTEGER PRIMARY KEY, query TEXT NOT NULL);
+INSERT INTO search_history(query) VALUES ('water pump');`,
+				"0002_clear.sql": "DELETE FROM search_history;",
+			},
+			fail: true, want: []string{"migrations: 0002_clear.sql:", "destroys existing data", "search_history"},
 		},
 		// Rule 2: a table that still has no rows after seeding fails, naming the table.
 		"unseedable-table": {

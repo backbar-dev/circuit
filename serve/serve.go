@@ -28,6 +28,7 @@ import (
 	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/proxyaddr"
 	"github.com/backbar-dev/circuit/internal/removed"
+	"github.com/backbar-dev/circuit/lifecycle"
 	"github.com/backbar-dev/circuit/release"
 )
 
@@ -210,7 +211,12 @@ const ReadyPath = "/readyz"
 // the request log, and /readyz.
 func handler(log *slog.Logger, p *probe, app http.Handler) http.Handler {
 	rel := release.Current()
+	private := lifecycle.PrivateCheck()
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if private && (r.URL.Path != ReadyPath || r.Method != http.MethodGet) {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == ReadyPath {
 			p.ServeHTTP(w, r)
 			return
@@ -240,6 +246,9 @@ func handler(log *slog.Logger, p *probe, app http.Handler) http.Handler {
 //
 // Timeouts are set so a slow client cannot hold a connection open.
 func RunWith(ctx context.Context, o Options) error {
+	if lifecycle.PrivateCheck() && o.Ready == nil {
+		return errors.New("serve: a private check requires a readiness check")
+	}
 	if err := removed.Check(); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}

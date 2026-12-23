@@ -135,6 +135,38 @@ func TestTheFirstRealRequestActivates(t *testing.T) {
 	}
 }
 
+func TestPrivateCheckStaysReadyWithoutStartingWork(t *testing.T) {
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	l := New(Options{Log: quiet(), ActivateAfter: 30 * time.Millisecond})
+	var ran atomic.Bool
+	l.OnActive("job", func(context.Context) error {
+		ran.Store(true)
+		return nil
+	})
+
+	l.Started()
+	if l.State() != Ready || l.Ready(context.Background()) != nil {
+		t.Fatalf("private check should be ready: state %s", l.State())
+	}
+	if l.timer != nil {
+		t.Fatal("private check armed the activate-after timer")
+	}
+	if l.Activate() {
+		t.Fatal("private check activated directly")
+	}
+	h := l.Track(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	if l.State() != Ready || ran.Load() {
+		t.Fatalf("traffic activated private check: state %s, work ran %v", l.State(), ran.Load())
+	}
+	if err := l.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if l.State() != Stopped || ran.Load() {
+		t.Fatalf("private check did not stop cleanly: state %s, work ran %v", l.State(), ran.Load())
+	}
+}
+
 func TestAnAppNobodyVisitsActivatesAfterTheDelay(t *testing.T) {
 	l := New(Options{Log: quiet(), ActivateAfter: 30 * time.Millisecond})
 	l.Started()

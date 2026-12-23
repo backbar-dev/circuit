@@ -116,13 +116,43 @@ a missing check fails the pull request rather than the next weekly run.
 
 ## kitcompat
 
-An app that declares `vps-scaffold.deploy.migration: compatible` promises
-that the previous release still works on the data this release's migrations
-leave, because a server rolls a failed deploy back to the previous image.
-kitcompat runs the previous release's own tests with this release's
-migrations, on every pull request, and fails when they fail. A release that
-declares `incompatible` is not run, and the server holds its failed deploy
-for a person instead.
+The app author keeps numbered migrations immutable, generates a readable
+`deploy/data.json` definition from the app's schema, allowed values and
+migrations, and maintains `internal/store/release_data_test.go` with
+`TestReleaseData` for representative existing records and state changes.
+Update the fixture when the business meaning of existing records changes.
+
+For intentional data changes, put `-- destroys-data: <reason>` in the new
+migration and add a separate `-- changes-data: table.column` line for each
+target. Use names from before the migration and `table.*` for row or table
+removal or primary-key changes. Record the same reason and migration name in
+the decisions log. A `provisional: HARD:` entry can be tested and blocks
+publication until confirmed. Leave merged files unchanged and name new
+ones to sort after the last merged file.
+
+`kitcompat` rejects a new reason without a target. When migrations are added
+to an existing migration folder, it runs the previous app's own suite with
+the candidate migrations and decision log, keeping the previous app's
+original tests and fixtures.
+
+For an existing store with a data definition or fixture in either version,
+a Go test overlay supplies the candidate `TestReleaseData` scenario for
+four opens of one disposable database. The previous release seeds it, the
+candidate updates it, the previous release reads and writes it, and the
+candidate reopens it. The scenario must compile on both releases and pass
+every step. The runner checks the opening version's allowed values when its
+definition supplies them. This also runs when SQL is unchanged or the
+candidate removes both artifacts. The candidate still needs a scenario as
+long as the trial applies. A first installation with no prior migrations,
+definition or fixture has no rollback trial.
+
+To retire data, ship its replacement while the previous version can still
+read and write what it needs. Move readers and writers to the replacement
+before removing the old data in a later release. Exercise seed and rollback
+writes at each stage, including code-only stages. Keep the definition and
+scenario from the first release so the next candidate can rehearse against it.
+
+The local Go tests provide build and CI evidence.
 
 ## kitgate
 
