@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,30 +39,39 @@ func TestAppWorkflowNamesWellFormedKitVersions(t *testing.T) {
 	}
 }
 
-// The mutation job in app-ci.yml runs only when the caller asks for it and
-// only on a pull request, and it can read the repository and nothing else.
-func TestAppWorkflowMutationIsOptInAndReadOnly(t *testing.T) {
+type appWorkflow struct {
+	On struct {
+		WorkflowCall struct {
+			Inputs map[string]struct {
+				Type    string `yaml:"type"`
+				Default any    `yaml:"default"`
+			} `yaml:"inputs"`
+		} `yaml:"workflow_call"`
+	} `yaml:"on"`
+	Jobs map[string]struct {
+		If          string            `yaml:"if"`
+		Needs       yaml.Node         `yaml:"needs"` // A single job or a list.
+		Permissions map[string]string `yaml:"permissions"`
+	} `yaml:"jobs"`
+}
+
+func readAppWorkflow(t *testing.T) appWorkflow {
+	t.Helper()
 	b, err := os.ReadFile("../../.github/workflows/app-ci.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var wf struct {
-		On struct {
-			WorkflowCall struct {
-				Inputs map[string]struct {
-					Type    string `yaml:"type"`
-					Default any    `yaml:"default"`
-				} `yaml:"inputs"`
-			} `yaml:"workflow_call"`
-		} `yaml:"on"`
-		Jobs map[string]struct {
-			If          string            `yaml:"if"`
-			Permissions map[string]string `yaml:"permissions"`
-		} `yaml:"jobs"`
-	}
+	var wf appWorkflow
 	if err := yaml.Unmarshal(b, &wf); err != nil {
 		t.Fatal(err)
 	}
+	return wf
+}
+
+// The mutation job in app-ci.yml runs only when the caller asks for it and
+// only on a pull request, and it can read the repository and nothing else.
+func TestAppWorkflowMutationIsOptInAndReadOnly(t *testing.T) {
+	wf := readAppWorkflow(t)
 	in, ok := wf.On.WorkflowCall.Inputs["mutation-on-access-changes"]
 	if !ok || in.Type != "boolean" || in.Default != false {
 		t.Errorf("the input mutation-on-access-changes must be a boolean that defaults to false: %+v", in)
@@ -77,6 +87,41 @@ func TestAppWorkflowMutationIsOptInAndReadOnly(t *testing.T) {
 	}
 	if len(job.Permissions) != 1 || job.Permissions["contents"] != "read" {
 		t.Errorf("the mutation job's permissions are %v; it needs contents: read and nothing more", job.Permissions)
+	}
+}
+
+// A skipped job must block publication unless the caller switched it off.
+func TestAppWorkflowPublishWaitsForEnabledChecks(t *testing.T) {
+	wf := readAppWorkflow(t)
+	publish := wf.Jobs["publish"]
+	var needs []string
+	if err := publish.Needs.Decode(&needs); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(needs)
+	wantNeeds := []string{"brand-parity", "browser", "checks", "container", "standalone"}
+	if !slices.Equal(needs, wantNeeds) {
+		t.Errorf("publish needs %v, want %v", needs, wantNeeds)
+	}
+	const wantIf = `github.event_name == 'push' &&
+		github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+		!cancelled() &&
+		needs.checks.result == 'success' &&
+		needs.container.result == 'success' &&
+		(needs.browser.result == 'success' || (!inputs.browser-check && needs.browser.result == 'skipped')) &&
+		(needs.standalone.result == 'success' || (!inputs.standalone-check && needs.standalone.result == 'skipped')) &&
+		(needs.brand-parity.result == 'success' || (!inputs.brand-parity-check && needs.brand-parity.result == 'skipped'))`
+	if !slices.Equal(strings.Fields(publish.If), strings.Fields(wantIf)) {
+		t.Errorf("publish condition is %q, want %q", publish.If, wantIf)
+	}
+	for _, job := range []string{"browser", "standalone", "brand-parity"} {
+		input := job + "-check"
+		if in := wf.On.WorkflowCall.Inputs[input]; in.Type != "boolean" || in.Default != true {
+			t.Errorf("%s must be a boolean that defaults to true, got %+v", input, in)
+		}
+		if got, want := strings.TrimSpace(wf.Jobs[job].If), "inputs."+input; got != want {
+			t.Errorf("%s condition is %q, want %q", job, got, want)
+		}
 	}
 }
 
