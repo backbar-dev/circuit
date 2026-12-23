@@ -14,9 +14,9 @@ type queryer interface {
 // Shadows returns the tables that SQLite creates for virtual tables. SQLite
 // also reports names it recognises as shadows even when the module did not
 // make them. For example, a contentless FTS5 table docs leaves docs_content
-// available to the app. Each value says whether the original DDL is
-// unchanged. Keep altered names so callers can still read FTS options.
-func Shadows(ctx context.Context, db queryer) (map[string]bool, error) {
+// available to the app. Return the generated CREATE statement so callers
+// can distinguish module ownership from later changes to the table.
+func Shadows(ctx context.Context, db queryer) (map[string]string, error) {
 	virtual, err := stringsFrom(ctx, db, `SELECT s.sql FROM main.sqlite_schema AS s
 		JOIN pragma_table_list AS t ON t.name = s.name
 		WHERE t."schema" = 'main' AND t.type = 'virtual' AND s.type = 'table'
@@ -35,25 +35,7 @@ func Shadows(ctx context.Context, db queryer) (map[string]bool, error) {
 			return nil, fmt.Errorf("recreate virtual table: %w", err)
 		}
 	}
-	generated, err := shadowSQL(ctx, scratch)
-	if err != nil {
-		return nil, err
-	}
-	actual, err := shadowSQL(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	shadows := make(map[string]bool, len(generated))
-	for name, ddl := range generated {
-		if stored, ok := actual[name]; ok {
-			shadows[name] = stored == ddl
-		}
-	}
-	return shadows, nil
-}
-
-func shadowSQL(ctx context.Context, db queryer) (map[string]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT s.name, s.sql FROM main.sqlite_schema AS s
+	rows, err := scratch.QueryContext(ctx, `SELECT s.name, s.sql FROM main.sqlite_schema AS s
 		JOIN pragma_table_list AS t ON t.name = s.name
 		WHERE t."schema" = 'main' AND t.type = 'shadow'
 		  AND s.type = 'table' AND s.sql IS NOT NULL`)
@@ -87,7 +69,7 @@ func Tables(ctx context.Context, db queryer) ([]string, error) {
 	}
 	tables := names[:0]
 	for _, name := range names {
-		if !shadows[name] {
+		if _, shadow := shadows[name]; !shadow {
 			tables = append(tables, name)
 		}
 	}

@@ -12,12 +12,15 @@ import (
 	"github.com/backbar-dev/circuit/internal/sqliteschema"
 )
 
-// Definition describes the data created by a fresh installation. The schema
-// statements can build an empty copy for tests. The migration digests also
-// distinguish changes to data that leave the final schema unchanged.
+// Definition describes the data created by a fresh installation. Schema
+// lists the ordinary DDL in creation order by object type. ShadowSQL records
+// changes to module-owned tables separately, since creating the virtual
+// table already created those tables. Use the app's constructors to recreate
+// installations with custom module state or persistent options.
 type Definition struct {
 	Version       int                          `json:"version"`
 	Schema        []string                     `json:"schema"`
+	ShadowSQL     []string                     `json:"shadow_sql,omitempty"`
 	Migrations    []MigrationChanges           `json:"migrations"`
 	Allowed       []AllowedValues              `json:"allowed"`
 	UserVersion   int64                        `json:"user_version,omitempty"`
@@ -106,9 +109,13 @@ func Describe(ctx context.Context, db *sql.DB, migrations fs.FS, allowed []Allow
 		if err := rows.Scan(&kind, &name, &ddl); err != nil {
 			return Definition{}, err
 		}
-		if kind != "table" || !shadows[name] {
-			d.Schema = append(d.Schema, ddl)
+		if generated, shadow := shadows[name]; kind == "table" && shadow {
+			if generated != ddl {
+				d.ShadowSQL = append(d.ShadowSQL, ddl)
+			}
+			continue
 		}
+		d.Schema = append(d.Schema, ddl)
 	}
 	if err := rows.Err(); err != nil {
 		return Definition{}, err

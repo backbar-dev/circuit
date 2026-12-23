@@ -2,6 +2,7 @@ package sqlitex_test
 
 import (
 	"bytes"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -65,8 +66,8 @@ func TestDefinitionTracksSchemaAddedToFTSShadow(t *testing.T) {
 		return strings.HasPrefix(ddl, "CREATE TABLE ") && strings.Contains(ddl, "docs_data")
 	}
 	d, before := describe()
-	if slices.ContainsFunc(d.Schema, isShadow) {
-		t.Fatalf("unchanged FTS shadow table entered the definition: %q", d.Schema)
+	if slices.ContainsFunc(d.Schema, isShadow) || len(d.ShadowSQL) != 0 {
+		t.Fatalf("unchanged FTS shadow table entered the definition: %q", d.ShadowSQL)
 	}
 
 	for _, ddl := range []string{
@@ -83,10 +84,23 @@ func TestDefinitionTracksSchemaAddedToFTSShadow(t *testing.T) {
 
 	exec("ALTER TABLE docs_data ADD COLUMN app_note TEXT")
 	d, after := describe()
-	if !slices.ContainsFunc(d.Schema, func(ddl string) bool {
+	if slices.ContainsFunc(d.Schema, isShadow) || !slices.ContainsFunc(d.ShadowSQL, func(ddl string) bool {
 		return isShadow(ddl) && strings.Contains(ddl, "app_note TEXT")
 	}) || bytes.Equal(before, after) {
-		t.Fatalf("altered FTS shadow table did not enter the definition: %q", d.Schema)
+		t.Fatalf("expected the altered FTS table only in shadow_sql: %q", d.ShadowSQL)
+	}
+
+	// The virtual table creates docs_data itself. Replaying the regular
+	// statements in a test fixture should not try to create it twice.
+	empty, err := sqlitex.Open(filepath.Join(t.TempDir(), "replay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer empty.Close()
+	for _, statement := range d.Schema {
+		if _, err := empty.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("replay %s: %v", statement, err)
+		}
 	}
 
 	// Changing the table shape must not hide its persistent options.
