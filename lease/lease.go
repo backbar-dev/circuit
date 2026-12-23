@@ -27,6 +27,8 @@ import (
 	"os"
 	"regexp"
 	"time"
+
+	"github.com/backbar-dev/circuit/lifecycle"
 )
 
 // ErrNotHeld is returned by Check when this holder does not hold the lease.
@@ -161,6 +163,10 @@ func (l *Lease) Check(ctx context.Context, q Querier) error {
 // the lease until ctx is done, so that another holder does not start the
 // same work.
 func (l *Lease) Run(ctx context.Context, fn func(context.Context) error) error {
+	if lifecycle.PrivateCheck() {
+		<-ctx.Done()
+		return nil
+	}
 	every := l.ttl / 3
 	t := time.NewTicker(every)
 	defer t.Stop()

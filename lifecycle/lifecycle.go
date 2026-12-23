@@ -101,7 +101,11 @@ type Lifecycle struct {
 // PrivateCheck reports whether Machine is rehearsing an update before
 // opening the app. Prepare local data and readiness checks, but leave all
 // work that can affect the outside world to OnActive.
-func PrivateCheck() bool { return os.Getenv("BACKBAR_PRIVATE_CHECK") == "1" }
+// An invalid setting also keeps work paused until serve rejects startup.
+func PrivateCheck() bool {
+	v := os.Getenv("BACKBAR_PRIVATE_CHECK")
+	return v != "" && v != "0"
+}
 
 // New returns a Lifecycle in the starting state.
 func New(o Options) *Lifecycle {

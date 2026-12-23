@@ -43,6 +43,7 @@ import (
 
 	"github.com/backbar-dev/circuit/gateway"
 	"github.com/backbar-dev/circuit/internal/verified"
+	"github.com/backbar-dev/circuit/lifecycle"
 )
 
 // Job is one claimed job, as a handler sees it.
@@ -339,6 +340,10 @@ func (q *Queue) signal() {
 // job has returned. A job whose handler returns after ctx is done goes back
 // to the queue without using an attempt.
 func (q *Queue) Run(ctx context.Context) error {
+	if lifecycle.PrivateCheck() {
+		<-ctx.Done()
+		return nil
+	}
 	q.mu.Lock()
 	if q.running {
 		q.mu.Unlock()

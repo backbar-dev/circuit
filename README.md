@@ -439,7 +439,7 @@ the app. Set it when the image is built:
 go build -ldflags "-X github.com/backbar-dev/circuit/release.ID=$(git rev-parse --short=12 HEAD)" ./cmd/server
 ```
 
-When the container is asked to stop, `/readyz` turns unready first and
+During normal shutdown, `/readyz` turns unready first and
 `OnDrain` runs. The server keeps answering for `DrainDelay` (one second), then
 closes its listener and gives requests already running until
 `ShutdownTimeout` (eight seconds) to finish. Docker waits ten seconds before
@@ -448,14 +448,12 @@ raising either.
 
 ## Lifecycle
 
-An app moves through five stages: starting, ready, active, draining and
-stopped. It is ready once `Started` is called after its start-up checks, and
-active once the first request other than a probe arrives, or 30 seconds
-after it became ready if nobody visits. Background work registered with
-`OnActive` starts only then, so a candidate container in a blue/green deploy
-that fails its smoke test is removed without having run a job. When the
-container is asked to stop, the app drains: readiness fails and background
-work is told to stop.
+In normal operation an app moves through five stages, from starting to
+ready, active, draining and stopped. Call `Started` after the startup checks
+pass. The first request other than a probe activates the app, or it activates
+after 30 seconds if nobody visits. Only then does work registered with
+`OnActive` start. During draining, readiness fails and background work is
+told to stop.
 
 ```go
 lc := lifecycle.New(lifecycle.Options{Log: log})
@@ -469,6 +467,20 @@ serve.RunWith(ctx, serve.Options{Addr: addr, Handler: lc.Track(rt), Log: log,
 
 Two versions can both be active for a few seconds while the old one drains,
 so work that must run in one place at a time also takes the singleton lease.
+
+### Private checks
+
+Machine sets `BACKBAR_PRIVATE_CHECK=1` to rehearse an update. Leave it
+unset, empty or set to `0` for normal startup. Any other value is an error.
+Prepare storage and register readiness checks as usual. `serve.RunWith`
+requires `serve.Options.Ready` and serves only `GET /readyz` during the
+check. The app stays ready without activating, even after 30 seconds.
+
+The `Run` methods on `jobs.Queue`, `schedule.Scheduler` and `lease.Lease`
+wait for cancellation in a private check. Circuit cannot stop goroutines
+the app starts itself. Start them inside `OnActive`. Keep startup and
+readiness checks free of background work. Private shutdown skips both
+`OnDrain` and `AfterShutdown`.
 
 ## Recurring work
 
@@ -1494,13 +1506,13 @@ and the old secret once the older cookie's lifetime has passed.
 
 The app's other tests start from an empty database, so a migration that
 deletes every record passes them all. `testkit.Migrations` closes that gap.
-For each migration it builds a database with the migrations before it, adds
-rows to every table, runs the migration, and fails when a table that existed
-is gone, loses rows, keys or existing values, or can no longer be read.
-It also fails a migration that fails on a database holding rows, such as
-one that adds a `NOT NULL` column without a default. A table rebuild or
-rename can pass when it preserves existing data. Foreign keys are on inside
-every migration, so rebuilding a parent table with `ON DELETE CASCADE`
+For each migration it runs the earlier migrations, seeds the ordinary app
+tables and runs the migration under test. It fails if a populated table
+disappears, loses rows, keys or existing values, or becomes unreadable.
+It also catches SQL that fails on a populated database, such as adding a
+`NOT NULL` column without a default. A table rebuilt under
+the same name can pass if it preserves existing data. Foreign keys are on
+inside every migration, so rebuilding a parent table with `ON DELETE CASCADE`
 children can also delete those rows.
 
 ```go
@@ -1514,15 +1526,21 @@ func TestMigrationsKeepData(t *testing.T) {
 Use app-specific assertions over representative records and state changes
 to check the business meaning of intentional rewrites.
 
-testkit generates rows that respect each column's type, `NOT NULL`, foreign
-keys, `UNIQUE` and `CHECK (col IN (...))`. When a table has a rule it cannot
-meet, the test names the table; add rows for it with `MigrationOptions.Seed`,
-which is told which migrations have run.
+`testkit` generates rows that respect each column's type, `NOT NULL`, foreign
+keys, `UNIQUE` and `CHECK (col IN (...))`. For constraints the generator
+cannot meet, add representative rows with `MigrationOptions.Seed`. This
+function receives the names of the migrations that have run.
 
 For an intentional change to existing data, add one `-- destroys-data: <reason>`
 line and one `-- changes-data: table.column` line per target to the SQL. Use
-names from before the migration. Row removal, primary-key changes, and table
-removal require `table.*` for the specific table.
+names from before the migration. Removing rows, changing primary keys or
+removing a populated table requires `table.*` for that table.
+
+The check does not infer table renames. If a populated `orders` table
+disappears, declare `-- changes-data: orders.*` even if a new table has
+identical keys and values. Dropping a table that was empty immediately
+before the migration loses no rows. In `testkit.Migrations` this exception
+applies only if the table is still empty after seeding.
 
 ```sql
 -- destroys-data: the requests from last season are no longer needed
@@ -1542,21 +1560,30 @@ immutable, including historical migrations that only recorded a reason.
 `kitcompat` rejects a new reason without a target. A declaration never
 waives a previous-release test failure.
 
-When an app adopts the check, a migration that has already run on a server
-and destroyed data cannot gain the marker. Set `MigrationOptions.From` to the
-number after the newest migration, such as `"0003"`, once, and never move it. If the app has never been
-deployed, change the migration that made the table instead of adding one
-that drops it.
+When upgrading, a plain `UPDATE` in a merged migration may fail the new
+value checks. Leave that SQL unchanged. Review the old changes and keep a
+test with representative old records and their expected values after the
+update. Set or advance `testkit.MigrationOptions.From` once to the first
+new migration, for example `"0003"` after a merged `0002`. Earlier files
+still run when building the test database. Keep this boundary fixed so
+every new migration gets checked.
 
 ## Checking a data change
 
 Keep merged migrations immutable. Give every new file a name that sorts
 after the last merged file so existing and fresh databases run them in the
-same order. Use `testkit.Migrations` to check structural retention. Keep a readable data
-definition in `deploy/data.json`, including finite allowed values for status
-columns. Generate it from the app's schema, rules and migrations as part of
-the build. A second handwritten schema can drift. The file is
-readable review material and is also the input for checks.
+same order. Use `testkit.Migrations` to check structural retention. Generate
+`deploy/data.json` with `sqlitex.Describe` and `Definition.JSON` after
+preparing all persistent tables, including queues, in a fresh database.
+Include finite allowed values for status columns. The definition records
+the schema, migration digests, `user_version`, `application_id` and stored
+FTS5 options. It checks each declared target against the tables and columns
+present immediately before that migration runs.
+
+The fingerprint covers the exact bytes of this definition. Equal
+fingerprints cannot establish compatibility for changed JSON or text
+formats, undeclared values, tables created after generation or a second
+database file. Exercise those cases with representative old data.
 
 Maintain `internal/store/release_data_test.go` with a `TestReleaseData` scenario
 that compiles with both releases and checks exact values on representative
@@ -1737,9 +1764,9 @@ test that asks for one without the tag stops with a message that says so.
    row's Action requests, such as `` `GET /notes` ``. kitgate now fails while a
    row names no route. `kitgate -matrix none` skips the comparison, but CI does
    not pass it.
-2. Add `TestMigrationsKeepData`, as the section above shows. If it fails on a
-   migration that has already run on a server, set `From` to the migration
-   after it.
+2. Add `TestMigrationsKeepData`. Follow [Migrations that keep existing
+   rows](#migrations-that-keep-existing-rows) for the one-time choice of
+   `From` when a merged migration fails the check.
 
 ## Upgrading from v0.12
 

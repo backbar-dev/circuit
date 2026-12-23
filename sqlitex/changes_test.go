@@ -62,3 +62,40 @@ func TestParseMigrationChangesRejectsInvalidDeclarations(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrationChangesReportsMisspeltMarkers(t *testing.T) {
+	for _, tc := range []struct{ declaration, repair string }{
+		{"-- change-data: requests.status", "-- changes-data: table.column"},
+		{"-- chnages-data: requests.status", "-- changes-data: table.column"},
+		{"  -- changes_data: requests.status", "-- changes-data: table.column"},
+		{"-- changes-data requests.status", "-- changes-data: table.column"},
+		{"-- changes-data : requests.status", "-- changes-data: table.column"},
+		{"-- DESTROYS-DATA: replace obsolete status values", "-- destroys-data: <reason>"},
+		{"-- destroy-data: replace obsolete status values", "-- destroys-data: <reason>"},
+		{"-- destroys-data", "-- destroys-data: <reason>"},
+	} {
+		t.Run(tc.declaration, func(t *testing.T) {
+			_, err := ParseMigrationChanges("0002_update.sql", []byte(tc.declaration+"\nSELECT 1;"))
+			if err == nil || !strings.Contains(err.Error(), "0002_update.sql") || !strings.Contains(err.Error(), tc.repair) {
+				t.Fatalf("ParseMigrationChanges() error = %v, want a repair showing %q", err, tc.repair)
+			}
+		})
+	}
+}
+
+func TestMigrationChangesIgnoresOrdinaryCommentsAndQuotedSQL(t *testing.T) {
+	const source = `-- change data in the next release
+-- revision-date: next January
+-- sample: use -- change-data: requests.status
+SELECT 'sample
+-- change-data: hidden.string
+';
+/*
+-- destroy-data: hidden reason
+*/
+`
+	change, err := ParseMigrationChanges("0001_old.sql", []byte(source))
+	if err != nil || len(change.Targets) != 0 || change.Reason != "" {
+		t.Fatalf("ParseMigrationChanges() = %+v, %v", change, err)
+	}
+}

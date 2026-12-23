@@ -135,6 +135,15 @@ func TestTheFirstRealRequestActivates(t *testing.T) {
 	}
 }
 
+func TestPrivateCheckKeepsWorkPausedOnInvalidSettings(t *testing.T) {
+	for _, value := range []string{"", "0", "1", "true", "yes", " "} {
+		t.Setenv("BACKBAR_PRIVATE_CHECK", value)
+		if got, want := PrivateCheck(), value != "" && value != "0"; got != want {
+			t.Errorf("PrivateCheck with %q = %v, want %v", value, got, want)
+		}
+	}
+}
+
 func TestPrivateCheckStaysReadyWithoutStartingWork(t *testing.T) {
 	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
 	l := New(Options{Log: quiet(), ActivateAfter: 30 * time.Millisecond})

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/backbar-dev/circuit/jobs"
@@ -177,6 +178,47 @@ func TestFirstStartOwesNothing(t *testing.T) {
 	r.plan()
 	if n := r.count(`1=1`); n != 0 {
 		t.Fatalf("%d occurrences planned on the first start", n)
+	}
+}
+
+func TestPlanningWaitsWithoutWritingInPrivateCheck(t *testing.T) {
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	for _, tc := range []struct {
+		name string
+		call func(*Scheduler, context.Context) error
+		want error
+	}{
+		{"Plan", (*Scheduler).Plan, context.Canceled},
+		{"Run", (*Scheduler).Run, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			var ticked bool
+			r.s.OnTick = func(time.Time) { ticked = true }
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- tc.call(r.s, ctx) }()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					t.Fatalf("returned before cancellation: %v", err)
+				default:
+				}
+				cancel()
+				if err := <-done; !errors.Is(err, tc.want) {
+					t.Fatalf("returned %v, want %v", err, tc.want)
+				}
+			})
+			var states int
+			if err := r.db.QueryRow(`SELECT count(*) FROM sched_state`).Scan(&states); err != nil {
+				t.Fatal(err)
+			}
+			if ticked || states != 0 {
+				t.Fatalf("private check planned a schedule: OnTick called %v, states %d", ticked, states)
+			}
+		})
 	}
 }
 

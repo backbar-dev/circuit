@@ -121,14 +121,27 @@ The app author keeps numbered migrations immutable, generates a readable
 migrations, and maintains `internal/store/release_data_test.go` with
 `TestReleaseData` for representative existing records and state changes.
 Update the fixture when the business meaning of existing records changes.
+Equal fingerprints cover only the generated definition. Test changed JSON
+or text formats, undeclared values, tables created later and any second
+database file with representative old data.
 
 For intentional data changes, put `-- destroys-data: <reason>` in the new
 migration and add a separate `-- changes-data: table.column` line for each
-target. Use names from before the migration and `table.*` for row or table
-removal or primary-key changes. Record the same reason and migration name in
-the decisions log. A `provisional: HARD:` entry can be tested and blocks
+target. Use names from before the migration. Use `table.*` to remove rows
+or a populated table, or to change primary keys. Record the same reason and
+migration name in the decisions log. A `provisional: HARD:` entry blocks
 publication until confirmed. Leave merged files unchanged and name new
 ones to sort after the last merged file.
+
+The checks do not infer table renames. Removing a populated `orders` table needs
+`-- changes-data: orders.*` even if another table has identical keys.
+`testkit.Migrations` allows a table to disappear without a declaration
+only when it was empty after seeding.
+
+If a merged `UPDATE` fails the stronger value checks on upgrade, keep the
+SQL unchanged and verify the result on representative old records. Set or
+advance `testkit.MigrationOptions.From` once to the first new migration.
+Keep that boundary fixed.
 
 `kitcompat` rejects a new reason without a target. When migrations are added
 to an existing migration folder, it runs the previous app's own suite with

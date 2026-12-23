@@ -305,3 +305,31 @@ func TestProbesAreNeverShed(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateStartupAndShutdown(t *testing.T) {
+	for _, value := range []string{"true", "yes", "01", " "} {
+		t.Setenv("BACKBAR_PRIVATE_CHECK", value)
+		if err := RunWith(t.Context(), Options{Addr: "invalid"}); err == nil || !strings.Contains(err.Error(), "BACKBAR_PRIVATE_CHECK") {
+			t.Fatalf("private setting %q: %v", value, err)
+		}
+	}
+	t.Setenv("BACKBAR_PRIVATE_CHECK", "1")
+	if err := RunWith(t.Context(), Options{Addr: "invalid"}); err == nil || !strings.Contains(err.Error(), "requires a readiness check") {
+		t.Fatalf("missing readiness check: %v", err)
+	}
+	r := start(t, Options{
+		Handler:       http.NotFoundHandler(),
+		Ready:         func(context.Context) error { return nil },
+		OnDrain:       func() { t.Error("private check called OnDrain") },
+		AfterShutdown: func(context.Context) error { t.Error("private check called AfterShutdown"); return nil },
+	})
+	if code, _, _ := get(t, r.base+ReadyPath); code != http.StatusOK {
+		t.Fatalf("private readiness returned %d", code)
+	}
+	r.stop()
+	err := <-r.done
+	r.done <- err
+	if err != nil {
+		t.Fatal(err)
+	}
+}

@@ -6,20 +6,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"slices"
+	"strings"
+
+	"github.com/backbar-dev/circuit/internal/sqliteschema"
 )
 
 // Definition describes the data created by a fresh installation. The schema
 // statements can build an empty copy for tests. The migration digests also
 // distinguish changes to data that leave the final schema unchanged.
 type Definition struct {
-	Version    int                `json:"version"`
-	Schema     []string           `json:"schema"`
-	Migrations []MigrationChanges `json:"migrations"`
-	Allowed    []AllowedValues    `json:"allowed"`
+	Version       int                          `json:"version"`
+	Schema        []string                     `json:"schema"`
+	Migrations    []MigrationChanges           `json:"migrations"`
+	Allowed       []AllowedValues              `json:"allowed"`
+	UserVersion   int64                        `json:"user_version,omitempty"`
+	ApplicationID int64                        `json:"application_id,omitempty"`
+	FTS5          map[string]map[string]string `json:"fts5,omitempty"`
 }
 
 // Describe reads a disposable database after the app has prepared all of
-// its persistent tables, including its queues. No row data or clock values
+// its persistent tables, including its queues. No app rows or clock values
 // go into the file. Callers must never use a live user's database here.
 func Describe(ctx context.Context, db *sql.DB, migrations fs.FS, allowed []AllowedValues) (Definition, error) {
 	d := Definition{Version: 1, Migrations: []MigrationChanges{}}
@@ -30,6 +37,7 @@ func Describe(ctx context.Context, db *sql.DB, migrations fs.FS, allowed []Allow
 	if err != nil {
 		return Definition{}, err
 	}
+	targets := make(map[string][]string)
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -43,6 +51,9 @@ func Describe(ctx context.Context, db *sql.DB, migrations fs.FS, allowed []Allow
 			return Definition{}, err
 		}
 		d.Migrations = append(d.Migrations, change)
+		if len(change.Targets) > 0 {
+			targets[change.Migration] = change.Targets
+		}
 	}
 	var count int
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM kit_migrations").Scan(&count); err != nil {
@@ -51,31 +62,111 @@ func Describe(ctx context.Context, db *sql.DB, migrations fs.FS, allowed []Allow
 	if count != len(d.Migrations) {
 		return Definition{}, fmt.Errorf("sqlitex: expected a fresh database containing only the app's migrations")
 	}
+	if len(targets) > 0 {
+		if err := checkTargets(ctx, migrations, targets); err != nil {
+			return Definition{}, err
+		}
+	}
 	d.Allowed, err = checkedValues(ctx, db, allowed)
 	if err != nil {
 		return Definition{}, err
 	}
-	// Auto-indexes are implicit in their table SQL. SQLite also creates
-	// internal tables and shadow tables for virtual modules itself.
-	rows, err := db.QueryContext(ctx, `SELECT sql FROM main.sqlite_schema
+	if err := db.QueryRowContext(ctx, "PRAGMA main.user_version").Scan(&d.UserVersion); err != nil {
+		return Definition{}, err
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA main.application_id").Scan(&d.ApplicationID); err != nil {
+		return Definition{}, err
+	}
+	shadows, err := sqliteschema.Shadows(ctx, db)
+	if err != nil {
+		return Definition{}, err
+	}
+	for name := range shadows {
+		if strings.HasSuffix(name, "_config") {
+			config, err := ftsConfig(ctx, db, name)
+			if err != nil {
+				return Definition{}, err
+			}
+			if d.FTS5 == nil {
+				d.FTS5 = make(map[string]map[string]string)
+			}
+			d.FTS5[name] = config
+		}
+	}
+	// Auto-indexes are implicit in their table SQL.
+	rows, err := db.QueryContext(ctx, `SELECT type, name, sql FROM main.sqlite_schema
 		WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'
-		AND tbl_name NOT IN (SELECT name FROM pragma_table_list WHERE "schema"='main' AND type='shadow')
 		ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'view' THEN 2 WHEN 'index' THEN 3 ELSE 4 END, name`)
 	if err != nil {
 		return Definition{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ddl string
-		if err := rows.Scan(&ddl); err != nil {
+		var kind, name, ddl string
+		if err := rows.Scan(&kind, &name, &ddl); err != nil {
 			return Definition{}, err
 		}
-		d.Schema = append(d.Schema, ddl)
+		if kind != "table" || !shadows[name] {
+			d.Schema = append(d.Schema, ddl)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return Definition{}, err
 	}
 	return d, nil
+}
+
+// FTS5 stores persistent options separately from the CREATE statement.
+// quote preserves the difference between strings, integers and blobs.
+func ftsConfig(ctx context.Context, db *sql.DB, name string) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT k, quote(v) FROM main."`+strings.ReplaceAll(name, `"`, `""`)+`"`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	config := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		config[key] = value
+	}
+	return config, rows.Err()
+}
+
+// A declared target may have disappeared by the end of the migration.
+// Replay only when needed, validating each against its own prior schema.
+func checkTargets(ctx context.Context, migrations fs.FS, targets map[string][]string) error {
+	scratch, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
+	if err != nil {
+		return err
+	}
+	defer scratch.Close()
+	scratch.SetMaxOpenConns(1)
+	return migrate(ctx, scratch, migrations, targets)
+}
+
+func checkMigrationTargets(ctx context.Context, tx *sql.Tx, targets []string) error {
+	tables, err := sqliteschema.Tables(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		table, column, _ := strings.Cut(target, ".")
+		exists := slices.Contains(tables, table)
+		if exists && column != "*" {
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM pragma_table_xinfo(?, 'main') WHERE name = ? AND hidden <> 1)`, table, column).Scan(&exists)
+			if err != nil {
+				return err
+			}
+		}
+		if !exists {
+			return fmt.Errorf("changes-data target %q does not exist before this migration", target)
+		}
+	}
+	return nil
 }
 
 // JSON is the exact, readable content of deploy/data.json. Include its

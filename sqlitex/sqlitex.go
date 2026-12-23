@@ -225,6 +225,10 @@ var migrationName = regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.sql$`)
 // refuses to start if a file that has already run has changed since: a
 // schema change is always a new numbered file.
 func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+	return migrate(ctx, db, fsys, nil)
+}
+
+func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, targets map[string][]string) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS kit_migrations (
 		name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
 		return err
@@ -292,6 +296,12 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		case !errors.Is(err, sql.ErrNoRows):
 			tx.Rollback()
 			return err
+		}
+		if len(targets[n]) > 0 {
+			if err := checkMigrationTargets(ctx, tx, targets[n]); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("sqlitex: migration %s: %w", n, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, string(b)); err != nil {
 			tx.Rollback()

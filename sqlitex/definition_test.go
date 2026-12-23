@@ -2,10 +2,13 @@ package sqlitex
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -68,13 +71,23 @@ func TestDefinition(t *testing.T) {
 	if !slices.Equal(original.Schema, edited.Schema) || bytes.Equal(saved, changed) {
 		t.Fatal("migration edit must change JSON while leaving schema unchanged")
 	}
-	for _, tc := range []struct{ name, ddl string }{
-		{"index", "CREATE INDEX requests_status ON requests(status)"},
+	for _, tc := range []struct {
+		name, ddl string
+		position  int
+	}{
+		{"app kit table", "CREATE TABLE kit_requests_queue (id INTEGER PRIMARY KEY)", 1},
+		{"virtual table", "CREATE VIRTUAL TABLE requests_search USING fts5(title)", 2},
+		{"view", "CREATE VIEW requests_inbox AS SELECT title FROM requests", 2},
+		{"index", "CREATE INDEX requests_status ON requests(status)", 2},
 		{"trigger", `CREATE TRIGGER requests_title BEFORE INSERT ON requests
-			WHEN trim(NEW.title) = '' BEGIN SELECT RAISE(ABORT, 'title required'); END`},
+			WHEN trim(NEW.title) = '' BEGIN SELECT RAISE(ABORT, 'title required'); END`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, changed := describe(t, tc.name+".db", migration, allowed, tc.ddl)
+			def, changed := describe(t, "object.db", migration, allowed, tc.ddl)
+			want := slices.Insert(slices.Clone(original.Schema), tc.position, tc.ddl)
+			if !slices.Equal(def.Schema, want) {
+				t.Fatalf("schema = %q, want %q", def.Schema, want)
+			}
 			if bytes.Equal(saved, changed) {
 				t.Fatal("additional schema object did not change JSON")
 			}
@@ -106,4 +119,64 @@ func TestDefinition(t *testing.T) {
 	if err := CheckValues(ctx, db, old.Allowed); err == nil {
 		t.Fatal("old definition accepted a status introduced later")
 	}
+}
+
+func TestDefinitionMigrationLedger(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(filepath.Join(t.TempDir(), "ledger.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	const first = "0001_requests.sql"
+	const second = "0002_status.sql"
+	migrations := fstest.MapFS{
+		second: {Data: []byte("ALTER TABLE requests ADD COLUMN status TEXT")},
+		first:  {Data: []byte("CREATE TABLE requests (id INTEGER PRIMARY KEY)")},
+	}
+	if err := Migrate(ctx, db, migrations); err != nil {
+		t.Fatal(err)
+	}
+	def, err := Describe(ctx, db, migrations, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(def.Migrations) != 2 {
+		t.Fatalf("migrations = %+v, want two entries", def.Migrations)
+	}
+	for i, name := range []string{first, second} {
+		got := def.Migrations[i]
+		wantHash := fmt.Sprintf("%x", sha256.Sum256(migrations[name].Data))
+		if got.Migration != name || got.SHA256 != wantHash {
+			t.Errorf("migration %d = %+v, want %s with digest %s", i, got, name, wantHash)
+		}
+	}
+
+	t.Run("edited source", func(t *testing.T) {
+		edited := fstest.MapFS{
+			first:  migrations[first],
+			second: {Data: []byte(string(migrations[second].Data) + "\n-- Changed after application")},
+		}
+		if err := Applied(ctx, db, edited); err == nil || !strings.Contains(err.Error(), second+" has changed") {
+			t.Fatalf("Applied with edited migration = %v", err)
+		}
+		if _, err := Describe(ctx, db, edited, nil); err == nil || !strings.Contains(err.Error(), second+" has changed") {
+			t.Fatalf("Describe with edited migration = %v", err)
+		}
+	})
+
+	t.Run("extra recorded migration", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, `INSERT INTO kit_migrations (name, sha256, applied_at)
+			SELECT '0003_extra.sql', sha256, applied_at FROM kit_migrations WHERE name = ?`, second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Applied(ctx, db, migrations); err != nil {
+			t.Fatalf("Applied must accept a later migration: %v", err)
+		}
+		if _, err := Describe(ctx, db, migrations, nil); err == nil || !strings.Contains(err.Error(), "expected a fresh database") {
+			t.Fatalf("Describe with an extra ledger entry = %v", err)
+		}
+	})
 }

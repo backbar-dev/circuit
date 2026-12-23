@@ -14,6 +14,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/backbar-dev/circuit/internal/sqliteschema"
 	"github.com/backbar-dev/circuit/sqlitex"
 )
 
@@ -27,16 +28,14 @@ type MigrationOptions struct {
 	// order. testkit's generated rows are added after.
 	Seed func(t *testing.T, db *sql.DB, applied []string, next string)
 	// From is the first migration checked, by name or number, such as
-	// "0004" or "0004_x.sql": migrations whose names sort before it still
-	// run, but are not checked, because they ran on a server before the app
-	// adopted the check. Set it once, when the app adopts the check, to the
-	// number after its newest migration, and never move it. Default: every
-	// migration.
+	// "0004" or "0004_x.sql". Earlier migrations still build the database
+	// for each check. The default checks every migration. When adopting
+	// value checks, an app may set or advance From once past reviewed,
+	// merged migrations. Keep it fixed for all new migrations.
 	From string
 	// Decisions is the file that records each migration allowed to destroy
 	// data, such as "../../design-docs/_index.md", the app's decisions log.
-	// It is read only when a migration that loses rows carries the
-	// destroys-data marker.
+	// It records the reason for each scoped change and historical loss.
 	Decisions string
 }
 
@@ -53,11 +52,14 @@ var (
 // Migrations checks every migration in fsys (NNNN_name.sql files at its
 // root, the FS sqlitex.Migrate takes) against a database that already holds
 // rows. For each migration, testkit builds a fresh database with the
-// migrations before it, adds rows to every table (Seed's, then generated
+// migrations before it, tries to seed each app table (Seed's rows, then generated
 // ones that respect each column's type, NOT NULL, foreign keys, UNIQUE and
-// CHECK (col IN (...))), runs the migration, and fails when a table that
-// existed lost rows or columns, a column lost values, the rows can no
+// CHECK (col IN (...))), runs the migration, and fails when a populated table
+// lost rows or columns, a column lost values, the rows can no
 // longer be read, or the migration fails on a database that holds rows.
+//
+// An empty table that disappears loses no rows. A surviving table that
+// could not be seeded needs an explicit seed to exercise its data.
 //
 // The app's other tests start from an empty database, so without this a
 // migration that deletes every record passes them all.
@@ -152,10 +154,6 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 			t.Errorf("migrations: %s: reading seeded table %s: %v", next, tb.name, tb.readErr)
 			return
 		}
-		if tb.rows == 0 {
-			t.Errorf("migrations: %s: testkit could not add a row to %s before it, so the check cannot see what the migration does to it; add rows for %s in MigrationOptions.Seed", next, tb.name, tb.name)
-			return
-		}
 	}
 	if err := sqlitex.Migrate(ctx, db, subFS(files, append(append([]string(nil), before...), next))); err != nil {
 		t.Errorf("migrations: %s: fails on a database that holds rows: %v", next, err)
@@ -165,6 +163,12 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 	if err != nil {
 		t.Errorf("migrations: %s: reading the rows after it ran: %v", next, err)
 		return
+	}
+	for name, tb := range pre {
+		if tb.rows == 0 && post[name] != nil {
+			t.Errorf("migrations: %s: testkit could not add a row to %s before it, so the check cannot see what the migration does to it; add rows for %s in MigrationOptions.Seed", next, name, name)
+			return
+		}
 	}
 	for _, tb := range post {
 		if tb.readErr != nil {
@@ -261,28 +265,6 @@ type tableState struct {
 	readErr error
 }
 
-// SQLite knows which tables are virtual or shadow tables. A shared
-// prefix alone says nothing about who owns an ordinary app table.
-func userTables(ctx context.Context, db *sql.DB) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_list
-		WHERE "schema" = 'main' AND type = 'table'
-		  AND name NOT GLOB 'sqlite_*' AND name <> 'kit_migrations'
-		ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		tables = append(tables, name)
-	}
-	return tables, rows.Err()
-}
-
 type column struct {
 	name, typ string
 	notNull   bool
@@ -311,7 +293,7 @@ func tableColumns(ctx context.Context, db *sql.DB, table string) ([]column, erro
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 func snapshotTables(ctx context.Context, db *sql.DB) (map[string]*tableState, error) {
-	names, err := userTables(ctx, db)
+	names, err := sqliteschema.Tables(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +403,6 @@ func compareTables(pre, post map[string]*tableState, targets map[string]bool) []
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	renamedTo := map[string]bool{}
 	for _, n := range names {
 		b := pre[n]
 		if targets[n+".*"] {
@@ -429,28 +410,10 @@ func compareTables(pre, post map[string]*tableState, targets map[string]bool) []
 		}
 		a, ok := post[n]
 		if !ok {
-			// A rename: a table that is new holds every row and value.
-			found := ""
-			var cands []string
-			for m := range post {
-				cands = append(cands, m)
-			}
-			sort.Strings(cands)
-			for _, m := range cands {
-				if _, existed := pre[m]; existed || renamedTo[m] {
-					continue
-				}
-				if post[m].readErr == nil && post[m].rows >= b.rows && len(compareTableValues(b, post[m], targets)) == 0 {
-					found = m
-					break
-				}
-			}
-			if found == "" {
+			if b.rows > 0 {
 				losses = append(losses, fmt.Sprintf("the table %s, which held %d rows, is gone", n, b.rows))
-				continue
 			}
-			renamedTo[found] = true
-			a = post[found]
+			continue
 		}
 		if a.readErr != nil {
 			losses = append(losses, fmt.Sprintf("the rows of %s can no longer be read (%v)", n, a.readErr))

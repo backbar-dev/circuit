@@ -244,10 +244,18 @@ func handler(log *slog.Logger, p *probe, app http.Handler) http.Handler {
 //     ShutdownTimeout to finish; any still running then are cut off;
 //  4. AfterShutdown runs with what is left of that deadline.
 //
-// Timeouts are set so a slow client cannot hold a connection open.
+// In a private check the server runs only readiness and skips both app
+// shutdown hooks. Timeouts keep a slow client from holding a connection open.
 func RunWith(ctx context.Context, o Options) error {
-	if lifecycle.PrivateCheck() && o.Ready == nil {
-		return errors.New("serve: a private check requires a readiness check")
+	private := lifecycle.PrivateCheck()
+	if private {
+		if os.Getenv("BACKBAR_PRIVATE_CHECK") != "1" {
+			return errors.New("serve: BACKBAR_PRIVATE_CHECK must be empty, 0 or 1")
+		}
+		if o.Ready == nil {
+			return errors.New("serve: a private check requires a readiness check")
+		}
+		o.OnDrain, o.AfterShutdown = nil, nil
 	}
 	if err := removed.Check(); err != nil {
 		return fmt.Errorf("serve: %w", err)
@@ -270,14 +278,15 @@ func RunWith(ctx context.Context, o Options) error {
 	log := o.Log
 	p := &probe{log: log, ready: o.Ready}
 	srv := &http.Server{
-		Addr:              o.Addr,
-		Handler:           handler(log, p, o.Handler),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		DisableGeneralOptionsHandler: private,
+		Addr:                         o.Addr,
+		Handler:                      handler(log, p, o.Handler),
+		ReadHeaderTimeout:            10 * time.Second,
+		ReadTimeout:                  30 * time.Second,
+		WriteTimeout:                 60 * time.Second,
+		IdleTimeout:                  120 * time.Second,
+		MaxHeaderBytes:               64 << 10,
+		ErrorLog:                     slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -141,6 +141,21 @@ UPDATE notes SET id = id + 1000, body = 'replaced';`}),
 DROP TABLE notes;`}),
 			decisions: "destroys-data: 0002_rewrite.sql: remove the note table",
 		},
+		"declared-column-cannot-remove-populated-table": {
+			files: with(map[string]string{"0002_move_notes.sql": `-- destroys-data: move notes to the journal
+-- changes-data: notes.body
+CREATE TABLE journal (id INTEGER PRIMARY KEY, person_id INTEGER, title TEXT, body TEXT);
+INSERT INTO journal SELECT id, person_id, title, body FROM notes;
+DROP TABLE notes;`}),
+			decisions: "destroys-data: 0002_move_notes.sql: move notes to the journal",
+			fail:      true, want: []string{"outside changes-data targets", "the table notes", "is gone"},
+		},
+		"empty-table-removal": {
+			files: map[string]string{
+				"0001_init.sql":       "CREATE TABLE empty (id INTEGER PRIMARY KEY CHECK (0));",
+				"0002_drop_empty.sql": "DROP TABLE empty;",
+			},
+		},
 		"declared-value-without-decision": {
 			files: with(map[string]string{"0002_rewrite.sql": `-- destroys-data: replace old note bodies
 -- changes-data: notes.body
@@ -216,21 +231,19 @@ ALTER TABLE items_new RENAME TO items;`,
 			},
 			fail: true, want: []string{"destroys existing data", "orders.reviewed_at"},
 		},
-		"keyless-rename-and-add": {
+		"keyless-rename-column-and-add": {
 			files: map[string]string{
 				"0001_init.sql": "CREATE TABLE pairs (label TEXT, value TEXT); INSERT INTO pairs VALUES ('x', NULL), ('x', 'left'), ('y', 'right');",
 				"0002_more.sql": `ALTER TABLE pairs RENAME COLUMN value TO side;
-ALTER TABLE pairs RENAME TO renamed;
-ALTER TABLE renamed ADD COLUMN present INTEGER DEFAULT 1;
-INSERT INTO renamed(label, side) VALUES ('z', 'new');`,
+ALTER TABLE pairs ADD COLUMN present INTEGER DEFAULT 1;
+INSERT INTO pairs(label, side) VALUES ('z', 'new');`,
 			},
 		},
-		"rename-and-add-row": {
+		"rename-column-and-add-row": {
 			files: with(map[string]string{"0002_more.sql": `ALTER TABLE notes RENAME COLUMN body TO text;
-ALTER TABLE notes RENAME TO memos;
-INSERT INTO memos(person_id, title, text) SELECT person_id, title, text FROM memos LIMIT 1;`}),
+INSERT INTO notes(person_id, title, text) SELECT person_id, title, text FROM notes LIMIT 1;`}),
 		},
-		// Rule 5: a table that is gone with no new table holding its rows is a loss.
+		// Rule 5: a populated table that is gone is a loss.
 		"drop-table": {
 			files: with(map[string]string{"0002_drop_notes.sql": "DROP TABLE notes;\n"}),
 			fail:  true, want: []string{"migrations: 0002_drop_notes.sql:", "notes"},
@@ -281,9 +294,10 @@ ALTER TABLE people_new RENAME TO people;
 `}),
 			fail: true, want: []string{"migrations: 0002_rebuild_people.sql:", "notes"},
 		},
-		// Rule 5: a renamed table is not a loss.
+		// The old name must be declared even when the same rows have a new name.
 		"rename-table": {
 			files: with(map[string]string{"0002_rename_notes.sql": "ALTER TABLE notes RENAME TO memos;\n"}),
+			fail:  true, want: []string{"destroys existing data", "the table notes", "is gone"},
 		},
 		// Rule 5: a renamed column is not a loss.
 		"rename-column": {
@@ -335,7 +349,16 @@ INSERT INTO search_history(query) VALUES ('water pump');`,
 			},
 			fail: true, want: []string{"migrations: 0002_clear.sql:", "destroys existing data", "search_history"},
 		},
-		// Rule 2: a table that still has no rows after seeding fails, naming the table.
+		"contentless-fts-does-not-hide-ordinary-content-table": {
+			files: map[string]string{
+				"0001_init.sql": `CREATE VIRTUAL TABLE docs USING fts5(body, content='');
+CREATE TABLE docs_content (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+INSERT INTO docs_content(body) VALUES ('retained document');`,
+				"0002_clear.sql": "DELETE FROM docs_content;",
+			},
+			fail: true, want: []string{"migrations: 0002_clear.sql:", "destroys existing data", "docs_content held"},
+		},
+		// Rule 2: a surviving table that still had no rows after seeding fails.
 		"unseedable-table": {
 			files: map[string]string{
 				"0001_init.sql": "CREATE TABLE impossible (x TEXT NOT NULL CHECK (0));\n",

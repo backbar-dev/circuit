@@ -33,6 +33,9 @@ func ParseMigrationChanges(name string, source []byte) (MigrationChanges, error)
 	for _, line := range commentLines(string(source)) {
 		parts := dataMarker.FindStringSubmatch(line)
 		if parts == nil {
+			if marker := misspeltDataMarker(line); marker != "" {
+				return MigrationChanges{}, fmt.Errorf("%s has a malformed data declaration, use %q", name, marker)
+			}
 			continue
 		}
 		value := strings.TrimSpace(parts[2])
@@ -54,6 +57,49 @@ func ParseMigrationChanges(name string, source []byte) (MigrationChanges, error)
 	}
 	slices.Sort(m.Targets)
 	return m, nil
+}
+
+// Look only at the beginning of a standalone SQL comment. A misspelling
+// needs a colon to look like a declaration. An exact directive name also
+// reserves its position when the colon itself was omitted.
+func misspeltDataMarker(line string) string {
+	comment, ok := strings.CutPrefix(strings.TrimSpace(line), "--")
+	if !ok {
+		return ""
+	}
+	head, _, colon := strings.Cut(comment, ":")
+	fields := strings.Fields(head)
+	if len(fields) == 0 {
+		return ""
+	}
+	name := strings.ToLower(strings.Join(fields, "-"))
+	for _, marker := range []struct{ name, example string }{
+		{"changes-data", "-- changes-data: table.column"},
+		{"destroys-data", "-- destroys-data: <reason>"},
+	} {
+		if (colon && oneMarkerTypo(name, marker.name)) || fields[0] == marker.name {
+			return marker.example
+		}
+	}
+	return ""
+}
+
+// Allow one missing, extra, replaced or transposed byte in a marker name.
+func oneMarkerTypo(name, marker string) bool {
+	for len(name) > 0 && len(marker) > 0 && name[0] == marker[0] {
+		name, marker = name[1:], marker[1:]
+	}
+	switch len(name) - len(marker) {
+	case -1:
+		return name == marker[1:]
+	case 0:
+		return name == "" || name[1:] == marker[1:] ||
+			len(name) >= 2 && name[0] == marker[1] && name[1] == marker[0] && name[2:] == marker[2:]
+	case 1:
+		return name[1:] == marker
+	default:
+		return false
+	}
 }
 
 // commentLines returns the lines of src that begin outside a string
