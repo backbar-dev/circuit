@@ -176,6 +176,16 @@ jobs:
         # The commit becomes the release ID the app sends in X-Release, if
         # the Dockerfile passes the RELEASE_ID argument to the link step.
         run: docker build --build-arg RELEASE_ID="$GITHUB_SHA" -t app:ci .
+      # Run the app's own binary only in this read-only job. A stale file
+      # could otherwise make a changed schema look identical to the old one.
+      - name: Compare the app's data definition with the built image
+        shell: bash
+        run: |
+          if [[ -f deploy/data.json ]]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+              --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
+              --entrypoint /app app:ci -data-definition | cmp deploy/data.json -
+          fi
       - name: The image contains no dev sign-in stand-in
         run: |
           id="$(docker create app:ci)"
@@ -482,6 +492,26 @@ jobs:
             printf '"org.vps-app-kit.declaration=%s"\n' "${json//\"/\"\"}"
             echo 'KIT_DECLARATION_EOF'
           } >> "$GITHUB_OUTPUT"
+      # Always override both labels, even on an older app. An empty
+      # value tells Machine there is no evidence for that image.
+      - id: data
+        name: Read the checked data definition
+        shell: bash
+        run: |
+          digest=
+          changes=
+          if [[ -f deploy/data.json ]]; then
+            digest="sha256:$(sha256sum <deploy/data.json | cut -d' ' -f1)"
+            changes=$(jq -ces '
+              if length == 1 and .[0].version == 1 and (.[0].migrations | type == "array")
+              then .[0].migrations | map(select(.targets | length > 0) | {migration, sha256, targets})
+              else error("expected one version 1 data definition")
+              end' deploy/data.json)
+          fi
+          {
+            printf 'digest=%s\nchanges=%s\n' "$digest" "$changes"
+            printf 'csv=%s\n' "${changes//\"/\"\"}"
+          } >> "$GITHUB_OUTPUT"
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -494,26 +524,31 @@ jobs:
           labels: |
             ${{ steps.meta.outputs.labels }}
             ${{ steps.declaration.outputs.label }}
+            run.backbar.data=${{ steps.data.outputs.digest }}
+            "run.backbar.data-changes=${{ steps.data.outputs.csv }}"
           sbom: true
           provenance: mode=max
-      # Read the label back from the registry and compare it with the file,
-      # so that a change in how the label is passed cannot publish a
-      # declaration the app did not write.
-      - name: The published image carries the declaration unchanged
-        if: steps.declaration.outputs.label != ''
+      # Inspect the pushed digest, checking every platform, before attestation.
+      - name: Read back the published declaration and data labels
         shell: bash
         env:
           IMAGE: ${{ steps.name.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
+          DATA: ${{ steps.data.outputs.digest }}
+          CHANGES: ${{ steps.data.outputs.changes }}
         run: |
-          got="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}' \
-            | jq -r '[if has("config") then . else .[] end | .config.Labels["org.vps-app-kit.declaration"] // ""] | unique
-                     | if length == 1 then .[0] else error("the platforms carry different declarations") end')"
-          if [[ "$got" != "$(tr -d '\n' <deploy/declaration.json)" ]]; then
-            echo "::error title=Declaration::The published image's org.vps-app-kit.declaration label differs from deploy/declaration.json." >&2
-            exit 1
+          declaration=
+          if [[ -f deploy/declaration.json ]]; then
+            declaration="$(tr -d '\n' <deploy/declaration.json)"
           fi
-          echo "The image carries its declaration: $got"
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}' \
+            | jq -e --arg decl "$declaration" --arg data "$DATA" --arg changes "$CHANGES" '
+              [if has("config") then . else .[] end | .config.Labels]
+              | length > 0 and all(.[];
+                  ($decl == "" or .["org.vps-app-kit.declaration"] == $decl) and
+                  .["run.backbar.data"] == $data and
+                  .["run.backbar.data-changes"] == $changes)
+              or error("published image labels differ from the checked files")' >/dev/null
       # GitHub signs build provenance only for public repositories on most
       # plans. A private repository's image still carries the OCI source and
       # revision labels and the SBOM; it skips the signed record.
