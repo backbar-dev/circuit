@@ -207,7 +207,7 @@ func needStack(t *testing.T, r gateRun) {
 
 // appService returns the app service's block of the compose file.
 func appService(compose string) string {
-	i := strings.Index(compose, "\n  starterapp:\n")
+	i := strings.Index(compose, "\n  \"starterapp\":\n")
 	if i < 0 {
 		return ""
 	}

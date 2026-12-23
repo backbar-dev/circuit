@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestMachineGatewayPin(t *testing.T) {
@@ -200,6 +203,37 @@ func TestPickSubnetAvoidsTakenRanges(t *testing.T) {
 	}
 	if err := pickSubnet(nil); err != nil || !testRange.Contains(netip.MustParseAddr(insideAddr)) {
 		t.Fatalf("%v %s", err, insideAddr)
+	}
+}
+
+// Compose treats bare null and true as YAML values, even in a mapping key.
+func TestStackKeepsServiceNamesAsText(t *testing.T) {
+	for _, name := range []string{"null", "true"} {
+		t.Run(name, func(t *testing.T) {
+			stack := new(tester)
+			if err := stack.writeStack("", name); err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(stack.dir)
+			data, err := os.ReadFile(filepath.Join(stack.dir, "compose.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var model struct {
+				Services map[any]struct {
+					DependsOn map[any]any `yaml:"depends_on"`
+				}
+			}
+			if err := yaml.Unmarshal(data, &model); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := model.Services[name]; !ok {
+				t.Errorf("missing service named %q", name)
+			}
+			if _, ok := model.Services["caddy"].DependsOn[name]; !ok {
+				t.Errorf("missing Caddy dependency named %q", name)
+			}
+		})
 	}
 }
 
