@@ -2,6 +2,7 @@ package declaration
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -143,6 +144,26 @@ func TestNonSpecificTag(t *testing.T) {
 	} {
 		if _, err := Read([]byte(s)); (err != nil) != refused {
 			t.Errorf("%q: %v, want refused %v", s, err, refused)
+		}
+	}
+}
+
+func TestRetiredMigrationAdvice(t *testing.T) {
+	minimal := readExample(t, "valid/minimal.backbar.yaml")
+	removed := Problem{StageSchema, "backbar.yaml: Remove deploy.migration from backbar.yaml and delete deploy if it is empty."}
+	unknown := Problem{StageSchema, `backbar.yaml: $: unknown key "deploy"`}
+	for _, tc := range []struct {
+		fields string
+		want   []Problem
+	}{
+		{"deploy: {migration: compatible}", []Problem{removed}},
+		{"deploy: {migration: null, strategy: recreate}", []Problem{removed, unknown}},
+		{"deploy: {strategy: recreate}", []Problem{unknown}},
+		{"datta: {}\ndeploy: {migration: none}", []Problem{removed, {StageSchema, `backbar.yaml: $: unknown key "datta"`}}},
+	} {
+		got := CheckFile([]byte(minimal + "\n" + tc.fields + "\n"))
+		if !slices.Equal(got.Problems, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.fields, got.Problems, tc.want)
 		}
 	}
 }

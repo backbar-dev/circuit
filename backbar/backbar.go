@@ -84,7 +84,6 @@ type File struct {
 	Settings  []Setting  `json:"settings,omitempty"`
 	Services  []Service  `json:"services,omitempty"`
 	Resources Resources  `json:"resources"`
-	Deploy    Deploy     `json:"deploy"`
 	// Relax and Capabilities are the protections the web service goes
 	// without, as for a service (A2.3, A5).
 	Relax        []string `json:"relax,omitempty"`
@@ -266,11 +265,6 @@ type ServiceHealth struct {
 // Resources is the memory ceiling.
 type Resources struct {
 	Memory string `json:"memory,omitempty"`
-}
-
-// Deploy holds the author's migration promise.
-type Deploy struct {
-	Migration string `json:"migration,omitempty"`
 }
 
 // Circuit is the circuit key: the records and libraries of package

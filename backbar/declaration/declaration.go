@@ -41,6 +41,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/backbar-dev/circuit/internal/jsonschema"
@@ -335,6 +336,9 @@ func readOne(r *Report, name string, b []byte, schema *jsonschema.Schema) map[st
 		return nil
 	}
 	probs := schema.Validate(doc)
+	if name == FileName {
+		probs = migrationAdvice(mapOf(doc["deploy"]), probs)
+	}
 	if len(probs) > maxSchemaProblems {
 		probs = probs[:maxSchemaProblems]
 	}
@@ -345,6 +349,23 @@ func readOne(r *Report, name string, b []byte, schema *jsonschema.Schema) map[st
 		return nil
 	}
 	return doc
+}
+
+// Machine reports the removal first. If the block also holds another
+// field it will still be invalid after the author follows that advice.
+// Leave the verdict and any other problems to the schema.
+func migrationAdvice(deploy map[string]any, problems []string) []string {
+	if _, present := deploy["migration"]; !present {
+		return problems
+	}
+	i := slices.Index(problems, `$: unknown key "deploy"`)
+	if i < 0 {
+		return problems
+	}
+	if len(deploy) == 1 {
+		problems = slices.Delete(problems, i, i+1)
+	}
+	return append([]string{"Remove deploy.migration from backbar.yaml and delete deploy if it is empty."}, problems...)
 }
 
 // checkCopyOffline makes the checks of Machine's check_server that need
