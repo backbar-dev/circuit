@@ -63,7 +63,9 @@ const legacyRenderer = "34abbb302c3346aafa5c6705a4c27f007bef7eaa"
 
 // Circuit v0.42.0 used the shared rules before Machine added the link check.
 const rulesOnlyRenderer = "44864332356a7cea0248152677a53711fe02efee"
-const bothHelpers = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const beforeCompose = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const allHelpers = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const composeTool = "docker/compose_tool.py"
 const links = "scripts/server/render-links.py"
 const rules = "scripts/server/backbarlib.py"
 
@@ -71,16 +73,19 @@ func rendererFixture(name, ref string) string {
 	switch name {
 	case "docker/render-caddy-routes.sh":
 		script := "touch \"$FAKE_DIR/rendered\"\n"
-		if ref == bothHelpers {
+		if ref == beforeCompose || ref == allHelpers {
 			script += `test -s "$(dirname "$0")/../scripts/server/render-links.py" || exit 1` + "\n"
 		}
 		if ref != legacyRenderer {
 			script += `test -s "$(dirname "$0")/../$FAKE_RULES" || exit 1` + "\n"
 		}
 		return script + `mkdir -p "$2" && printf 'starterapp\tadmin\n' > "$2/app-roles.tsv"`
+	case "docker/check-restore-guard.py":
+		if ref == allHelpers {
+			return `# runpy.run_path(str(Path(__file__).with_name("compose_tool.py")))`
+		}
 	case "docker/stacklib.py":
-		// Both newer overrides need the rules for this fixture. The
-		// default still has to verify them when no helper imports them.
+		// The default still has to verify the rules without an import.
 		if ref != legacyRenderer && ref != defaultScaffoldRef {
 			return "# import scripts/server/backbarlib.py"
 		}
@@ -245,8 +250,8 @@ func TestMachineRendererInputs(t *testing.T) {
 		t.Fatal("the default renderer revision differs from the vendored Machine specification")
 	}
 	names := strings.Fields(rendererInputs)
-	if len(names) != 9 || names[7] != links || names[8] != rules {
-		t.Fatal("expected the seven Docker files followed by the link check and shared rules")
+	if len(names) != 10 || names[7] != composeTool || names[8] != links || names[9] != rules {
+		t.Fatal("expected seven renderer files followed by the Compose helper, link check and shared rules")
 	}
 	for _, name := range names[:7] {
 		if filepath.Dir(name) != "docker" {
@@ -286,22 +291,26 @@ func TestKitgateIncompleteRenderer(t *testing.T) {
 		t.Setenv("KITGATE_TEST_UNLOCKED", rules)
 		refused(t, rules+" differs from spec/machine.lock")
 	})
-	for _, helper := range []string{links, rules} {
+	for _, helper := range []string{composeTool, links, rules} {
 		t.Run("legacy override without "+helper, func(t *testing.T) {
 			t.Setenv("KITGATE_TEST_MISSING", helper)
 			needStack(t, runKitgate(t, plainAppYAML, "-scaffold-ref", legacyRenderer))
 		})
 		t.Run("override requiring "+helper, func(t *testing.T) {
 			t.Setenv("KITGATE_TEST_MISSING", helper)
-			refused(t, "fetching "+helper, "-scaffold-ref", bothHelpers)
+			refused(t, "fetching "+helper, "-scaffold-ref", allHelpers)
 		})
 	}
 	t.Run("override with shared rules only", func(t *testing.T) {
 		t.Setenv("KITGATE_TEST_MISSING", links)
 		needStack(t, runKitgate(t, plainAppYAML, "-scaffold-ref", rulesOnlyRenderer))
 	})
-	t.Run("override with both helpers", func(t *testing.T) {
-		needStack(t, runKitgate(t, plainAppYAML, "-scaffold-ref", bothHelpers))
+	t.Run("override before the Compose helper", func(t *testing.T) {
+		t.Setenv("KITGATE_TEST_MISSING", composeTool)
+		needStack(t, runKitgate(t, plainAppYAML, "-scaffold-ref", beforeCompose))
+	})
+	t.Run("override with all helpers", func(t *testing.T) {
+		needStack(t, runKitgate(t, plainAppYAML, "-scaffold-ref", allHelpers))
 	})
 }
 
