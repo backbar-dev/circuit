@@ -895,11 +895,14 @@ func (t *tester) checkRender(snippet, service string) {
 		"apps/" + service + "/" + service + ".caddy": snippet,
 	}
 	// The default must match every locked input before anything runs.
-	// A developer can select another commit. Older renderers predate the
-	// shared rules, so fetch the library last if any helper references it.
+	// Older overrides may predate the link check or the shared rules.
+	// The inputs list puts each helper after the files that refer to it.
 	pinned := *scaffoldRef == defaultScaffoldRef
-	needRules := pinned
+	needLinks, needRules := pinned, pinned
 	for _, name := range strings.Fields(rendererInputs) {
+		if name == "scripts/server/render-links.py" && !needLinks {
+			continue
+		}
 		if name == "scripts/server/backbarlib.py" && !needRules {
 			continue
 		}
@@ -915,6 +918,7 @@ func (t *tester) checkRender(snippet, service string) {
 				return
 			}
 		}
+		needLinks = needLinks || strings.Contains(body, "render-links.py")
 		needRules = needRules || strings.Contains(body, "backbarlib")
 		files[name] = body
 	}
