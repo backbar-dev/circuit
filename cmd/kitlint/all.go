@@ -87,6 +87,11 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 
 // --- compose: the CIS Docker section 5 block ------------------------------
 
+// monitorEvidence is the one folder of the server that an app may mount: what
+// Machine's collector publishes for Monitor, read-only, in the service monitor
+// of the app monitor. Machine's check-compose-hardening.py allows the same one.
+const monitorEvidence = "/var/lib/backbar-monitor/public:/evidence:ro"
+
 func checkCompose(root string, m *manifest.Manifest) []finding {
 	rel := filepath.Join("deploy", "apps", m.Name, "docker-compose.yml")
 	b, err := os.ReadFile(filepath.Join(root, rel))
@@ -153,6 +158,9 @@ func checkCompose(root string, m *manifest.Manifest) []finding {
 			}
 		}
 		for _, v := range listStrings(s["volumes"]) {
+			if v == monitorEvidence && m.Name == "monitor" && name == "monitor" {
+				continue
+			}
 			src, _, _ := strings.Cut(v, ":")
 			if strings.HasPrefix(src, "/") || strings.HasPrefix(src, "~") || strings.Contains(src, "docker.sock") {
 				bad(where + "volume " + src + " mounts a host path; use a named volume, and for files the host produces, an external one the platform creates (\"Reading files the host produces\" in docs/RECIPES.md)")

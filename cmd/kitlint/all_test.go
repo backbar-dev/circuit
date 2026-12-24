@@ -97,6 +97,50 @@ func TestHostFilesThroughAnExternalVolume(t *testing.T) {
 	}
 }
 
+// Monitor alone may mount the folder that Machine's collector publishes, in
+// exactly the form that Machine's own check allows.
+func TestMonitorEvidence(t *testing.T) {
+	const mount = "/var/lib/backbar-monitor/public:/evidence:ro"
+	monitor := demo()
+	monitor.Name = "monitor"
+	web := strings.Replace(goodCompose, "  demo:", "  monitor:", 1)
+	other := strings.Replace(strings.TrimPrefix(goodCompose, "services:\n"), "  demo:", "  other:", 1)
+	volumes := func(v string) string { return "    volumes:\n      - " + v + "\n" }
+	check := func(m *manifest.Manifest, compose string) string {
+		t.Helper()
+		root := t.TempDir()
+		write(t, root, "deploy/apps/"+m.Name+"/docker-compose.yml", compose)
+		return rules(checkCompose(root, m))
+	}
+	if got := check(monitor, web+volumes(mount)); got != "" {
+		t.Fatalf("Monitor's evidence was refused:\n%s", got)
+	}
+	for name, v := range map[string]string{
+		"writable":       "/var/lib/backbar-monitor/public:/evidence",
+		"written so":     "/var/lib/backbar-monitor/public:/evidence:rw",
+		"more options":   mount + ",z",
+		"the parent":     "/var/lib/backbar-monitor:/evidence:ro",
+		"private state":  "/var/lib/backbar-monitor/state:/evidence:ro",
+		"a way out":      "/var/lib/backbar-monitor/public/..:/evidence:ro",
+		"a second slash": "//var/lib/backbar-monitor/public:/evidence:ro",
+		"the settings":   "/etc/backbar-monitor:/evidence:ro",
+		"another place":  "/var/lib/backbar-monitor/public:/data:ro",
+	} {
+		if got := check(monitor, web+volumes(v)); !strings.Contains(got, "mounts a host path") {
+			t.Errorf("%s: %s was not refused:\n%s", name, v, got)
+		}
+	}
+	if got := check(monitor, web+"    volumes:\n      - type: bind\n        source: /var/lib/backbar-monitor/public\n        target: /evidence\n        read_only: true\n"); !strings.Contains(got, "bind mount") {
+		t.Errorf("the long form was not refused:\n%s", got)
+	}
+	if got := check(demo(), goodCompose+volumes(mount)); !strings.Contains(got, "mounts a host path") {
+		t.Errorf("another app may not mount it:\n%s", got)
+	}
+	if got := check(monitor, web+other+volumes(mount)); !strings.Contains(got, "service other: volume") {
+		t.Errorf("another service of Monitor may not mount it:\n%s", got)
+	}
+}
+
 func TestEnvExample(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "deploy/apps/demo/.env.example", "PUBLIC_URL=https://x\nSMTP_PASS=CHANGE_ME\nAPI_KEY=\n#SECRET_TOKEN=CHANGE_ME\n")
