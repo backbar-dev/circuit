@@ -5,4 +5,5 @@ docker/render-app-uids.py
 docker/render-caddy-routes.sh
 docker/render-egress.py
 docker/stacklib.py
+scripts/server/render-links.py
 scripts/server/backbarlib.py
