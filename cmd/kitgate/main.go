@@ -895,11 +895,14 @@ func (t *tester) checkRender(snippet, service string) {
 		"apps/" + service + "/" + service + ".caddy": snippet,
 	}
 	// The default must match every locked input before anything runs.
-	// Older overrides may predate the link check or the shared rules.
+	// Older overrides may predate one or more of the helpers.
 	// The inputs list puts each helper after the files that refer to it.
 	pinned := *scaffoldRef == defaultScaffoldRef
-	needLinks, needRules := pinned, pinned
+	needCompose, needLinks, needRules := pinned, pinned, pinned
 	for _, name := range strings.Fields(rendererInputs) {
+		if name == "docker/compose_tool.py" && !needCompose {
+			continue
+		}
 		if name == "scripts/server/render-links.py" && !needLinks {
 			continue
 		}
@@ -918,6 +921,7 @@ func (t *tester) checkRender(snippet, service string) {
 				return
 			}
 		}
+		needCompose = needCompose || strings.Contains(body, "compose_tool.py")
 		needLinks = needLinks || strings.Contains(body, "render-links.py")
 		needRules = needRules || strings.Contains(body, "backbarlib")
 		files[name] = body
