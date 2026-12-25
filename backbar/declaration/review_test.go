@@ -148,17 +148,21 @@ func TestNonSpecificTag(t *testing.T) {
 	}
 }
 
-func TestRetiredMigrationAdvice(t *testing.T) {
+func TestDeployAdvice(t *testing.T) {
 	minimal := readExample(t, "valid/minimal.backbar.yaml")
 	removed := Problem{StageSchema, "backbar.yaml: Remove deploy.migration from backbar.yaml and delete deploy if it is empty."}
-	unknown := Problem{StageSchema, `backbar.yaml: $: unknown key "deploy"`}
+	block := Problem{StageSchema, "backbar.yaml: Remove the deploy block from backbar.yaml. The server owner chooses deploy.strategy in backbar-decisions.yaml."}
 	for _, tc := range []struct {
 		fields string
 		want   []Problem
 	}{
 		{"deploy: {migration: compatible}", []Problem{removed}},
-		{"deploy: {migration: null, strategy: recreate}", []Problem{removed, unknown}},
-		{"deploy: {strategy: recreate}", []Problem{unknown}},
+		{"deploy: {migration: null, strategy: recreate}", []Problem{removed, block}},
+		{"deploy: {strategy: recreate}", []Problem{block}},
+		{"deploy: {}", []Problem{block}},
+		{"deploy:", []Problem{block}},
+		{"deploy: migration", []Problem{block}},
+		{"datta: {}\ndeploy: {}", []Problem{{StageSchema, `backbar.yaml: $: unknown key "datta"`}, block}},
 		{"datta: {}\ndeploy: {migration: none}", []Problem{removed, {StageSchema, `backbar.yaml: $: unknown key "datta"`}}},
 	} {
 		got := CheckFile([]byte(minimal + "\n" + tc.fields + "\n"))
