@@ -337,7 +337,7 @@ func readOne(r *Report, name string, b []byte, schema *jsonschema.Schema) map[st
 	}
 	probs := schema.Validate(doc)
 	if name == FileName {
-		probs = migrationAdvice(mapOf(doc["deploy"]), probs)
+		probs = deployAdvice(mapOf(doc["deploy"]), probs)
 	}
 	if len(probs) > maxSchemaProblems {
 		probs = probs[:maxSchemaProblems]
@@ -351,15 +351,15 @@ func readOne(r *Report, name string, b []byte, schema *jsonschema.Schema) map[st
 	return doc
 }
 
-// Machine reports the removal first. If the block also holds another
-// field it will still be invalid after the author follows that advice.
-// Leave the verdict and any other problems to the schema.
-func migrationAdvice(deploy map[string]any, problems []string) []string {
-	if _, present := deploy["migration"]; !present {
-		return problems
-	}
+// Explain only the schema's refusal of the app's top-level key. Machine
+// reports migration first and keeps the block advice if other fields remain.
+func deployAdvice(deploy map[string]any, problems []string) []string {
 	i := slices.Index(problems, `$: unknown key "deploy"`)
 	if i < 0 {
+		return problems
+	}
+	problems[i] = "Remove the deploy block from backbar.yaml. The server owner chooses deploy.strategy in backbar-decisions.yaml."
+	if _, present := deploy["migration"]; !present {
 		return problems
 	}
 	if len(deploy) == 1 {
