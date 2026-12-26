@@ -100,6 +100,25 @@ jobs:
           if [ -n "${BASE_SHA:-}" ]; then
             printf '%s\n' "$PR_BODY" | go run ./cmd/kitregister impact -dir . -base "$BASE_SHA"
           fi
+      - name: Check the pinned manifests when the catalogue or its reader changes
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$BASE_SHA" HEAD -- features/sources.yaml capabilities.yaml \
+              register cmd/kitregister .github/workflows/ci.yml; then
+            exit 0
+          fi
+          # Read the public projects' Git history without checking out their files.
+          # Pin first so that a missing manifest fails even without strict warnings.
+          repos=$(mktemp -d)
+          for repo in machine label gas block; do
+            git clone -q --no-checkout --single-branch --branch main \
+              "https://github.com/backbar-dev/$repo.git" "$repos/$repo"
+          done
+          go run ./cmd/kitregister pin -sources features/sources.yaml -checkouts "$repos" -out "$repos/lock.yaml"
+          go run ./cmd/kitregister check -sources "$repos/lock.yaml" -checkouts "$repos"
       - name: Fuzz the identity parser briefly
         run: go test -run '^$' -fuzz FuzzFromRequest -fuzztime 30s ./gateway/
       - name: Fuzz the signed identity verifier briefly
