@@ -48,10 +48,9 @@ writes into the file, and would refuse a photo that does not decode.
 
 ## The backup
 
-The server's backup copies the database's snapshot folder, not the live
-database. Files therefore need a place in the backup of their own, and the
-copy must agree with the snapshot: a row in the snapshot must never name a
-file the backup lacks. The kit would save each file and flush it to disk
+Machine takes a consistent SQLite copy of the database for the backup.
+The backup must also cover the files named in that copy. Each restored
+row must lead to a file that exists. The kit would save each file and flush it to disk
 before it adds the row that names it, and delete a file only after its row
 has gone. The backup would copy the snapshot first and the files second, so
 that every row in the snapshot finds its file. A file without a row, left by

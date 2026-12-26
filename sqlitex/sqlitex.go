@@ -2,7 +2,7 @@
 // platform should: WAL (checked, not assumed), synchronous=FULL, foreign keys
 // on every connection, a busy timeout, one writer, an engine no older than
 // MinSQLiteVersion, embedded migrations that cannot be edited once run, and a
-// consistent snapshot file for the backup to copy.
+// consistent local snapshot on request.
 //
 // The driver is modernc.org/sqlite, which is pure Go, so the binary stays
 // static and the image distroless.
@@ -337,9 +337,8 @@ func Check(ctx context.Context, db *sql.DB) error {
 }
 
 // Snapshot writes a consistent copy of the database at dbPath to dest with
-// VACUUM INTO. restic copying the live file and its WAL at different
-// instants can produce a backup that does not restore; the snapshot is
-// always a whole database, so the backup points at the snapshot folder.
+// VACUUM INTO. The copy includes the committed data in the WAL.
+// Machine makes a separate SQLite copy for the server backup.
 //
 // It runs on its own connection, so the app's single connection stays free
 // for requests while the copy is made. It writes beside dest, syncs, sets
