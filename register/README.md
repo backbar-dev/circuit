@@ -6,36 +6,52 @@ that the manifest agrees with the repository. The [accepted design](../design-do
 sets the meaning of each status. A proposal or decision remains authoritative;
 a generated register is not another document to maintain.
 
-An app needs only its own `capabilities.yaml`:
+## Search one repository
+
+Run the examples from a Circuit checkout with Go installed. For an app with
+its own `capabilities.yaml`, give the path to its Git checkout.
 
 ```sh
 go run ./cmd/kitregister find -dir /path/to/app shift swaps
 ```
 
-For Backbar's combined register, `features/sources.yaml` names the participating
-repositories. Put each non-self checkout under the directory passed to
-`-checkouts`, with the basename in its `repo` field. The catalogue now includes
-Circuit, Machine and Label. Other repositories are not searched automatically.
+## Search across projects
+
+Read [the catalogue](../features/sources.yaml) to see which projects take
+part. Put a full Git checkout of each other project beside Circuit, using
+the folder name in `repo`. For example, Label goes in `../label`. Each
+checkout needs the commit named in `ref`.
+
+```sh
+go run ./cmd/kitregister find -sources features/sources.yaml -checkouts .. engineering dashboard
+```
+
+The first match should be Label’s shared dashboard presentation. Check
+the cited code and tests. A result can show `implementation present` and
+`unreleased` together. The commit contains the code, but the checkout has
+no matching release tag for it. Check the installed version separately.
 
 ## Freeze the source commits for a run
 
-`pin` writes a new sources file using the existing schema. It resolves all refs,
-including self HEAD, to full commit IDs. Without an override it uses the ref
-already in the catalogue. An override names exactly one existing component:
+`pin` resolves the catalogue's refs, including Circuit's own HEAD, to full
+commit IDs. Give each run a fresh output folder so you can keep the lock
+with the results.
 
 ```sh
+run=$(mktemp -d) &&
 go run ./cmd/kitregister pin \
-  -dir . -sources features/sources.yaml -checkouts /path/to/components \
-  -ref Machine=origin/main -ref Label=origin/main \
-  -out /tmp/backbar-sources.lock.yaml
-
+  -dir . -sources features/sources.yaml -checkouts .. \
+  -out "$run/sources.lock.yaml" &&
 go run ./cmd/kitregister find \
-  -dir . -sources /tmp/backbar-sources.lock.yaml -checkouts /path/to/components \
-  engineering dashboard
-
+  -dir . -sources "$run/sources.lock.yaml" -checkouts .. \
+  engineering dashboard &&
 go run ./cmd/kitregister check \
-  -dir . -sources /tmp/backbar-sources.lock.yaml -checkouts /path/to/components
+  -dir . -sources "$run/sources.lock.yaml" -checkouts ..
 ```
+
+To try a different commit, add `-ref Label=refs/heads/main` to `pin` if
+your Label checkout has that branch. Each `-ref` names one component in
+the catalogue. Without an override, `pin` uses its recorded ref.
 
 The output must not exist, and its parent directory must already exist. The
 command creates a complete file with mode 0600 without replacing an existing

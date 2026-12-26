@@ -10,10 +10,27 @@ components:
     self: true
     ref: HEAD
     manifest: capabilities.yaml
-  # Bootstrap catalogue. Restore Machine after its signed renderer inputs are verified.
+  - name: Machine
+    repo: machine
+    github: backbar-dev/machine
+    ci_workflow: ci.yml
+    ref: f4dc848bb030d11c94b2979c895644ea5120ffb6
+    manifest: capabilities.yaml
   - name: Label
     repo: label
     github: backbar-dev/label
     ci_workflow: ci.yml
-    ref: 1e8996715017402c3df012d0cddf853f87ba12fd
+    ref: 8aafdd8ecc0d9e8ab0327f375394d2df583dfa41
+    manifest: capabilities.yaml
+  - name: Gas
+    repo: gas
+    github: backbar-dev/gas
+    ci_workflow: ci.yml
+    ref: 5654a02ee5b332962f7f44da78e3ce8c81ee1f25
+    manifest: capabilities.yaml
+  - name: Block
+    repo: block
+    github: backbar-dev/block
+    ci_workflow: ci.yml
+    ref: 1921dbdf7f09864f2b2be9278d0c9b900feb6e2d
     manifest: capabilities.yaml

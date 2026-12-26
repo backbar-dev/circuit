@@ -35,7 +35,7 @@ capabilities:
   - id: circuit.verified-identity
     name: Identity from the gateway
     kind: capability
-    summary: An app trusts only the identity the gateway signs, verifying each assertion and its key before it reads the user.
+    summary: With GATEWAY_ASSERTION=enforce, a guarded request needs a valid identity assertion signed by the gateway for this app.
     aka: [signed assertion, remote-user, gateway headers, signing key rotation, ML-DSA]
     code:
       - gateway/identity.go
@@ -51,13 +51,13 @@ capabilities:
       - gateway/assertion_keys_test.go
       - gateway/assertion_vectors_test.go
       - gateway/assertion_removed_claims_test.go
-    docs: [vps-scaffold-auth:security/app-identity-contract.md]
+    docs: [interlock:security/app-identity-contract.md]
     assurance: [App kit]
 
   - id: circuit.access-levels
     name: Five access levels enforced by the router
     kind: capability
-    summary: Each route declares one of five access levels, and the router refuses a request that does not hold it before any handler runs.
+    summary: The router checks the access level of each route before calling its handler, from public pages to pages that require a named role.
     aka: [roles, access matrix, permissions, who can see a page]
     code:
       - access
@@ -72,7 +72,7 @@ capabilities:
   - id: circuit.word-filter
     name: Word filter for shared demonstration text
     kind: capability
-    summary: With WORD_FILTER=on, the router refuses a form whose text contains a listed word, with a 422 and the owner-approved message, before any handler runs.
+    summary: With WORD_FILTER=on, a listed word in a POST, PUT or PATCH form stops the handler and returns 422, except on webhook routes.
     aka: [profanity filter, demo filter, banned words]
     code:
       - wordfilter
@@ -94,7 +94,7 @@ capabilities:
       - router/router_test.go
       - ownership/removed_test.go
       - serve/removed_test.go
-    decision: [vps-base-template:design-docs/decisions/team-model.md]
+    decision: [machine:design-docs/decisions/team-model.md]
     retired:
       reason: Teams were removed from Backbar before the release candidate. An app that still declares them, or a server that still sets their settings, is refused at start, and a group that needs its own records runs a separate copy of the app.
       decision: design-docs/decisions/remove-teams.md
@@ -106,7 +106,7 @@ capabilities:
     aka: [workspace, tenant, rename, deprecated alias] # retired-term-ok: old names kept so a search finds the capability
     tests:
       - internal/removed/names_test.go
-    decision: [vps-base-template:design-docs/decisions/name-for-a-team-first-rename.md]
+    decision: [machine:design-docs/decisions/name-for-a-team-first-rename.md]
     retired:
       reason: The published one-version transition ended with the promised v0.30.0 removal. Teams themselves were later removed, as design-docs/decisions/remove-teams.md records.
       decision: design-docs/decisions/remove-team-rename-aliases.md
@@ -120,7 +120,7 @@ capabilities:
     tests:
       - manifest/removed_test.go
       - internal/removed/names_test.go
-    decision: [vps-base-template:design-docs/decisions/team-storage.md]
+    decision: [machine:design-docs/decisions/team-storage.md]
     retired:
       reason: Removed with teams. Every app keeps its records in its one database.
       decision: design-docs/decisions/remove-teams.md
@@ -184,7 +184,7 @@ capabilities:
       - sqlitex/metadata_test.go
       - sqlitex/targets_test.go
       - testkit/startup_test.go
-    decision: [vps-base-template:design-docs/decisions/replica-safety-without-scaling.md]
+    decision: [machine:design-docs/decisions/replica-safety-without-scaling.md]
 
   - id: circuit.job-queue
     name: Job queue on SQLite
@@ -208,7 +208,7 @@ capabilities:
       - schedule
     tests:
       - schedule/schedule_test.go
-    decision: [vps-base-template:design-docs/decisions/headless-gas.md]
+    decision: [machine:design-docs/decisions/headless-gas.md]
 
   - id: circuit.mail
     name: Mail through the queue
