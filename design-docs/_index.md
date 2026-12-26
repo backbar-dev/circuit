@@ -41,7 +41,7 @@ heading "Security defaults".
 | Generated Caddy routes | The app's Caddy snippet, with its role lines, is generated from the same route list, so the two gates cannot disagree, and any path the app did not register is answered 404. | [Who can reach each page](who-can-reach-each-page.md) |
 | Security headers | Every response carries a strict content security policy and the other standard headers, and a form posted from any other site is refused. | [Pages, forms and cookies](pages-forms-and-cookies.md) |
 | Device cookies | The device package is the only way an app keeps a cookie, and its cookies are signed and locked to the app's own site. | [Pages, forms and cookies](pages-forms-and-cookies.md) |
-| SQLite | The database opens with safe settings, a schema change that has already run can never be edited, and the backup copies a consistent snapshot. | [Data and connections](data-and-connections.md) |
+| SQLite | The database opens with safe settings, a schema change that has already run can never be edited, and the app can take a consistent local snapshot. | [Data and connections](data-and-connections.md) |
 | Egress | Outbound calls reach only the services the app's manifest lists, over HTTPS, and never an address inside the server. | [Data and connections](data-and-connections.md) |
 | Webhooks | A delivery from an outside service is admitted only with a valid signature, and a replayed delivery is refused. | [Data and connections](data-and-connections.md) |
 | kitlint | CI fails an app that builds its own network client, handles a cookie outside the kit, or writes markup that would break the security policy, among other checks on the whole repository. | [The checks in CI](the-checks-in-ci.md) |

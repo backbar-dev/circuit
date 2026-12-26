@@ -51,7 +51,7 @@ opens that file the same way in every app.
 | Owner only | The database and its log file are readable by the app's own user and nobody else. |
 | Fixed history | Schema changes are numbered files, each run once in its own transaction. The kit records a fingerprint of each file and refuses to start if a file that has already run has since been edited, so a change to the schema is always a new file. kitlint also fails a pull request that edits or deletes a file that has already been merged. |
 | Integrity | The app can ask SQLite for a quick check at start-up and daily, and the kit reports damage as its own error so that the app can raise an alert. |
-| Snapshot for the backup | The kit writes a complete copy of the database on a schedule the app sets, and the server's backup copies that snapshot rather than the live file. Copying a live file and its log at different instants can produce a backup that does not restore. The snapshot is written beside the old one and renamed over it, so a failure part-way leaves the previous snapshot intact. |
+| SQLite snapshots | The app can schedule a local copy. Circuit writes it beside the previous copy and renames it when complete. Machine takes its own consistent copy of the database for the [server backup](why-this-stack.md#backups). |
 
 ## Outbound calls
 

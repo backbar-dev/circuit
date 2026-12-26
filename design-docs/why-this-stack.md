@@ -52,9 +52,15 @@ and the app publishes no port that anything other than Caddy can reach.
 
 ## Backups
 
-The kit writes a consistent snapshot of the database with `VACUUM INTO` on a
-schedule the app sets, and the server's restic backup copies that snapshot.
-Restoring an app's data means putting one file back.
+Circuit can write a local copy of the database with `VACUUM INTO` on a
+schedule the app sets. A save can arrive after that copy.
+
+Machine uses SQLite to take a consistent copy at backup time. Check that
+the backup covers the data volume where the app opens its database. For
+a Gas app installed from its own Compose file, use the volume root for
+`BACKUP_PATHS`, keep `SQLITE_SNAPSHOT=true` and exclude the separate hourly
+folder with `BACKUP_EXCLUDE`. Test a restore by reopening a record saved
+after the hourly copy and before the server backup.
 
 ## When to choose something else
 
