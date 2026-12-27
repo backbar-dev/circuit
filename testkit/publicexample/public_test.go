@@ -6,9 +6,11 @@ package publicexample_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -22,6 +24,7 @@ import (
 	"github.com/backbar-dev/circuit/router"
 	"github.com/backbar-dev/circuit/sqlitex"
 	"github.com/backbar-dev/circuit/testkit"
+	"github.com/backbar-dev/circuit/wordfilter"
 )
 
 const origin = "https://example.example.org"
@@ -30,8 +33,9 @@ const origin = "https://example.example.org"
 // catches it.
 var bug = os.Getenv("TESTKIT_BUG")
 
-func TestPublicForm(t *testing.T) {
-	signer := testkit.SignedIdentity(t, "example")
+// app returns the suggestion box, its database and its manifest.
+func app(t *testing.T) (http.Handler, *sql.DB, *manifest.Manifest) {
+	t.Helper()
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +113,12 @@ func TestPublicForm(t *testing.T) {
 		}
 		fmt.Fprint(w, b)
 	})
+	return rt, db, m
+}
+
+func TestPublicForm(t *testing.T) {
+	signer := testkit.SignedIdentity(t, "example")
+	rt, db, m := app(t)
 	post := func(path string, v url.Values) *http.Request {
 		r, _ := http.NewRequest(http.MethodPost, path, strings.NewReader(v.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -149,6 +159,37 @@ func TestPublicForm(t *testing.T) {
 			return r
 		}),
 	})
+}
+
+// With the word filter on, a form that cannot be read completely stores
+// nothing, and one that can is stored.
+func TestUnreadableFormStoresNothing(t *testing.T) {
+	testkit.SignedIdentity(t, "example")
+	t.Setenv(wordfilter.Env, "on")
+	rt, db, _ := app(t)
+	send := func(target, body string) (status, stored int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, r)
+		if err := db.QueryRow(`SELECT count(*) FROM suggestions`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return w.Code, stored
+	}
+	for _, tc := range []struct{ name, target, body string }{
+		{"in the body", "/suggest", "body=shit&x=%zz"},
+		{"in the address", "/suggest?x=%zz", "body=shit"},
+	} {
+		if status, stored := send(tc.target, tc.body); status != http.StatusBadRequest || stored != 0 {
+			t.Errorf("%s: status %d with %d stored, want 400 with none", tc.name, status, stored)
+		}
+	}
+	if status, stored := send("/suggest", "body=More+chairs"); status != http.StatusSeeOther || stored != 1 {
+		t.Errorf("a readable form: status %d with %d stored, want 303 with one", status, stored)
+	}
 }
 
 // The gated list must still refuse a tampered assertion: an app that does

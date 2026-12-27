@@ -162,6 +162,7 @@ func errClass(err error) string {
 }
 
 func TestGoldenConditionsAreUnchanged(t *testing.T) {
+	t.Setenv(gateway.EnvAssertion, "off")
 	p := plainPolicy(t)
 	got := strings.Join(conditions(t, p, ctxFor), "\n") + "\n"
 	path := filepath.Join("testdata", "conditions.golden")

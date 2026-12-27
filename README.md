@@ -1451,6 +1451,10 @@ check also catches letters repeated, digits and symbols standing for letters
 short and makes no attempt at completeness. The router never logs what was
 submitted.
 
+The router also checks the query of each POST, PUT or PATCH, whatever its body
+holds. A form that cannot be read completely is refused with 400, and one that
+is too large with 413, before the handler runs.
+
 The default answer is a small page that shows `wordfilter.Message`. To show
 the message beside the field instead, set `router.Options.WordFilterRefused`
 to a function that receives the field's name and the message, and render the
@@ -1595,13 +1599,22 @@ the previous release still reads or writes. Move readers and writers over
 while both representations work. Remove the old data in a later release
 after the previous version can work without it. Keep each intervening
 candidate scenario compatible with its base, including its seed and
-rollback writes. Code-only stages still need the round trip once the check
+rollback writes. Update the fixture when the business meaning of existing
+records changes. Code-only stages still need the round trip once the check
 applies. A first installation with no evidence of a prior store has no
 rollback trial. Add the definition and scenario from the start so the next
 release can exercise the first version.
 
 The local check runs Go tests against disposable databases and records
 build and CI evidence.
+
+## Upgrading from v0.43
+
+### Security defaults
+
+With `WORD_FILTER=on`, the router now refuses a form that cannot be read completely. The answer is 400, or 413 when the form is too large, and the handler does not run. The router also checks the query of every POST, PUT and PATCH outside a webhook, whatever its body holds. An app that leaves the filter off behaves as before.
+
+An app with the filter on needs no change, because browsers send forms that can be read. A script or test that builds a form by hand should encode it with `url.Values.Encode` or `mime/multipart`. `router.Options.WordFilterRefused` is still called only for a listed word.
 
 ## Upgrading the app CI workflow
 
