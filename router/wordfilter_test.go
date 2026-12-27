@@ -199,3 +199,63 @@ func TestWordFilterLeavesReadableRequestsToTheHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestWordFilterCoversOtherMethods(t *testing.T) {
+	const (
+		urlencoded = "application/x-www-form-urlencoded"
+		multipart  = "multipart/form-data; boundary=b"
+	)
+	word := formParts([2]string{`name="body"`, "shit"})
+	large := "body=" + strings.Repeat("a", 2048)
+	for _, tc := range []struct {
+		name, method, target, contentType, body string
+		undeclared                              bool // the request does not give its length
+		on                                      int  // the status with the filter on; it is 200 with it off
+	}{
+		{name: "multipart", method: "DELETE", target: "/x", contentType: multipart, body: word, on: 422},
+		{name: "urlencoded", method: "DELETE", target: "/x", contentType: urlencoded, body: "body=shit", on: 422},
+		{name: "address", method: "DELETE", target: "/x?body=shit", on: 422},
+		{name: "another method", method: "REPORT", target: "/x", contentType: multipart, body: word, on: 422},
+		{name: "multipart, incomplete", method: "DELETE", target: "/x", contentType: multipart, body: strings.TrimSuffix(word, "--b--\r\n"), on: 400},
+		{name: "urlencoded, incomplete", method: "DELETE", target: "/x", contentType: urlencoded, body: "body=a&x=%zz", on: 400},
+		{name: "address, incomplete", method: "DELETE", target: "/x?x=%zz", on: 400},
+		{name: "urlencoded, too large", method: "DELETE", target: "/x", contentType: urlencoded, body: large, undeclared: true, on: 413},
+		{name: "no text", method: "DELETE", target: "/x", on: 200},
+		{name: "ordinary text", method: "DELETE", target: "/x?q=1", contentType: urlencoded, body: "body=Hello", on: 200},
+		{name: "json", method: "DELETE", target: "/x", contentType: "application/json", body: `{"a":1}`, on: 200},
+		{name: "get", method: "GET", target: "/x?body=shit", on: 200},
+		{name: "head", method: "HEAD", target: "/x?body=shit", on: 200},
+		{name: "options", method: "OPTIONS", target: "/x?body=shit", on: 200},
+		{name: "trace", method: "TRACE", target: "/x?body=shit", on: 200},
+	} {
+		for _, on := range []bool{true, false} {
+			rt := New(Options{PublicOrigin: origin, MaxBody: 1024, WordFilter: wordfilter.New(on)})
+			ran, got := false, ""
+			rt.HandleFunc("/x", access.Public("test"), func(w http.ResponseWriter, r *http.Request) {
+				ran = true
+				b, _ := io.ReadAll(r.Body)
+				got = string(b)
+			})
+			req := httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))
+			if tc.undeclared {
+				req.ContentLength = -1
+			}
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			req.Header.Set("Origin", origin)
+			rec := httptest.NewRecorder()
+			rt.ServeHTTP(rec, req)
+			want := 200
+			if on {
+				want = tc.on
+			}
+			if rec.Code != want || ran != (want == 200) {
+				t.Errorf("%s, filter on=%v: status %d, handler ran=%v, want %d", tc.name, on, rec.Code, ran, want)
+			}
+			if ran && tc.on == 200 && got != tc.body {
+				t.Errorf("%s: the handler read the body %q, want %q", tc.name, got, tc.body)
+			}
+		}
+	}
+}

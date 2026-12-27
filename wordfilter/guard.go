@@ -1,8 +1,10 @@
 package wordfilter
 
 import (
+	"bytes"
 	"errors"
 	"html"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -23,9 +25,9 @@ type Refusal struct {
 	Message string
 }
 
-// Guard returns middleware that answers a form write with 422 when any text
-// field holds a listed word, before the handler runs. It checks the query of
-// every POST, PUT or PATCH, and the body of one sent as
+// Guard returns middleware that answers a form with 422 when any text
+// field holds a listed word, before the handler runs. It checks every request
+// but a GET, HEAD, OPTIONS or TRACE: its query, and a body sent as
 // application/x-www-form-urlencoded or multipart/form-data. A form that cannot
 // be read completely is refused with 400, or 413 when it is too large. Other
 // requests, and every request when the filter is off, pass through untouched.
@@ -64,12 +66,15 @@ func (f *Filter) Guard(maxBody int64, refuse func(w http.ResponseWriter, r *http
 // stop the request here, because the handler does not see it.
 func (f *Filter) refuses(r *http.Request, maxBody int64) (string, bool, error) {
 	switch r.Method {
-	case http.MethodPost, http.MethodPut, http.MethodPatch:
-	default:
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
 		return "", false, nil
 	}
 	if r.Body == nil {
 		r.Body = http.NoBody // a request made in a test; ParseForm calls it an error
+	}
+	body, err := otherBody(r)
+	if err != nil {
+		return "", false, err
 	}
 	if err := r.ParseForm(); err != nil {
 		return "", false, err
@@ -84,11 +89,34 @@ func (f *Filter) refuses(r *http.Request, maxBody int64) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	if n, bad := f.firstHit(r.PostForm); bad {
-		return n, true, nil
+	for _, vals := range []url.Values{body, r.PostForm} {
+		if n, bad := f.firstHit(vals); bad {
+			return n, true, nil
+		}
 	}
 	n, bad := f.firstHit(query)
 	return n, bad, nil
+}
+
+// otherBody reads the urlencoded body of a request whose method is not POST,
+// PUT or PATCH, for which ParseForm leaves the body alone. The handler still
+// finds the whole body in r.Body. For any other request it returns nothing.
+func otherBody(r *http.Request) (url.Values, error) {
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		return nil, nil
+	}
+	var read bytes.Buffer
+	body := r.Body
+	post := r.WithContext(r.Context())
+	post.Method, post.Form, post.PostForm = http.MethodPost, nil, nil
+	post.Body = io.NopCloser(io.TeeReader(body, &read))
+	err := post.ParseForm()
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(&read, body), body}
+	return post.PostForm, err
 }
 
 // refuseUnread answers a form that could not be read completely: 413 when it
