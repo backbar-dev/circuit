@@ -64,7 +64,7 @@ func main() {
 	)
 	if len(args) > 0 && args[0] == "all" {
 		fl := flag.NewFlagSet("all", flag.ExitOnError)
-		base := fl.String("base", "", "git ref the migrations are compared with, such as origin/main")
+		base := fl.String("base", "", "git ref the migrations are compared with, such as origin/main; a ref that cannot be read fails the run")
 		upstream := fl.Bool("upstream", false, "download each vendored file again and compare it with the registry")
 		minKit := fl.String("min-kit", "", "the oldest Circuit version the app may require, such as v0.7.0")
 		machine := fl.String("machine", machineRequirementsURL, "URL or file of the server platform's declaration requirements (the oldest kit and the required fields); off skips the check")

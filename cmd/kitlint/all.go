@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/backbar-dev/circuit/backbar"
 	"io"
@@ -423,21 +424,29 @@ func checkUpstream(f vendorFile, local []byte) string {
 
 // --- migrations: merged files never change ----------------------------------
 
+// checkMigrations compares each migration in base with the file in root. A
+// base that git cannot read is a finding, because nothing was compared.
 func checkMigrations(root, base string) []finding {
-	dir := "internal/store/migrations"
-	cmd := exec.Command("git", "ls-tree", "--name-only", base+":"+dir)
-	cmd.Dir = root
-	listing, err := cmd.Output()
+	const dir = "internal/store/migrations"
+	git := func(args ...string) ([]byte, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		return cmd.Output()
+	}
+	// With a path, ls-tree lists nothing when the base has no migrations yet,
+	// and fails only when it cannot read the base.
+	listing, err := git("ls-tree", "-r", "-z", "--name-only", "--end-of-options", base, "--", dir+"/")
 	if err != nil {
-		return nil // the base has no migrations yet
+		return []finding{{dir, "migration", fmt.Sprintf("could not read the base %q (%s), so no migration was compared; fetch it, or correct -base", base, gitError(err))}}
 	}
 	var out []finding
-	for _, name := range strings.Fields(string(listing)) {
-		rel := dir + "/" + name
-		show := exec.Command("git", "show", base+":"+rel)
-		show.Dir = root
-		old, err := show.Output()
+	for _, rel := range strings.Split(strings.TrimSuffix(string(listing), "\x00"), "\x00") {
+		if rel == "" {
+			continue
+		}
+		old, err := git("show", "--end-of-options", base+":./"+rel)
 		if err != nil {
+			out = append(out, finding{rel, "migration", fmt.Sprintf("could not read this migration in the base %q (%s), so it was not compared", base, gitError(err))})
 			continue
 		}
 		cur, err := os.ReadFile(filepath.Join(root, rel))
@@ -450,6 +459,17 @@ func checkMigrations(root, base string) []finding {
 		}
 	}
 	return out
+}
+
+// gitError is the first line git wrote about a failure, or the failure itself.
+func gitError(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if line, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n"); line != "" {
+			return line
+		}
+	}
+	return err.Error()
 }
 
 // --- generated files ------------------------------------------------------
