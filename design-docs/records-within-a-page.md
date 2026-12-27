@@ -117,9 +117,7 @@ that the matrix would notice it missing.
 Every copy of an app keeps its records in one database. An organisation
 whose groups must never see one another's records runs a separate copy of
 the app for each group, so the separation is the server's and not a
-condition in every query. Teams, which once kept groups apart inside one
-copy, have been removed from Backbar, and an app that still declares them is
-refused at start.
+condition in every query.
 
 ## The access matrix
 

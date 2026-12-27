@@ -1,5 +1,3 @@
-// target: internal/c5reviewer/fixture (package fixture)
-//
 // Queue helpers: a database in a temporary directory, a fast queue whose
 // log is recorded, and direct reads of kit_jobs.
 package fixture

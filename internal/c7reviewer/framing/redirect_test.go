@@ -1,5 +1,3 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
 // The top-level redirect into the desk: the destination's origin is pinned
 // to FRAME_ANCESTOR whatever the request holds, the path and query survive
 // escaped, and nothing that is not a top-level GET or HEAD is redirected.

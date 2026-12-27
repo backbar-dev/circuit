@@ -1,7 +1,4 @@
-// target: internal/c5reviewer/followup (package followup_test)
-//
-// Reviewer follow-up for PR #83: the persona rule and ASCII-only
-// settings. Each refusal must happen before
+// The persona rule and ASCII-only settings. Each refusal must happen before
 // any connection, and in Mailer.Send before anything is enqueued.
 package followup_test
 

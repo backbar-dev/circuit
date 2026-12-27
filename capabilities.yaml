@@ -108,8 +108,8 @@ capabilities:
       - internal/removed/names_test.go
     decision: [machine:design-docs/decisions/name-for-a-team-first-rename.md]
     retired:
-      reason: The published one-version transition ended with the promised v0.30.0 removal. Teams themselves were later removed, as design-docs/decisions/remove-teams.md records.
-      decision: design-docs/decisions/remove-team-rename-aliases.md
+      reason: The one-version transition ended in v0.30.0, and teams themselves were later removed.
+      decision: design-docs/decisions/remove-teams.md
     parent: circuit.teams
 
   - id: circuit.team-files

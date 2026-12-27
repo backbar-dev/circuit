@@ -1,10 +1,4 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-// (copy every file in this folder into internal/c7reviewer/framing/).
-//
-// adapter_test.go is the only file that names C7's open signatures. Every
-// other file goes through the helpers here, so when C7's real API differs
-// from the design note, only this file changes. Each OPEN comment marks a
-// signature the design does not pin down.
+// The helpers through which every other file here calls the kit.
 package framing
 
 import (
@@ -38,7 +32,7 @@ const (
 	envFrameAncestor = "FRAME_ANCESTOR"
 	envBuiltURL      = "BUILT_URL"
 	headerAssertion  = "X-Gateway-Assertion"
-	scriptPath       = "/kit-frame.js" // no longer a route (revision)
+	scriptPath       = "/kit-frame.js" // must not be a route
 )
 
 // current is the frame.Config the last successful startup built.

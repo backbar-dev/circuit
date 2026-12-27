@@ -2,8 +2,8 @@
 
 package ownership
 
-// Reviewer's tests for the report lines VisibleUnder writes in the mutation
-// build (issue #98): widened is decided under the parent's confinement, and
+// Tests for the report lines VisibleUnder writes in the mutation
+// build: widened is decided under the parent's confinement, and
 // the fifth field names the parent and the grant's action.
 
 import (

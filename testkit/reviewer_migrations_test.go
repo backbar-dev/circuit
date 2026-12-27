@@ -1,7 +1,6 @@
 package testkit_test
 
-// Reviewer tests for testkit.Migrations, written from DESIGN.md (guard 1)
-// without reading the implementation. Each case runs testkit.Migrations in a
+// Tests for testkit.Migrations. Each case runs testkit.Migrations in a
 // child copy of the test binary, because the guard reports through t.Errorf,
 // and the parent asserts on the child's exit status and output.
 
@@ -626,7 +625,7 @@ func TestReviewerMigrationsChild(t *testing.T) {
 	}
 }
 
-// TestReviewerMigrations checks each case's outcome against DESIGN.md guard 1.
+// TestReviewerMigrations checks each case's outcome.
 func TestReviewerMigrations(t *testing.T) {
 	if os.Getenv(reviewerCaseEnv) != "" {
 		t.Skip("this is the child")

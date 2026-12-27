@@ -398,9 +398,9 @@ func TestCaddyPaths(t *testing.T) {
 	}
 }
 
-// Clean-room round 5's monitor app registered /x/{a}/{b}/{$}, which v0.13.1
-// wrote into the snippet as a literal path, braces and all, so Caddy never
-// matched the real pages and the guard on them was the default's.
+// A wildcard before a final {$} must not reach the snippet as a literal
+// path, braces and all: Caddy would never match the real pages, and the
+// guard on them would be the default's.
 func TestCaddyWildcardsBeforeEnd(t *testing.T) {
 	rt := New(Options{PublicOrigin: origin})
 	h := func(http.ResponseWriter, *http.Request) {}

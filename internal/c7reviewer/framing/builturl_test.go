@@ -1,5 +1,3 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
 // BUILT_URL: one https URL with no user info, or nothing.
 package framing
 
@@ -25,7 +23,7 @@ func TestBuiltURLUnsetIsEmpty(t *testing.T) {
 	}
 }
 
-// A refused value stops the app (revision, finding 13).
+// A refused value stops the app.
 func TestBuiltURLRefusedAtStartUp(t *testing.T) {
 	for _, v := range builtURLRefusals {
 		t.Run(v, func(t *testing.T) {

@@ -1,5 +1,3 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
 // With FRAME_ANCESTOR and BUILT_URL unset (or set to the empty string, as a
 // compose file's "FRAME_ANCESTOR=" line does), every route, header and body
 // is as in v0.20.0, apart from X-Gateway-Assertion on /healthz and /readyz.

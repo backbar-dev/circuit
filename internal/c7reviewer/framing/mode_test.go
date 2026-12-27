@@ -1,11 +1,9 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
 // The assertion mode: X-Gateway-Assertion on /healthz and /readyz in each
 // mode, ready or not, and nowhere else; and the -healthcheck line that the
-// host collector reads from Docker's health log (design section 5).
+// host collector reads from Docker's health log.
 //
-// The healthcheck is tested through serve.HealthcheckTo (the revision's
-// seam); serve.Healthcheck only calls os.Exit on its result.
+// The healthcheck is tested through serve.HealthcheckTo;
+// serve.Healthcheck only calls os.Exit on its result.
 package framing
 
 import (
@@ -155,7 +153,7 @@ func TestHealthcheckPrintsNothingForAnUnusableHeader(t *testing.T) {
 
 func TestHealthcheckExitStatusIsUnchanged(t *testing.T) {
 	// Not healthy: exit 1 as before, and the line is printed whatever the
-	// status (revision, finding 4).
+	// status.
 	out, code := runHealthcheck(t, fakeHealth(t, 503, []string{"enforce"}))
 	if code != 1 || out != "gateway-assertion=enforce\n" {
 		t.Errorf("503: stdout %q exit %d, want the line and 1", out, code)

@@ -1,5 +1,3 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
 // FRAME_ANCESTOR: every start-up refusal the design lists, the look-alikes
 // that a registrable-domain rule must catch, and the values that must be
 // accepted. A refusal means the app does not start; a value that is

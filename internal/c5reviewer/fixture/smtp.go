@@ -1,5 +1,3 @@
-// target: internal/c5reviewer/fixture (package fixture)
-//
 // A fake SMTP listener on 127.0.0.1 that records every byte the client
 // writes. It is deliberately strict about line endings when it parses (a
 // command ends at CRLF, the data ends at CRLF.CRLF) and keeps the raw
@@ -76,9 +74,8 @@ func (s *Server) Port() string {
 }
 
 // Addr is the address a capture transport is given: a single-label name
-// (Docker service style), which the design allows, that resolves to
-// loopback, which the post-dial check allows. An IP literal 127.0.0.1 is
-// not in the design's pre-dial list (finding F8).
+// (Docker service style), which the transport accepts, that resolves to
+// loopback, which the post-dial check allows.
 func (s *Server) Addr() string { return "localhost:" + s.Port() }
 
 // Close stops the listener and waits for every connection.

@@ -1,8 +1,6 @@
-// target: internal/c5reviewer/unchanged (package unchanged_test)
-//
-// "No setting means no change" (design, last section). Apps that never
+// No setting means no change. Apps that never
 // call mail.FromEnv, mail.Capture or mail.NewQueue, and jobs never
-// enqueued with Ephemeral, behave exactly as on the base (kit #79).
+// enqueued with Ephemeral, behave as they did before those existed.
 package unchanged_test
 
 import (
@@ -96,8 +94,8 @@ func TestBytesUnchanged(t *testing.T) {
 	if _, err := m.Bytes(time.Now()); !errors.Is(err, kitmail.ErrHeaderInjection) {
 		t.Errorf("subject with LF: %v", err)
 	}
-	// The base sends to any domain and any number of recipients; C5 must
-	// not move its own limits into Bytes.
+	// Bytes takes any domain and any number of recipients: the capture
+	// transport must not move its own limits into it.
 	m = msg()
 	for i := range 20 {
 		m.To = append(m.To, mail.Address{Address: "r" + strconv.Itoa(i) + "@example.com"})

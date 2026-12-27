@@ -60,6 +60,6 @@ workflow and how a kit release is cut. [What the author
 decides](what-the-author-decides.md) sets out what the kit cannot decide for
 an app. [Why this stack](why-this-stack.md) explains why apps are
 written in Go with SQLite and htmx, and when an app should be built some
-other way. The [roadmap](roadmap.md) lists what the kit may add next, and
+other way.
 [File uploads](file-uploads.md) is the design note for photos and other
 files attached to a record, which the kit does not yet support.

@@ -1,5 +1,3 @@
-// target: internal/c5reviewer/queue (package queue_test)
-//
 // jobs.Ephemeral and jobs.Permanent on their own, with an ordinary handler,
 // so a fault in the queue is not hidden behind the mail transport.
 package queue_test

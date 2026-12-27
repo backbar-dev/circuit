@@ -23,9 +23,9 @@ without one. Each refusal answers 401, and the page's handler never runs.
 
 Some admitted requests name nobody. A request admitted because it came from
 the organisation's network carries roles but no address. A break-glass card's
-session carries the card's label in place of an address and exactly one role.
+session carries the card's number, no address and exactly one role.
 The kit reads such a card as a card, never as a person, and an app must never
-store the label as though it were an address. [Break-glass
+store the number as though it were an address. [Break-glass
 cards](../gateway/break-glass-cards.md) describes the cards themselves.
 
 ## The signed identity

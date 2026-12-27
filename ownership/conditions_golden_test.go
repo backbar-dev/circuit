@@ -42,9 +42,7 @@ func allConditions(t *testing.T) string {
 	return b.String()
 }
 
-// The conditions are exactly those of the release before teams (v0.16.0),
-// byte for byte: the golden file was written by the same test run against
-// that release, and neither adding teams nor removing them changed it.
+// The conditions are those of the golden file, byte for byte.
 func TestConditionsUnchanged(t *testing.T) {
 	const path = "testdata/conditions.golden"
 	got := allConditions(t)

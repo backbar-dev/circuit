@@ -279,8 +279,7 @@ func TestPostIsNoMoreOpenThanAnyRouteAroundIt(t *testing.T) {
 	}
 }
 
-// The counterexamples the Alloy model found, with the repairs of 16
-// December 2026: two routes on one pattern are comparable, and a webhook's
+// Counterexamples an Alloy model found: two routes on one pattern are comparable, and a webhook's
 // address carries no other route.
 func TestRouteRuleRepairs(t *testing.T) {
 	put, getPut := []string{"PUT"}, []string{"GET", "PUT"}

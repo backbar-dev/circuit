@@ -1,7 +1,6 @@
 package testkit_test
 
-// Reviewer tests for the matrix's Route column and testkit.CheckRoutes,
-// written from DESIGN.md (guard 2) without reading the implementation.
+// Tests for the matrix's Route column and testkit.CheckRoutes.
 
 import (
 	"strings"
