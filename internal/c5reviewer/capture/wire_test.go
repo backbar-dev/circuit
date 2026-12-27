@@ -1,5 +1,3 @@
-// target: internal/c5reviewer/capture (package capture_test)
-//
 // What the capture transport writes on the wire: no STARTTLS and no AUTH,
 // an envelope that matches the message, headers that cannot be injected,
 // a data section that cannot be smuggled, a 64 KiB ceiling, timeouts, and

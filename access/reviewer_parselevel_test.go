@@ -1,8 +1,5 @@
 package access_test
 
-// Reviewer tests for access.ParseLevel, written from DESIGN.md (guard 2)
-// without reading the implementation.
-
 import (
 	"testing"
 

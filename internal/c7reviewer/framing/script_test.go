@@ -1,5 +1,3 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
 // /kit-frame.js and frame.Tag: the served bytes, tested as text, and (when
 // node is on the PATH) the script's behaviour in a fake window.
 package framing
@@ -382,7 +380,7 @@ func TestScriptBehaviourNotFramed(t *testing.T) {
 	}
 }
 
-// Section "Revision": the script also posts on popstate and on htmx's three
+// The script also posts on popstate and on htmx's three
 // history events, which are document events, not messages.
 func TestScriptReportsHistoryChanges(t *testing.T) {
 	src := script(t, mustStart(t, cfg{FrameAncestor: val(desk)}))

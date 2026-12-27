@@ -1,6 +1,4 @@
-// target: internal/c5reviewer/queue (package queue_test)
-//
-// Sending through the job queue (design section 3): validation in the
+// Sending through the job queue: validation in the
 // request, retry classes, and nothing of
 // the message left in kit_jobs, its log or its file once the job finishes.
 package queue_test
@@ -62,7 +60,7 @@ func noMarkers(t *testing.T, where, s string) {
 
 // A message the transport would refuse fails in the request, and nothing
 // is enqueued: an outside address is never written to kit_jobs. This
-// needs the Mailer to apply the transport's own rules (finding F2), not
+// needs the Mailer to apply the transport's own rules, not
 // only Message.validate.
 func TestMailerRefusesInTheRequestAndEnqueuesNothing(t *testing.T) {
 	bad := map[string]func(*kitmail.Message){
@@ -175,8 +173,7 @@ func TestPermanentFailureIsNotRetriedAndKeepsNothing(t *testing.T) {
 
 // A temporary failure (4xx, or no listener) is retried until the attempts
 // are spent. While it waits between attempts, last_error and the log must
-// already hold no address or text (finding F4: the design wipes only "when
-// such a job finishes").
+// already hold no address or text.
 func TestTemporaryFailureIsRetriedAndLeaksNothingMeanwhile(t *testing.T) {
 	for _, at := range []string{"GREETING", "MAIL", "RCPT", "DATA", "DATA-END"} {
 		t.Run(at, func(t *testing.T) {
@@ -257,7 +254,7 @@ func TestLostQuitAfterAcceptedDataIsNotRetried(t *testing.T) {
 
 // A message the transport accepts directly is also accepted through the
 // queue: the 64 KiB rendered limit and jobs.MaxPayload (64 KiB of JSON)
-// must agree (finding F5). '<', '>' and '&' render as one byte each but
+// must agree. '<', '>' and '&' render as one byte each but
 // JSON-escape to six.
 func TestQueueAcceptsWhatTheTransportAccepts(t *testing.T) {
 	m := msg()
@@ -301,7 +298,7 @@ func TestReclaimedFinalAttemptAlsoWipes(t *testing.T) {
 
 // After the job finishes, the message is not recoverable from the
 // database file or its WAL either: an UPDATE leaves the old row in freed
-// pages unless secure_delete is on (finding F6).
+// pages unless secure_delete is on.
 func TestNoResidueInTheDatabaseFiles(t *testing.T) {
 	srv := fixture.NewServer(t)
 	db, path := fixture.OpenDBAt(t)

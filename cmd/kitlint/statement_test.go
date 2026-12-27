@@ -7,12 +7,9 @@ import (
 	"github.com/backbar-dev/circuit/manifest"
 )
 
-// The shapes below come from clean-room round 5, which built a booking app.
-// kitlint used to judge a whole function at once: any mention of the
-// ownership package, even ownership.ErrNotFound or a scope for another
-// table, excused every statement in it. The same statement was then warned
-// about in one function and not in the next. Each statement is now judged
-// by the table it reaches.
+// Each statement is judged by the table it reaches: a mention of the
+// ownership package elsewhere in the function, such as ownership.ErrNotFound
+// or a scope for another table, excuses nothing.
 
 const bookingStoreGo = `package store
 

@@ -1,7 +1,6 @@
 package main
 
-// Reviewer's tests for the "guarded by parent" verdict (issue #98), written
-// from the design before the build. They drive mutate itself, with a
+// Tests for the "guarded by parent" verdict. They drive mutate itself, with a
 // stand-in for the go command on PATH that answers each run from a script:
 // whether the run's tests pass or fail on the matrix, and the lines package
 // ownership would have written to the report. That pins the verdict to the

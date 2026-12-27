@@ -1,7 +1,4 @@
-// target: internal/c5reviewer/capture (package capture_test)
-//
-// The recipient restriction (design section 1, "Recipients are
-// restricted"). Every refusal must happen before any connection: the fake
+// The recipient restriction. Every refusal must happen before any connection: the fake
 // server must see nothing at all, not a connection that is closed early.
 package capture_test
 

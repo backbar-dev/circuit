@@ -1,7 +1,5 @@
-// target: internal/c5reviewer/capture (package capture_test)
-//
-// The host is internal (design section 1). Refusals of Addr must come
-// before any dial, which only a dial seam can show (finding F3), and the
+// The host is internal. Refusals of Addr must come
+// before any dial, which only a dial seam can show, and the
 // post-dial check must close a connection whose remote is not private or
 // loopback before a single SMTP command is written.
 package capture_test

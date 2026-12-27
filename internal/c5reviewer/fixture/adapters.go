@@ -1,8 +1,5 @@
-// target: internal/c5reviewer/fixture (package fixture)
-//
-// Adapters: every call the C5 reviewer tests make into the new API goes
-// through one function here, so a signature the design leaves open is fixed
-// in one place. Each adapter says which part of the design it stands for.
+// Adapters: every call these tests make into packages mail and jobs goes
+// through one function here.
 package fixture
 
 import (
@@ -14,10 +11,10 @@ import (
 	"github.com/backbar-dev/circuit/mail"
 )
 
-// MailKind is the job kind mail.NewQueue registers (design section 3).
+// MailKind is the job kind mail.NewQueue registers.
 const MailKind = "kit.mail"
 
-// Domain is the demonstration's captured domain (design section 4).
+// Domain is the demonstration's captured domain.
 const Domain = "demo.example.invalid"
 
 // FoldDomain is a captured domain holding the letters s and k, which have
@@ -25,8 +22,7 @@ const Domain = "demo.example.invalid"
 const FoldDomain = "desk.test"
 
 // NewCapture builds the capture transport. The design spells it as a
-// struct literal, so a bad Domain or Addr can only be refused at Send; if
-// the builder adds a constructor, call it here and return its error.
+// struct literal, so a bad Domain or Addr can only be refused at Send.
 func NewCapture(addr, domain string) (mail.Sender, error) {
 	return mail.Capture{Addr: addr, Domain: domain}, nil
 }
@@ -36,14 +32,12 @@ type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 
 // NewCaptureWithDial builds the capture transport with its dial replaced,
 // so a test can count dial attempts and present a connection whose remote
-// address is public. The design names no seam for this (finding F3); the
-// builder must provide one, for example an unexported field set through an
-// export_test.go hook, or a Dial field on mail.Capture.
+// address is public.
 func NewCaptureWithDial(addr, domain string, dial Dialer) (mail.Sender, error) {
 	return mail.CaptureWithDial(addr, domain, dial), nil
 }
 
-// FromEnv is mail.FromEnv (design section 2).
+// FromEnv is mail.FromEnv.
 func FromEnv(log *slog.Logger) (mail.Sender, error) { return mail.FromEnv(log) }
 
 // Kind names the transport FromEnv chose: "smtp", "capture", "log", or ""
@@ -87,13 +81,13 @@ type Mailer interface {
 	Send(ctx context.Context, m mail.Message) error
 }
 
-// NewMailer is mail.NewQueue (design section 3).
+// NewMailer is mail.NewQueue.
 func NewMailer(q *jobs.Queue, s mail.Sender) Mailer { return mail.NewQueue(q, s) }
 
-// Ephemeral is the new enqueue option (design section 3).
+// Ephemeral is the new enqueue option.
 func Ephemeral() jobs.Option { return jobs.Ephemeral() }
 
-// Permanent marks a handler error as not worth retrying (design section 3).
+// Permanent marks a handler error as not worth retrying.
 func Permanent(err error) error { return jobs.Permanent(err) }
 
 // TeamHeader is the header the capture transport wrote to tell the listener

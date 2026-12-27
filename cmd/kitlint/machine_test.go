@@ -33,8 +33,7 @@ func TestMachineAcceptsACurrentApp(t *testing.T) {
 	}
 }
 
-// The 8 December incident: monitor was built on v0.14.0, whose declaration
-// had no hard_unconfirmed, and Machine refused the image at deploy.
+// v0.14.0 wrote no hard_unconfirmed, and Machine refuses an image without it.
 func TestMachineRefusesAnOldKitAndADeclarationWithoutTheField(t *testing.T) {
 	root, req := machineApp(t, "v0.14.0", `{"data_class":"none","name":"demo","schema":1}`)
 	f, _ := checkMachine(root, req)

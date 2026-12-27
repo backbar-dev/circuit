@@ -1,7 +1,4 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
-// Rules the design's revision settled, and one it still leaves open
-// (TestGap*).
+// Rules of the redirect, the snippet and the mode header.
 package framing
 
 import (
@@ -42,7 +39,7 @@ func TestRedirectNoStoreAndVary(t *testing.T) {
 	}
 }
 
-// Paths and queries the revision serves as they are instead of redirecting.
+// Paths and queries served as they are instead of redirecting.
 func TestRedirectServesAsIsWhatTheDeskWouldRefuse(t *testing.T) {
 	a := mustStart(t, cfg{FrameAncestor: val(desk), CatchAll: true})
 	for _, target := range []string{
@@ -100,7 +97,7 @@ func TestRedirectNeedsExactFetchValues(t *testing.T) {
 // gateway.EffectiveMode is process-wide, recorded by router.New. A second
 // router built in the same process (an internal listener, a test, a later
 // refactor) must not make the header claim more protection than the app's
-// routes have. The revision does not say which router wins; reporting the
+// routes have. Reporting the
 // weakest, or refusing a second differing router, are both safe. Last
 // writer wins is not: an off router followed by an enforce one would
 // report "enforce" for routes that check nothing.

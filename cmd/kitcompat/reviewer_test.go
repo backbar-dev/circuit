@@ -1,6 +1,6 @@
 package main
 
-// Reviewer tests for kitcompat, written from DESIGN-compat.md alone. Each
+// Tests for kitcompat. Each
 // test builds a throwaway git repository holding a tiny app whose store
 // package embeds migrations/*.sql, runs sqlitex.Migrate, and has a test that
 // inserts and selects named columns. Release 1 is committed as the base;

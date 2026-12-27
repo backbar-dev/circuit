@@ -1,7 +1,6 @@
 package ownership
 
-// Reviewer's tests for VisibleUnder (issue #98), written from the design
-// before the build: Visible's scope narrowed, inside the Scope's own
+// Tests for VisibleUnder: Visible's scope narrowed, inside the Scope's own
 // condition, to the children of the one parent record a Check grant names.
 
 import (

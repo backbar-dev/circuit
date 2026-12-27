@@ -1,6 +1,4 @@
-// target: internal/c5reviewer/fromenv (package fromenv_test)
-//
-// mail.FromEnv (design section 2): which transport each setting chooses,
+// mail.FromEnv: which transport each setting chooses,
 // refusal of unknown values, and refusal at start-up of a capture
 // transport that could never be used safely.
 package fromenv_test
@@ -122,8 +120,7 @@ func TestBadCaptureSettingsAreRefusedAtStartUp(t *testing.T) {
 
 // Capture settings present while MAIL_TRANSPORT is unset and SMTP_HOST is
 // set: the default rule would pick SES, so a demonstration that forgot
-// MAIL_TRANSPORT would mail through SES. Mixed signals must be refused
-// (finding F7).
+// MAIL_TRANSPORT would mail through SES. Mixed signals must be refused.
 func TestCaptureSettingsWithoutTransportAreNotSilentlySES(t *testing.T) {
 	env(t, map[string]string{"SMTP_HOST": "email-smtp.ap-southeast-2.amazonaws.com",
 		"MAIL_CAPTURE_ADDR": "frontdesk:2525", "MAIL_CAPTURE_DOMAIN": fixture.Domain})
