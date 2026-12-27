@@ -72,7 +72,7 @@ capabilities:
   - id: circuit.word-filter
     name: Word filter for shared demonstration text
     kind: capability
-    summary: With WORD_FILTER=on, a listed word in a POST, PUT or PATCH form stops the handler and returns 422, except on webhook routes.
+    summary: With WORD_FILTER=on, a listed word in a form stops the handler and returns 422, and a form that cannot be read completely is refused, for every method but GET, HEAD, OPTIONS and TRACE and except on webhook routes.
     aka: [profanity filter, demo filter, banned words]
     code:
       - wordfilter

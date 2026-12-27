@@ -1441,15 +1441,19 @@ router, from the app's environment.
 |---|---|---|
 | `WORD_FILTER` | `on` or `off`; any other value stops the app at start-up | `off` |
 
-With the setting on, the router checks every text field of a POST, PUT or
-PATCH sent as a urlencoded or multipart form, on every route except a
-webhook, after the route's own checks have admitted the request. A match is
-answered with 422 and the handler does not run. Words are matched whole and
+With the setting on, the router checks every text field of a urlencoded or
+multipart form, whatever the method except GET, HEAD, OPTIONS and TRACE, on
+every route except a webhook, after the route's own checks have admitted the
+request. A match is answered with 422 and the handler does not run. Words are matched whole and
 without regard to case, so "Scunthorpe", "class" and "therapist" pass. The
 check also catches letters repeated, digits and symbols standing for letters
 (`sh1t`, `$hit`) and letters set apart by separators (`f.u.c.k`). The list is
 short and makes no attempt at completeness. The router never logs what was
 submitted.
+
+The router also checks the query of each such request, whatever its body
+holds. A form that cannot be read completely is refused with 400, and one that
+is too large with 413, before the handler runs.
 
 The default answer is a small page that shows `wordfilter.Message`. To show
 the message beside the field instead, set `router.Options.WordFilterRefused`
@@ -1595,13 +1599,35 @@ the previous release still reads or writes. Move readers and writers over
 while both representations work. Remove the old data in a later release
 after the previous version can work without it. Keep each intervening
 candidate scenario compatible with its base, including its seed and
-rollback writes. Code-only stages still need the round trip once the check
+rollback writes. Update the fixture when the business meaning of existing
+records changes. Code-only stages still need the round trip once the check
 applies. A first installation with no evidence of a prior store has no
 rollback trial. Add the definition and scenario from the start so the next
 release can exercise the first version.
 
 The local check runs Go tests against disposable databases and records
 build and CI evidence.
+
+## Upgrading from v0.43
+
+### Security defaults
+
+With `WORD_FILTER=on`, the router now refuses a form that cannot be read completely. The answer is 400, or 413 when the form is too large, and the handler does not run. The router also checks the form and the query of every request except GET, HEAD, OPTIONS and TRACE, so a DELETE is now checked. Webhook routes stay outside the filter. An app that leaves the filter off behaves as before.
+
+Most apps with the filter on need no change, because browsers encode the forms they send. Two cases do need one.
+
+- The address of a checked request must be encoded properly. One with an unencoded semicolon, or a percent sign that is not part of an encoded character, now gets 400. Build the query of a form's `action`, an htmx address or a script with `url.Values.Encode`, and a form's body with that or `mime/multipart`.
+- A multipart form sent by DELETE, or by another method that the filter now covers, has already been read when the handler runs. `r.Body` and `r.MultipartReader` give nothing there, so read the values with `r.FormValue`. This already applied to POST, PUT and PATCH.
+
+`router.Options.WordFilterRefused` is still called only for a listed word.
+
+### The migration check
+
+`kitlint all -base REF` now fails when it cannot read `REF`, or a migration there. Until now it compared nothing and passed. Fetch the ref, or correct `-base`; `app-ci.yml` already fetches the full history. An app in a subfolder of its repository is compared for the first time, so a merged migration that was edited or deleted earlier may now be reported.
+
+### Taking the release
+
+To take the release, move `go.mod` to v0.44.0, and pin `app-ci.yml` and `app-mutation.yml` to its full commit SHA. The minimum supported version stays v0.8.0.
 
 ## Upgrading the app CI workflow
 

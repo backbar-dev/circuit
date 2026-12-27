@@ -52,7 +52,7 @@ type person struct {
 }
 
 // MarkPerson returns ctx carrying the person the router verified: the
-// signed-in address, the label of the break-glass card whose session made the
+// signed-in address, the number of the break-glass card whose session made the
 // request (which names no address, so one of the two is empty), and the roles
 // held. The card is verified with the person because a card changes how a
 // role counts: it holds one role and never passes on a person's role.
@@ -67,7 +67,7 @@ func Forget(ctx context.Context) context.Context {
 	return context.WithValue(ctx, personKey{}, nil)
 }
 
-// Person returns the verified address, card label and roles. ok is false
+// Person returns the verified address, card number and roles. ok is false
 // when nothing verified a person was attached.
 func Person(ctx context.Context) (email, card string, roles []string, ok bool) {
 	p, ok := ctx.Value(personKey{}).(person)

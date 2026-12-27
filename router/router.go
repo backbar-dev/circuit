@@ -101,8 +101,9 @@ type Options struct {
 	// the verifier's reports when Assertion is nil. Default slog.Default().
 	Log *slog.Logger
 
-	// WordFilter refuses a form write whose text holds a word from the
-	// kit's small list, with 422 (package wordfilter). Nil builds one from
+	// WordFilter refuses a form whose text holds a word from the
+	// kit's small list, with 422, and one that cannot be read completely,
+	// with 400 (package wordfilter). Nil builds one from
 	// the environment with wordfilter.FromEnv: WORD_FILTER (on or off;
 	// default off). It never applies to a webhook.
 	WordFilter *wordfilter.Filter
