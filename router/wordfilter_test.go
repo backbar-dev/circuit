@@ -253,9 +253,30 @@ func TestWordFilterCoversOtherMethods(t *testing.T) {
 			if rec.Code != want || ran != (want == 200) {
 				t.Errorf("%s, filter on=%v: status %d, handler ran=%v, want %d", tc.name, on, rec.Code, ran, want)
 			}
+			if !ran && rec.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: the refusal may be stored", tc.name)
+			}
 			if ran && tc.on == 200 && got != tc.body {
 				t.Errorf("%s: the handler read the body %q, want %q", tc.name, got, tc.body)
 			}
 		}
+	}
+}
+
+func TestWordFilterRefusesTooManyParts(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin, MaxBody: 1 << 20, WordFilter: wordfilter.New(true)})
+	ran := false
+	rt.HandleFunc("POST /x", access.Public("test"), func(http.ResponseWriter, *http.Request) { ran = true })
+	parts := make([][2]string, 1001) // net/http reads at most 1000
+	for i := range parts {
+		parts[i] = [2]string{`name="a"`, "b"}
+	}
+	req := httptest.NewRequest("POST", "/x", strings.NewReader(formParts(parts...)))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	req.Header.Set("Origin", origin)
+	rec := httptest.NewRecorder()
+	rt.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || ran || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("status %d, handler ran=%v, Cache-Control %q, want 413, not run and no-store", rec.Code, ran, rec.Header().Get("Cache-Control"))
 	}
 }

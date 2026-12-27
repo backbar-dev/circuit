@@ -12,11 +12,18 @@
 // so numbers (455, 5.5) are never refused. Single letters set apart by plain
 // spaces are not joined, so initials such as "Dr A S S Smith" pass.
 //
-// Known limits: precomposed accents (fúck), fullwidth forms and look-alike
-// letters from other scripts are not folded, because golang.org/x/text is not
-// a dependency of this module and none is added for this. A multipart file's
-// name and contents, and a form that fails to parse, are not checked. A
-// handler that reads r.Body itself finds it already consumed.
+// Known limits: Guard checks the values that Go's form functions deliver, and
+// refuses a form that they cannot read completely. It does not check JSON or
+// any other raw body, or a file's name or contents. Look-alike letters are not
+// folded, precomposed accents and fullwidth forms included, because
+// golang.org/x/text is not a dependency of this module and none is added for
+// this. A word split over several fields, or by unusual characters, is not
+// caught.
+//
+// Guard has read a multipart form, and the urlencoded form of a POST, PUT or
+// PATCH, before the handler runs. The handler finds their values with
+// FormValue, not in r.Body or through MultipartReader. Any other body is still
+// in r.Body.
 package wordfilter
 
 import (

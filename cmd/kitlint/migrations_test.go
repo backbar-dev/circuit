@@ -60,6 +60,17 @@ func TestCheckMigrationsAgainstTheBase(t *testing.T) {
 	}
 	check("deleted", "HEAD", "has been deleted")
 
+	// A migration in a folder of its own is compared as a file.
+	write(first, "CREATE TABLE a (id INTEGER);\n")
+	nested := filepath.Join(filepath.Dir(first), "old", "0000_start.sql")
+	write(nested, "CREATE TABLE c (id INTEGER);\n")
+	git("add", ".")
+	git("commit", "-q", "-m", "a folder of migrations")
+	check("unchanged in a folder", "HEAD", "")
+	write(nested, "CREATE TABLE d (id INTEGER);\n")
+	check("edited in a folder", "HEAD", "has been edited")
+	write(nested, "CREATE TABLE c (id INTEGER);\n")
+
 	// The base lists the migration, but its text is missing from the clone.
 	write(first, "CREATE TABLE a (id INTEGER);\n")
 	id := git("rev-parse", "HEAD:app/internal/store/migrations/0001_first.sql")

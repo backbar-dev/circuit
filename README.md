@@ -1614,7 +1614,18 @@ build and CI evidence.
 
 With `WORD_FILTER=on`, the router now refuses a form that cannot be read completely. The answer is 400, or 413 when the form is too large, and the handler does not run. The router also checks the form and the query of every request except GET, HEAD, OPTIONS and TRACE, so a DELETE is now checked. Webhook routes stay outside the filter. An app that leaves the filter off behaves as before.
 
-An app with the filter on needs no change, because browsers send forms that can be read. A script or test that builds a form by hand should encode it with `url.Values.Encode` or `mime/multipart`. `router.Options.WordFilterRefused` is still called only for a listed word.
+Most apps with the filter on need no change, because browsers encode the forms they send. Two cases do need one.
+
+- The address of a checked request must be encoded properly. One with an unencoded semicolon, or a percent sign that is not part of an encoded character, now gets 400. Build the query of a form's `action`, an htmx address or a script with `url.Values.Encode`, and a form's body with that or `mime/multipart`.
+- A multipart form sent by DELETE, or by another method that the filter now covers, has already been read when the handler runs. `r.Body` and `r.MultipartReader` give nothing there, so read the values with `r.FormValue`. This already applied to POST, PUT and PATCH.
+
+`router.Options.WordFilterRefused` is still called only for a listed word.
+
+### The migration check
+
+`kitlint all -base REF` now fails when it cannot read `REF`, or a migration there. Until now it compared nothing and passed. Fetch the ref, or correct `-base`; `app-ci.yml` already fetches the full history. An app in a subfolder of its repository is compared for the first time, so a merged migration that was edited or deleted earlier may now be reported.
+
+### Taking the release
 
 To take the release, move `go.mod` to v0.44.0, and pin `app-ci.yml` and `app-mutation.yml` to its full commit SHA. The minimum supported version stays v0.8.0.
 
