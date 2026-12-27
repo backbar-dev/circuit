@@ -16,7 +16,7 @@ optional jobs do not block verification or promotion.
 
 | Job | What it checks | When it runs |
 |---|---|---|
-| Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, a check for known vulnerabilities in the app's dependencies, kitlint across the whole repository, and a search of the history for committed secrets | Every push and pull request |
+| Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, kitlint across the whole repository, and a search of the history for committed secrets. A check for known vulnerabilities in the app's dependencies runs only on the app's daily schedule and on demand. | Every push and pull request, and the app's daily schedule |
 | Container | Builds the image, compares `/app -data-definition` with `deploy/data.json` when present, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, confirms that an app with a guarded page does not start without `BACKBAR_PROXY_ADDRESS`, and then runs kitgate | Every push and pull request |
 | Publish | Any `provisional: HARD:` line blocks publishing. Otherwise `publish` pushes only the `sha-<commit>` tag with a software bill of materials, both data labels and the declaration label when available. | Pushes to the default branch only |
 
@@ -146,57 +146,12 @@ a missing check fails the pull request rather than the next weekly run.
 
 ## kitcompat
 
-The app author keeps numbered migrations immutable, generates a readable
-`deploy/data.json` definition from the app's schema, allowed values and
-migrations, and maintains `internal/store/release_data_test.go` with
-`TestReleaseData` for representative existing records and state changes.
-Update the fixture when the business meaning of existing records changes.
-Equal fingerprints cover only the generated definition. Test changed JSON
-or text formats, undeclared values, tables created later and any second
-database file with representative old data.
-
-For intentional data changes, put `-- destroys-data: <reason>` in the new
-migration and add a separate `-- changes-data: table.column` line for each
-target. Use names from before the migration. Use `table.*` to remove rows
-or a populated table, or to change primary keys. Record the same reason and
-migration name in the decisions log. A `provisional: HARD:` entry blocks
-publication until confirmed. Leave merged files unchanged and name new
-ones to sort after the last merged file.
-
-The checks do not infer table renames. Removing a populated `orders` table needs
-`-- changes-data: orders.*` even if another table has identical keys.
-An empty table that disappears loses no rows. If `testkit.Migrations`
-cannot generate rows, provide a seed or declare the intended removal.
-Only the rehearsal sees the real contents.
-
-If a merged `UPDATE` fails the stronger value checks on upgrade, keep the
-SQL unchanged and verify the result on representative old records. Set or
-advance `testkit.MigrationOptions.From` once to the first new migration.
-Keep that boundary fixed.
-
-`kitcompat` rejects a new reason without a target. When migrations are added
-to an existing migration folder, it runs the previous app's own suite with
-the candidate migrations and decision log, keeping the previous app's
-original tests and fixtures.
-
-For an existing store with a data definition or fixture in either version,
-a Go test overlay supplies the candidate `TestReleaseData` scenario for
-four opens of one disposable database. The previous release seeds it, the
-candidate updates it, the previous release reads and writes it, and the
-candidate reopens it. The scenario must compile on both releases and pass
-every step. The runner checks the opening version's allowed values when its
-definition supplies them. This also runs when SQL is unchanged or the
-candidate removes both artifacts. The candidate still needs a scenario as
-long as the trial applies. A first installation with no prior migrations,
-definition or fixture has no rollback trial.
-
-To retire data, ship its replacement while the previous version can still
-read and write what it needs. Move readers and writers to the replacement
-before removing the old data in a later release. Exercise seed and rollback
-writes at each stage, including code-only stages. Keep the definition and
-scenario from the first release so the next candidate can rehearse against it.
-
-The local Go tests provide build and CI evidence.
+kitcompat runs the previous release's tests against the new release's
+migrations. When the app has a data definition or a release data test, it also
+takes one populated database from the previous release to the new one, back and
+forward again. The README sets out what the author keeps for it, under
+[Migrations that keep existing rows](../README.md#migrations-that-keep-existing-rows)
+and [Checking a data change](../README.md#checking-a-data-change).
 
 ## kitgate
 

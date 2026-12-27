@@ -30,7 +30,7 @@ Keep only one of these files at the repository root.
 | [Health, readiness and shutdown](#health-readiness-and-shutdown) and [Lifecycle](#lifecycle) | The probes, the five stages and draining |
 | [Recurring work](#recurring-work) | Schedules that survive downtime, and what a missed run becomes |
 | [Work that must run in one place](#work-that-must-run-in-one-place), [Background work](#background-work) and [Email through the job queue](#email-through-the-job-queue) | Leases, the job queue and mail |
-| [Telling another app something](#telling-another-app-something) and [Shown inside the Front desk](#shown-inside-the-front-desk) | Events, which have been removed, and framing an app |
+| [Shown inside the Front desk](#shown-inside-the-front-desk) | Framing an app |
 | [Records within a page](#records-within-a-page) | Declaring tables, records added for someone else, assigned work and the access matrix |
 | [Refusing listed words in forms](#refusing-listed-words-in-forms) | The optional word filter and the `WORD_FILTER` setting |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
@@ -540,11 +540,11 @@ package creates them itself.
 A handler may run twice after a crash, and a restore can repeat work done
 after the backup was taken. Send `Run.Key` as the idempotency key of any
 outside call, and make any write to the database a replace keyed by `Run.Due`.
-Finished occurrences are kept for 90 days (`Scheduler.Keep`). `Status`
+Finished occurrences are kept for 90 days (`Scheduler.Keep`), and always the newest ten. `Status`
 reports each schedule's watermark, next due instant and recent occurrences
 from the database alone, so another process can print it.
 
-`Every` must be at least a minute, `MaxCatchUp` at most 14 days, and a `Daily` needs a zone (use `NewDaily`); `Add` refuses the rest. Finished occurrences are kept 90 days, but always the newest ten.
+`Every` must be at least a minute, `MaxCatchUp` at most 14 days, and a `Daily` needs a zone (use `NewDaily`); `Add` refuses the rest.
 
 `Missed: schedule.All` with an occurrence every minute, after the longest `MaxCatchUp` of 14 days, enqueues about 20,000 jobs in one transaction. Keep `All` for rules that fall due a few times a day, or shorten `MaxCatchUp`.
 
@@ -628,15 +628,6 @@ exactly at that domain in plain ASCII; more than one recipient; at
 `demo.example.invalid`, a recipient that is not a persona's address
 (`first.last.suffix`); and a message over 64 KiB. A 250 to the message's data counts as delivered, whatever
 happens to the closing QUIT.
-
-## Telling another app something
-
-Noticeboard events have been removed from Backbar, together with the
-`events` and `resources` keys in `app.yaml` and package `events`. An
-`app.yaml` that still declares either key is refused at start with a message
-that says so. An app that needs to tell another app something sends an
-ordinary HTTP POST to an address it reads from a setting, and the receiving
-app keeps its own vocabulary.
 
 ## Shown inside the Front desk
 
@@ -998,22 +989,6 @@ the WAL's size and the longest transaction among them.
 
 The checks in the kit and in kitlint (the verified person, the refusal of `kittest` outside a `go test` command, the refusal of a `vendor` directory) protect against an honest but mistaken app author, who is often an AI model. They cannot stop a hostile author, who controls their own binary and can change anything inside it. Hostile apps are contained by Machine: each app runs in its own container with its own data, and the deploy-time image policy decides what may run. The kit does not try to close that gap in-process.
 
-#### Teams have been removed
-
-Teams, and the layout that kept each team's records in a file of its own,
-have been removed from Backbar. An organisation that needs separate records
-for each group runs a separate copy of the app for each group. An `app.yaml`
-that declares `teams`, `tenancy`, or a `team`, `baseline`, `scope` or
-`tenant` key on a table is refused when it is read, and an app whose server
-still sets `GATEWAY_SENDS_TEAM`, `GATEWAY_SENDS_TENANT`, `KIT_TEAM_TOKEN`,
-`KIT_TENANT_TOKEN` or `KIT_TEAM_MAX` refuses to start; remove the setting
-from the app's settings on the server. A table under `records` that still
-has a column named `team` or `tenant` is refused at start too, because its
-rows may hold several groups' records. The kit cannot recognise a team
-column by any other name; "Upgrading from v0.32" says what to do. A `team` or `tenant` claim in the
-gateway's assertion is ignored, and the router deletes any `Remote-Team` or
-`Remote-Tenant` header on every route.
-
 ### Work assigned to one person
 
 A request can have both a sender and an assigned worker. Add a nullable
@@ -1199,7 +1174,6 @@ allows, or admits someone the matrix refuses on every row when a narrower
 level would admit everyone the matrix allows. A route declared
 `access.Role("user")` whose only row allows the administrator alone therefore
 fails kitgate, which names the level to declare instead.
-
 
 An app with more than one privileged role heads a column for each, by the
 role's label or name in `app.yaml` (`Moderator`, or `` `role:moderator` ``), in
@@ -1878,7 +1852,7 @@ repository. It runs the checks below.
 |---|---|---|
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks; govulncheck too, on the daily schedule and on demand only | Every push and pull request, and the app's daily schedule |
 | `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities. | Every push and pull request |
-| `publish` | Pushes only `sha-<commit>` with an SBOM once all enabled checks pass and no `provisional: HARD:` lines remain. Explicitly disabled optional jobs do not block verification or promotion. Without `deploy/declaration.json`, the job omits the declaration label and verification rejects any nonempty inherited value. Without `deploy/data.json`, it sets both data labels to empty. With read-only package access, `verify-image` checks each platform at the published digest, checks the image revision against the build commit, compares the declaration and data labels, and matches `/app -data-definition` against `deploy/data.json` when present. Duplicate platforms, oversized label sets or failed comparisons leave `main` unchanged. Promotions run one at a time with a ten-minute limit per job. For public repositories `promote` first attests the digest. It compares the candidate with the current `main` image revision or, for an absent or unlabelled image, the default branch head. A stale candidate leaves `main` unchanged and skips Renovate. After a move, the digest must match before any Renovate request. | Pushes to the default branch only |
+| `publish`, `verify-image` and `promote` | Push `sha-<commit>` with an SBOM once every enabled check passes and no `provisional: HARD:` line remains, check the published image, then move `main` to it. [The checks in CI](design-docs/the-checks-in-ci.md#the-shared-workflow) gives each step and what stops it. | Pushes to the default branch only |
 | `browser` (switch off with `browser-check: false`) | Starts the app with `make run` and runs `e2e/browser_check.py` in Chromium under the app's CSP, at desktop and phone width | Every push and pull request |
 | `standalone` (switch off with `standalone-check: false`) | Builds the image and runs `scripts/standalone-check.sh`: Caddy, Authelia and the app from `deploy/standalone/`, who is refused, who gets in, forged headers, and that only Caddy reaches the app | Every push and pull request |
 | `brand-parity` (switch off with `brand-parity-check: false`) | On `ubuntu-latest` and `ubuntu-24.04-arm`: the tests in `brand/`, and `go run ./brand/gen` must leave `brand/` unchanged | Every push and pull request |
