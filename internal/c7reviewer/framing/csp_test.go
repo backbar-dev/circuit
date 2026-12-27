@@ -1,5 +1,3 @@
-// Target package: github.com/backbar-dev/circuit/internal/c7reviewer/framing
-//
 // The Content-Security-Policy with framing off (byte for byte as v0.20.0) and
 // on (only frame-ancestors changes), on every kind of route.
 package framing
@@ -73,20 +71,4 @@ func TestCSPWithOnlyBuiltURLIsByteIdentical(t *testing.T) {
 
 func TestCSPWithFramingOnChangesOnlyFrameAncestors(t *testing.T) {
 	checkCSP(t, mustStart(t, cfg{FrameAncestor: val(desk)}), desk)
-}
-
-// The desk's origin appears in the policy once, and nowhere a script, a
-// connection or a form could use it.
-func TestCSPWithFramingOnNamesTheDeskOnlyInFrameAncestors(t *testing.T) {
-	a := mustStart(t, cfg{FrameAncestor: val(desk)})
-	csp := a.get(t, "/boats", nil).header.Get("Content-Security-Policy")
-	if strings.Count(csp, desk) != 1 {
-		t.Fatalf("the desk's origin appears %d times: %s", strings.Count(csp, desk), csp)
-	}
-	for _, d := range strings.Split(csp, ";") {
-		d = strings.TrimSpace(d)
-		if strings.Contains(d, desk) && !strings.HasPrefix(d, "frame-ancestors ") {
-			t.Fatalf("the desk's origin is in %q", d)
-		}
-	}
 }
