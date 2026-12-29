@@ -116,6 +116,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # Keep the full build cache separate from jobs that finish first
+          # and save only a few packages under the default go.mod key.
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Use the toolchain go.mod names for every tool
         run: echo "GOTOOLCHAIN=$(go env GOVERSION)" >> "$GITHUB_ENV"
       - name: Formatting
