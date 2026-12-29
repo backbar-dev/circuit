@@ -3,6 +3,18 @@
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "minimumReleaseAge": "3 days",
   "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "A rebuild of the same kitgate image tag can have no release timestamp. Review manually after the pull request has been open 14 days and all checks pass.",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["cmd/kitgate/main.go"],
+      "matchUpdateTypes": ["digest"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "addLabels": ["staged-by-pr-age"],
+      "automerge": false
+    }
+  ],
   "customManagers": [
     {
       "description": "The images kitgate tests against, pinned by digest in Go constants.",
