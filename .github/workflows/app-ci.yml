@@ -164,7 +164,6 @@ jobs:
         run: docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS" detect --source /repo --no-banner --redact
 
   container:
-    needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -294,7 +293,6 @@ jobs:
   # it runs only when the rules change; the weekly mutation run covers the
   # rest.
   mutation:
-    needs: checks
     if: inputs.mutation-on-access-changes && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
