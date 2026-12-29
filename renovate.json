@@ -5,14 +5,22 @@
   "postUpdateOptions": ["gomodTidy"],
   "packageRules": [
     {
-      "description": "A rebuild of the same kitgate image tag can have no release timestamp. Review manually after the pull request has been open 14 days and all checks pass.",
+      "description": "Review kitgate rebuilds manually. Verify 14 days from the digest's registry push, never from the pull request. Hold if the date is missing.",
       "matchManagers": ["custom.regex"],
       "matchDatasources": ["docker"],
       "matchFileNames": ["cmd/kitgate/main.go"],
       "matchUpdateTypes": ["digest"],
-      "minimumReleaseAgeBehaviour": "timestamp-optional",
-      "addLabels": ["staged-by-pr-age"],
+      "minimumReleaseAge": "14 days",
       "automerge": false
+    },
+    {
+      "description": "Update a rebuilt socat tag by hand only when needed, with the same digest age check.",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["cmd/kitgate/main.go"],
+      "matchDepNames": ["alpine/socat"],
+      "matchUpdateTypes": ["digest"],
+      "enabled": false
     }
   ],
   "customManagers": [
