@@ -1635,6 +1635,18 @@ release can exercise the first version.
 The local check runs Go tests against disposable databases and records
 build and CI evidence.
 
+## Upgrading from v0.44
+
+To take the release, move `go.mod` to v0.45.0, and pin `app-ci.yml` and `app-mutation.yml` to its full commit SHA. The minimum supported version stays v0.8.0.
+
+An app with pages behind sign-in should also name one of them, so that a version that cannot open that page is never ready. Add this line directly before `lc.Started()`, with a page of the app's own in place of `/notes`:
+
+```go
+lc.Check("signed-in page", rt.ReadyPage("/notes"))
+```
+
+`rt` is the app's router. If a method such as `srv.Routes()` builds the router, write `srv.Routes().ReadyPage("/notes")`. [Opening a signed-in page before the app is ready](#opening-a-signed-in-page-before-the-app-is-ready) says how to choose the page. An app that names no page behaves as before.
+
 ## Upgrading from v0.43
 
 ### Security defaults
