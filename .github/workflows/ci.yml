@@ -74,7 +74,17 @@ jobs:
       # example declares, and Circuit refuses every mutant of them that
       # Machine's own checks refuse. scripts/vendor-machine-spec.sh moves both.
       - name: Reproduce the locked specification and gateway fixture from Machine main
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          # App workflow pins and Renovate rules are not import inputs.
+          # Nightly, manual and unknown comparisons still replay the lock.
+          if [[ -n "$BASE_SHA" ]] && git diff --quiet "$BASE_SHA" HEAD -- . \
+              ':(exclude).github/workflows/app-ci.yml' \
+              ':(exclude).github/workflows/app-mutation.yml' ':(exclude)renovate.json'; then
+            echo "The import inputs are unchanged. Checking the local examples below."
+            exit 0
+          fi
           if ! python3 -I -c 'import yaml'; then
             sudo apt-get -o Acquire::Retries=3 update -qq
             sudo apt-get -o Acquire::Retries=3 install -y -qq python3-yaml
