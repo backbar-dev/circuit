@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 	"weak"
+
+	"github.com/backbar-dev/circuit/internal/verified"
 )
 
 // SlowTxThreshold is the length at which a transaction counts as slow in
@@ -246,6 +248,8 @@ func (d timingDriver) Open(name string) (driver.Conn, error) {
 type timingConn struct {
 	c  driver.Conn
 	st *txState
+	// readOnly is set while SQLite refuses writes on c (setReadOnly).
+	readOnly bool
 }
 
 func (c *timingConn) Prepare(query string) (driver.Stmt, error) {
@@ -257,6 +261,9 @@ func (c *timingConn) Prepare(query string) (driver.Stmt, error) {
 }
 
 func (c *timingConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if err := c.guard(ctx); err != nil {
+		return nil, err
+	}
 	p, ok := c.c.(driver.ConnPrepareContext)
 	if !ok {
 		return c.Prepare(query)
@@ -280,6 +287,11 @@ func (c *timingConn) Begin() (driver.Tx, error) {
 }
 
 func (c *timingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	// SQLite refuses BEGIN IMMEDIATE itself on a read-only connection, so
+	// the transaction begins first.
+	if err := c.setReadOnly(ctx, false); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	var (
 		tx  driver.Tx
@@ -293,10 +305,17 @@ func (c *timingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	if err != nil {
 		return nil, err
 	}
+	if err := c.guard(ctx); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
 	return &timedTx{tx: tx, st: c.st, start: start}, nil
 }
 
 func (c *timingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if err := c.guard(ctx); err != nil {
+		return nil, err
+	}
 	if e, ok := c.c.(driver.ExecerContext); ok {
 		r, err := e.ExecContext(ctx, query, args)
 		if err != driver.ErrSkip {
@@ -308,6 +327,9 @@ func (c *timingConn) ExecContext(ctx context.Context, query string, args []drive
 }
 
 func (c *timingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if err := c.guard(ctx); err != nil {
+		return nil, err
+	}
 	if q, ok := c.c.(driver.QueryerContext); ok {
 		r, err := q.QueryContext(ctx, query, args)
 		if err != driver.ErrSkip {
@@ -334,7 +356,12 @@ func (c *timingConn) Ping(ctx context.Context) error {
 
 func (c *timingConn) ResetSession(ctx context.Context) error {
 	if r, ok := c.c.(driver.SessionResetter); ok {
-		return r.ResetSession(ctx)
+		if err := r.ResetSession(ctx); err != nil {
+			return err
+		}
+	}
+	if err := c.setReadOnly(ctx, verified.ReadOnly(ctx)); err != nil {
+		return driver.ErrBadConn // the pool opens a new connection instead
 	}
 	return nil
 }

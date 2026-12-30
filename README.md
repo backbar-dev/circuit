@@ -430,6 +430,31 @@ Pass the app's own checks to `serve.RunWith` as `Ready`: the database
 answers, `sqlitex.Applied` finds every migration has run, required settings
 are present and the start-up checks passed. Each check has two seconds.
 
+### Opening a signed-in page before the app is ready
+
+An app can pass every check above while its pages behind sign-in answer 500.
+Name one signed-in page, and the app is not ready until that page has opened.
+Add the line after the database check and before `lc.Started()`, where `rt` is
+the app's router with every route registered:
+
+```go
+lc.Check("signed-in page", rt.ReadyPage("/notes"))
+```
+
+Choose a page that most people open, that writes nothing and that needs no
+outside service. The app opens the page inside its own process, as a made-up
+reader who holds the role the page needs. The page must answer 2xx within two
+seconds. A redirect, a refusal or a 404 means that the page did not open, so
+name the page itself and not an address that leads to it. The log says why the
+app is not ready. After a failure the app waits five seconds before it opens
+the page again, and once the page has opened it is not checked again.
+
+The made-up reader has no records of their own, and a database opened with
+`sqlitex` refuses every write that uses the request's context. Always pass
+`r.Context()` to the store, because a write made without it is kept. The check
+does not cover the gateway's headers and signature, or any handler that the
+app wraps around the router.
+
 Every response, public pages included, carries the build's release ID in
 `X-Release`. The header is there for the deploy's smoke test, which confirms
 through Caddy which version answered. The value is only a commit or a tag of

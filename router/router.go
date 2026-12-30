@@ -135,6 +135,8 @@ type Router struct {
 	opts   Options
 	routes []Route
 	levels map[string]access.Level // path -> level
+	// handlers holds each route's own handler by pattern, for ReadyPage.
+	handlers map[string]http.Handler
 	// sealed is set by the first request; registering a route after that
 	// panics. Atomic, because requests are served concurrently.
 	sealed atomic.Bool
@@ -213,7 +215,7 @@ func New(opts Options) *Router {
 		}
 		log.Info("signed identity: "+m.String(), "app", opts.Assertion.App(), "keys", len(opts.Assertion.KeyIDs()), "file", opts.Assertion.KeysFile())
 	}
-	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion, proxy: proxy, noProxy: noProxy}
+	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, handlers: map[string]http.Handler{}, shed: newShedder(opts), assert: opts.Assertion, proxy: proxy, noProxy: noProxy}
 	gateway.NoteRouterMode(opts.Assertion.Mode())
 	if os.Getenv(frame.EnvAncestor) != "" && !opts.Frame.On() {
 		lg := opts.Log
@@ -276,7 +278,8 @@ func (rt *Router) Handle(pattern string, level access.Level, h http.Handler) {
 	}
 	rt.levels[path] = level
 	rt.routes = append(rt.routes, Route{Pattern: pattern, Method: method, Path: path, Level: level})
-	rt.mux.Handle(pattern, rt.wrap(level, h))
+	rt.mux.Handle(pattern, rt.wrap(level, h, rt.gate))
+	rt.handlers[pattern] = h
 }
 
 func splitPattern(p string) (method, path string) {
@@ -297,8 +300,10 @@ func (rt *Router) refuse(status int) func(http.ResponseWriter, *http.Request) {
 }
 
 // wrap builds the chain for one route. Read it top to bottom: headers, body
-// cap, then the level's own checks, then the handler.
-func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
+// cap, then the level's own checks, then the handler. On a gated route,
+// identify is the step that decides who is asking: gate for every request, and
+// the made-up reader for ReadyPage's separate chain.
+func (rt *Router) wrap(level access.Level, h http.Handler, identify func(access.Level, http.Handler) http.Handler) http.Handler {
 	var inner http.Handler
 	switch {
 	case level.IsWebhook():
@@ -310,7 +315,7 @@ func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
 			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.words(stripIdentity(h))))
 	default:
 		inner = secure.NoStore(secure.LimitBody(rt.opts.MaxBody,
-			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.gate(level, rt.words(h)))))
+			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(identify(level, rt.words(h)))))
 	}
 	return secure.HeadersFramedBy(rt.opts.Frame.Ancestor(), dropTeamHeader(inner))
 }
@@ -390,13 +395,18 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 				rt.assert.Report(r, err)
 			}
 		}
-		if !level.Allows(id) {
-			rt.opts.Deny(w, r, http.StatusForbidden)
-			return
-		}
-		ctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id)), id.Email, id.Card, id.Roles)
-		h.ServeHTTP(w, r.WithContext(ctx))
+		rt.admit(w, r, level, id, h)
 	})
+}
+
+// admit runs h for the reader id if the level allows it.
+func (rt *Router) admit(w http.ResponseWriter, r *http.Request, level access.Level, id gateway.Identity, h http.Handler) {
+	if !level.Allows(id) {
+		rt.opts.Deny(w, r, http.StatusForbidden)
+		return
+	}
+	ctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id)), id.Email, id.Card, id.Roles)
+	h.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // ServeHTTP dispatches to the registered routes, through the shedder.
