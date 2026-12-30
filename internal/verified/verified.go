@@ -73,3 +73,17 @@ func Person(ctx context.Context) (email, card string, roles []string, ok bool) {
 	p, ok := ctx.Value(personKey{}).(person)
 	return p.email, p.card, append([]string(nil), p.roles...), ok
 }
+
+type readOnlyKey struct{}
+
+// MarkReadOnly returns ctx marked as the readiness check's own request
+// (router.ReadyPage). Package sqlitex refuses every write made with it.
+func MarkReadOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readOnlyKey{}, true)
+}
+
+// ReadOnly reports whether ctx descends from MarkReadOnly.
+func ReadOnly(ctx context.Context) bool {
+	on, _ := ctx.Value(readOnlyKey{}).(bool)
+	return on
+}
