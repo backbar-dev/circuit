@@ -78,6 +78,21 @@ func TestReadyPageTimesOutAndNeverStartsASecondAttemptBesideAStuckOne(t *testing
 	}
 }
 
+// An attempt sends its result and then ends its context. When both have
+// happened before the caller looks, the result must win every time.
+func TestReadyPageNeverMistakesAFinishedAttemptForATimeout(t *testing.T) {
+	p := shortened(nil, time.Second, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 1000; i++ {
+		done := make(chan error, 1)
+		done <- nil
+		if err := p.wait(ctx, done); err != nil {
+			t.Fatalf("attempt %d had finished: %v", i, err)
+		}
+	}
+}
+
 func TestReadyPageRetriesAtABoundedRateAndKeepsAPass(t *testing.T) {
 	var opened, broken atomic.Int32
 	broken.Store(1)

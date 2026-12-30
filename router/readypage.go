@@ -120,10 +120,21 @@ func (p *readyPage) open() error {
 			err = fmt.Errorf("the page %s answered %d when the readiness check opened it, and only a 2xx answer counts", p.path, w.status)
 		}
 	}()
+	return p.wait(ctx, done)
+}
+
+// wait returns the attempt's result, or an error once its time is up. A
+// finished attempt also ends ctx, so a result that is there always counts.
+func (p *readyPage) wait(ctx context.Context, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+	}
+	select {
+	case err := <-done:
+		return err
+	default:
 		return fmt.Errorf("the page %s did not answer the readiness check within %s", p.path, p.timeout)
 	}
 }

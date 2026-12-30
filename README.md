@@ -451,9 +451,11 @@ the page again, and once the page has opened it is not checked again.
 
 The made-up reader has no records of their own, and a database opened with
 `sqlitex` refuses every write that uses the request's context. Always pass
-`r.Context()` to the store, because a write made without it is kept. The check
-does not cover the gateway's headers and signature, or any handler that the
-app wraps around the router.
+`r.Context()` to the store, because a write made without it is kept. The
+page must not use a `*sql.Conn` that the app keeps from one request to the
+next, and must not set `PRAGMA query_only` itself. The check does not cover
+the gateway's headers and signature, or any handler that the app wraps around
+the router.
 
 Every response, public pages included, carries the build's release ID in
 `X-Release`. The header is there for the deploy's smoke test, which confirms
